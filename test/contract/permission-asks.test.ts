@@ -2,25 +2,36 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import type { Ask, AskSettled } from '../../src/shared/ask.ts';
-import type { Session } from '../../src/shared/session.ts';
+import type { Ask } from '../../src/shared/ask.ts';
 import type { AgentSession } from '../support/agent-session.ts';
-import { eventually } from '../support/eventually.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
 import { DENIED_BY_HOOK, escaped, REFUSED_CALL } from '../support/hooks/payload-recording.ts';
-import { PATIENCE } from '../support/patience.ts';
+import {
+  type AskingCockpit,
+  agentWill,
+  askAt,
+  askingCockpit,
+  eventsRead,
+  hooksOf,
+  hooksPortOf,
+  markersIn,
+  noHookLeftOpen,
+  permissionsIn,
+  settlementOf,
+  turnEnded,
+  untilGone,
+  untilShown,
+} from './asks-harness.ts';
 import {
   BYPASS_ACCEPTED,
   type ContractCockpit,
-  type ContractCockpitOptions,
   type HookPayload,
   SAID_KEY,
   sessionAfter,
-  startContractCockpit,
 } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
 import { answerYes, pressOnDialog, selectOnDialog, typeOnDialog } from './dialog-keys.ts';
-import { INTERRUPTED_FOR_TOOL_USE, userTexts } from './harness.ts';
+import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
 
 /**
  * The cockpit's half of the permission rows: a tool call the agent asks
@@ -35,171 +46,15 @@ import { INTERRUPTED_FOR_TOOL_USE, userTexts } from './harness.ts';
 
 const PERMISSION_DIALOG = 'Do you want to proceed?';
 
-/** What an app following every ask has seen of them. */
-interface AsksSeen {
-  /** Each ask, as it was told. */
-  readonly asks: Ask[];
-  /** Each settlement, as it was told. */
-  readonly settled: Settlement[];
-}
-
-/** A settlement, with the event of the last hook the cockpit had read when it was told. */
-interface Settlement extends AskSettled {
-  readonly afterHook: unknown;
-}
-
-/** A cockpit, followed as an app follows its asks, and its session's terminal. */
-interface AskingCockpit {
-  readonly cockpit: ContractCockpit;
-  readonly seen: AsksSeen;
-  /** The session's terminal, as a person at it sees it: once the session was launched. */
-  terminal(): AgentSession;
-}
-
-/** Starts a cockpit, following every ask of it from the start, as an app does. */
-async function askingCockpit(options?: ContractCockpitOptions): Promise<AskingCockpit> {
-  const cockpit = await startContractCockpit(options);
-  const seen: AsksSeen = { asks: [], settled: [] };
-  cockpit.cockpit.asks.follow('*', (ask) => seen.asks.push(ask));
-  cockpit.cockpit.asks.on('settled', (settled) => {
-    const afterHook = (cockpit.hooksRead.at(-1)?.body as HookPayload | undefined)?.hook_event_name;
-    seen.settled.push({ ...settled, afterHook });
-  });
-  return { cockpit, seen, terminal: () => cockpit.terminal(SAID_KEY) };
-}
-
-/** Waits for something the agent's next steps bring, under their bound; an unscripted request fails it at once. */
-function agentWill<T>(cockpit: ContractCockpit, check: () => T): Promise<T> {
-  return eventually(check, () => cockpit.api.assertNothingUnexpected(), PATIENCE.agentStep);
-}
-
-/** Waits for the ask told at a place of the order the asks were told in. */
-function askAt({ cockpit, seen }: AskingCockpit, index: number): Promise<Ask> {
-  return agentWill(cockpit, () => {
-    const ask = seen.asks[index];
-    if (ask === undefined)
-      throw new Error(`Waited for ask ${index + 1}; ${seen.asks.length} came.`);
-    return ask;
-  });
-}
-
-/** Waits for the settlement of an ask. */
-function settlementOf({ cockpit, seen }: AskingCockpit, id: string): Promise<Settlement> {
-  return agentWill(cockpit, () => {
-    const settled = seen.settled.find((settlement) => settlement.id === id);
-    if (settled === undefined) throw new Error(`Waited for the ask ${id} to be settled.`);
-    return settled;
-  });
-}
-
-/** Waits for the session to end a turn with a reply, as the cockpit's following told it. */
-function turnEnded(cockpit: ContractCockpit, reply: string): Promise<Session> {
-  return agentWill(cockpit, () => {
-    const idle = cockpit.timeline
-      .flatMap((moment) => ('session' in moment ? [moment.session] : []))
-      .find((session) => session.state === 'idle' && session.lastMessage === reply);
-    if (idle === undefined) throw new Error(`Waited for a turn to end on "${reply}".`);
-    return idle;
-  });
-}
-
-/** Waits until the session's terminal shows something, within the agent's step. */
-function untilShown(session: AgentSession, text: string): Promise<void> {
-  return eventually(
-    async () => expect(await session.screen()).toContain(text),
-    undefined,
-    PATIENCE.agentStep,
-  );
-}
-
-/** Waits until a dialog is gone from the session's terminal. */
-function untilGone(session: AgentSession, text: string): Promise<void> {
-  return eventually(
-    async () => expect(await session.screen()).not.toContain(text),
-    undefined,
-    PATIENCE.dialogAnswered,
-  );
-}
-
 /** Presses a key on the permission dialog, once it shows, until the dialog is gone. */
 async function answerDialog(session: AgentSession, key: string): Promise<void> {
   await untilShown(session, PERMISSION_DIALOG);
   await pressOnDialog(session, key, (screen) => !screen?.includes(PERMISSION_DIALOG));
 }
 
-/** Gives the events of the hooks the cockpit read, in order. */
-function eventsRead(cockpit: ContractCockpit): HookPayload[] {
-  return cockpit.hooksRead.map((request) => request.body as HookPayload);
-}
-
-/** Gives the hooks the cockpit read of an event and a tool. */
-function hooksOf(cockpit: ContractCockpit, event: string, tool: string): HookPayload[] {
-  return eventsRead(cockpit).filter(
-    (hook) => hook.hook_event_name === event && hook.tool_name === tool,
-  );
-}
-
-/** Gives the interruption markers the session's transcript records. */
-function markersIn(session: AgentSession): string[] {
-  return userTexts(session).filter((text) => text.startsWith('[Request interrupted'));
-}
-
 /** A `Bash` call of the model's, with the description the agent shows. */
 function bash(command: string) {
   return toolUse('Bash', { command, description: `Run ${command}` });
-}
-
-/**
- * The port of the listener the session's agent reports its hooks to, as
- * the settings file the cockpit launched it with says.
- */
-function hooksPortOf(cockpit: ContractCockpit): number {
-  const args = cockpit.launches.at(-1)?.args ?? [];
-  const file = args[args.indexOf('--settings') + 1];
-  if (file === undefined) throw new Error('The session was launched with no settings file.');
-  const settings = JSON.parse(readFileSync(file, 'utf8')) as {
-    hooks: Record<string, { hooks: { url?: string }[] }[]>;
-  };
-  const url = settings.hooks.PostToolUse?.[0]?.hooks[0]?.url;
-  if (url === undefined) throw new Error('The settings file sends no PostToolUse to a URL.');
-  return Number(new URL(url).port);
-}
-
-/**
- * The states, in `/proc/net/tcp`, of a connection whose listener's side is
- * still open: established, being opened, or closed by the agent alone
- * (`CLOSE_WAIT`). Every other state but `LISTEN` follows the listener's own
- * close, which ended the hook, whatever the agent does with its side.
- */
-const OPEN_ON_THE_LISTENERS_SIDE: ReadonlySet<string> = new Set(['01', '03', '08']);
-
-/**
- * Counts the connections still open on the listener's side of a port of
- * the loopback: a hook whose request the listener has not ended, or one
- * ended and kept alive, which the listener's server closes after its
- * keep-alive timeout (Node's 5 s) and the agent may close before.
- */
-function connectionsOpenTo(port: number): number {
-  const local = `:${port.toString(16).toUpperCase().padStart(4, '0')}`;
-  return readFileSync('/proc/net/tcp', 'utf8')
-    .split('\n')
-    .slice(1)
-    .map((line) => line.trim().split(/\s+/))
-    .filter(
-      ([, address, , state]) =>
-        address?.endsWith(local) && OPEN_ON_THE_LISTENERS_SIDE.has(state ?? ''),
-    ).length;
-}
-
-/**
- * Waits until no hook of the agent's is left open on the cockpit's
- * listener: each one the agent left open after an answer in its terminal
- * was ended by the cockpit. One it never ended would stay open until the
- * agent exits.
- */
-function noHookLeftOpen(cockpit: ContractCockpit): Promise<void> {
-  const port = hooksPortOf(cockpit);
-  return agentWill(cockpit, () => expect(connectionsOpenTo(port)).toBe(0));
 }
 
 /** Every settings file the agent could write a rule into, and what each holds: `null` for none. */
@@ -323,7 +178,11 @@ it('139 — Remembered Bash calls, each its exact command (Bash(<command>)): tou
   await cockpit.cockpit.asks.answer(exact.id, { allow: true, remember: 'session' });
   await turnEnded(cockpit, 'Done.');
 
-  expect(seen.asks.map((ask) => ask.input.command)).toEqual(['touch b', 'touch c', compound]);
+  expect(permissionsIn(seen).map((ask) => ask.input.command)).toEqual([
+    'touch b',
+    'touch c',
+    compound,
+  ]);
   expect(
     hooksOf(cockpit, 'PostToolUse', 'Bash').map((hook) => (hook.tool_input as HookPayload).command),
   ).toEqual(['touch b', 'touch b', 'touch c', compound, compound]);
@@ -364,7 +223,7 @@ it('140 — Remembered file calls: a Write remembered (Edit(//<path>)) lets a Wr
   await cockpit.cockpit.asks.answer(readingSibling.id, { allow: true });
   await turnEnded(cockpit, 'Done.');
 
-  expect(seen.asks.map((ask) => [ask.tool, ask.input.file_path])).toEqual([
+  expect(permissionsIn(seen).map((ask) => [ask.tool, ask.input.file_path])).toEqual([
     ['Write', written],
     ['Write', sibling],
     ['Read', read],
@@ -523,7 +382,8 @@ it("146 — Three concurrent Reads of three files, answered out of the calls' or
   await cockpit.say('read the files');
 
   await askAt(asking, 2);
-  const askOf = (file: string) => seen.asks.find((ask) => ask.input.file_path === file) as Ask;
+  const askOf = (file: string) =>
+    permissionsIn(seen).find((ask) => ask.input.file_path === file) as Ask;
   const [r1, r2, r3] = files as [string, string, string];
   await cockpit.cockpit.asks.answer(askOf(r3).id, { allow: true });
   await cockpit.cockpit.asks.answer(askOf(r1).id, { allow: false, message: 'Not r1' });

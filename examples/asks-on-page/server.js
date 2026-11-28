@@ -1,8 +1,8 @@
 // Asks on the page: an app on Fastify that mounts the cockpit under
-// `/cockpit`, offers jobs whose agent asks a permission (`jobs.js`), serves
-// the page that shows and answers the agent's asks, with no terminal
-// mounted, and prints the link to open and how to reach a session's
-// terminal.
+// `/cockpit`, offers jobs whose agent asks a permission, asks questions or
+// asks to have its plan approved (`jobs.js`), serves the page that shows and
+// answers the agent's asks, with no terminal mounted, and prints the link
+// to open and how to reach a session's terminal.
 //
 //   node examples/asks-on-page/server.js            the scripted agent (no model, no login)
 //   node examples/asks-on-page/server.js --real     your own `claude` and its login

@@ -1,9 +1,11 @@
 # Asks on the page
 
-A small app on Fastify that mounts the cockpit under `/cockpit`, offers two
-jobs whose agent asks a permission, and serves a page that shows every ask
-of the agent's and answers it, with no terminal in the page: Allow, Allow
-for the session, or Deny with a message. An ask only a person in the
+A small app on Fastify that mounts the cockpit under `/cockpit`, offers
+jobs whose agent asks a permission, asks questions, or asks to have its
+plan approved, and serves a page that shows every ask of the agent's and
+answers it, with no terminal in the page: Allow, Allow for the session, or
+Deny with a message; the questions' choices or free answers; Approve, or
+Reject with a message. An ask only a person in the
 session's terminal can answer shows where to answer it, and every ask
 settled since the page opened shows what settled it: the app, the terminal,
 or neither (`cancelled`).
@@ -22,24 +24,34 @@ or neither (`cancelled`).
     not pass the agent's server-side safety check (the scripted one here),
     plan mode asks in the terminal alone; the cockpit learns of it and
     lists it as an ask the app cannot answer (`answerable: 'terminal'`).
+  - **Ask me** (key `question`): the agent asks two questions, one of a
+    single choice and one of several (`AskUserQuestion`); the cockpit
+    offers them to the app as one ask of kind `question`.
+  - **Plan a change** (key `plan-approval`): in plan mode, the agent writes
+    a plan to its plan file, then asks to have it approved
+    (`ExitPlanMode`); the cockpit offers it as an ask of kind `plan`.
 - `page/` — the page: plain HTML and JavaScript. `page.js` runs the jobs,
   follows the sessions (`sessions-table.js`) and the asks of every session
   (`client.asks.follow('*', …)`, `client.asks.on('settled', …)`).
   `asks-list.js` draws each ask by its kind: a kind is one entry of its
-  `KINDS` table (its title, content, one-line summary and answers), so
-  another kind of ask (a question, a plan to approve) is one more entry;
-  the list itself knows none. The browser loads the package's `client`
+  `KINDS` table (its title, content, one-line summary and answers): the
+  permission, the question and the plan are each one entry, and the list
+  itself knows none. The browser loads the package's `client`
   entry, as built, through an import map; the app serves exactly those
   files. No bundler, no xterm.js.
 - The default agent is the repository's `test/support/scripted-agent.ts`:
   the Claude Code this repository pins, against a scripted fake of
   Anthropic's API (no model, no login, no network). A prompt that asks for
   `` `touch <file>` `` gets a call of `Bash` with that command, then, once
-  the call ran or was refused, says which. It is development support, not
-  part of the package: an app runs the person's own `claude`.
+  the call ran or was refused, says which. The prompt of "Ask me" gets the
+  two questions, then a line with what was answered; the prompt of "Plan a
+  change" gets a `Write` of a short plan to the plan file plan mode names,
+  then `ExitPlanMode`, then whether the plan was approved. It is
+  development support, not part of the package: an app runs the person's
+  own `claude`.
 
-The end-to-end test (`test/e2e/asks-on-page.test.ts`) follows steps 2 and 4
-in a browser, with its own keys in the session's terminal;
+The end-to-end test (`test/e2e/asks-on-page.test.ts`) follows steps 2, 4,
+9, 10 and 11 in a browser, with its own keys in the session's terminal;
 `test/e2e/examples-end.test.ts` checks that it leaves nothing behind however
 it ends.
 
@@ -121,10 +133,36 @@ Open http://127.0.0.1:4330/#cockpit=…
 8. **Reload the page** (no link needed) while an ask is pending (run step 6
    again on another file): the pending ask comes back as it was; _Settled
    asks_ starts empty, since it lists what this page saw settled.
-9. **Stop the server** with Ctrl+C (or close its terminal). It prints
-   "Stopped.", ends the sessions and their tmux server, stops the fake API
-   and removes its folder. The page says the server cannot be reached and
-   keeps trying.
+9. **A question**: press _Ask me_. The page says `question: started →
+   busy.`; the session `question` shows `waiting`, and the ask shows
+   `question — A question: Fruit`: "Fruit — Which fruit should the demo
+   use?" with two radio buttons (Mango, Kiwi, each with its
+   description), and "Colors — Which colors should it show?" with three
+   check boxes; under each, a field for your own answer. Pick _Mango_,
+   type `Purple, please` in the second question's field, and press
+   _Submit_: settled by `app`, the session `idle`, its last answer naming
+   both ("Mango", "Purple, please"). An answer that does not fit (no
+   choice for the first question, say) is refused under the ask with
+   `invalid-answer` and what does not fit; the ask stays.
+10. **A plan**: press _Plan a change_. A third session, `plan-approval`,
+    starts in plan mode: the agent writes its plan, then the ask shows
+    `plan-approval — A plan to approve`, the plan as preformatted text.
+    Press _Approve_: settled by `app`, `idle`, "The plan was approved.";
+    the session goes on in the agent's default mode. _Approve, accepting
+    edits_ moves it to `acceptEdits` instead; _Reject_ with a text gives
+    the model your text, the session still planning. Once a plan is
+    approved, _Plan a change_ sends its prompt to the same session, out of
+    plan mode now: the agent refuses `ExitPlanMode` itself, and no ask
+    shows.
+11. **A question in the terminal**: press _Ask me_ again and wait for the
+    ask. In the terminal of `question` (the printed command), the agent
+    shows the same two questions: press Enter for `Mango`, Enter to check
+    `Red`, Tab to the review, Enter to submit. On the page the ask moves to
+    _Settled asks_, `settled by terminal`.
+12. **Stop the server** with Ctrl+C (or close its terminal). It prints
+    "Stopped.", ends the sessions and their tmux server, stops the fake API
+    and removes its folder. The page says the server cannot be reached and
+    keeps trying.
 
 ## With your own agent
 

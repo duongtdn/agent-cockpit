@@ -87,6 +87,8 @@ describe('which PermissionRequests open an ask', () => {
         input: { command: 'touch asked.txt', description: 'Create asked.txt' },
         description: 'Create asked.txt',
       },
+      interrupt: 'reply',
+      held: { hook: 'PermissionRequest', input: asked.tool_input },
     });
   });
 
@@ -111,16 +113,6 @@ describe('which PermissionRequests open an ask', () => {
 
     expect(read(asked)).toEqual({ events: [] });
   });
-
-  it.each(['AskUserQuestion', 'ExitPlanMode'])(
-    'one of %s opens nothing: the terminal shows it, as before',
-    (tool) => {
-      const asked = { ...bashAsked(), tool_name: tool };
-      read(started(asked, 'toolu_1'));
-
-      expect(read(asked)).toEqual({ events: [] });
-    },
-  );
 
   it('each ask has a reference of its own', () => {
     const refs = ['r1.txt', 'r2.txt', 'r3.txt'].map((file) => askOf(readOf(file)).ref);
@@ -172,16 +164,19 @@ describe('an ask settled by its call', () => {
     ]);
   });
 
-  it('identical calls are twins: each one finished settles the oldest ask still open', () => {
-    const asked = readAsked();
-    const calls = ['toolu_1', 'toolu_2', 'toolu_3'].map((id) => started(asked, id));
-    for (const call of calls) read(call);
-    const refs = calls.map(() => askOf(asked).ref);
+  it.each(['PostToolUse', 'PostToolUseFailure'] as const)(
+    "identical calls are twins: %s settles the ask of its own call, by the call's id, whichever opened first",
+    (event) => {
+      const asked = readAsked();
+      const calls = ['toolu_1', 'toolu_2'].map((id) => started(asked, id));
+      for (const call of calls) read(call);
+      const [, second] = calls.map(() => askOf(asked).ref);
 
-    expect(calls.reverse().flatMap((call) => askEvents(finished(call)))).toEqual(
-      refs.map((ref) => ({ type: 'call-finished', ref })),
-    );
-  });
+      expect(askEvents(finished(calls[1] as Payload, event))).toEqual([
+        { type: 'call-finished', ref: second },
+      ]);
+    },
+  );
 
   it('a call finished whose PreToolUse the driver never read settles the oldest open ask of its tool and input', () => {
     const asked = bashAsked();
@@ -271,6 +266,7 @@ describe('a permission asked in the terminal only', () => {
               input: call.tool_input,
               description: 'Create asked.txt',
             },
+            interrupt: 'keys',
           },
         },
       ]);
@@ -338,14 +334,6 @@ describe('a permission asked in the terminal only', () => {
     ]);
   });
 
-  it("a Notification that follows a question's PermissionRequest opens nothing: the terminal's alone", () => {
-    const asked = { ...bashAsked(), tool_name: 'AskUserQuestion' };
-    read(started(asked, 'toolu_1'));
-    read(asked);
-
-    expect(read(notification('permission_prompt')).events).toEqual([]);
-  });
-
   it('a Notification with no call unfinished opens nothing', () => {
     const call = inAuto(started(bashAsked(), 'toolu_1'));
     expect(read(notification('permission_prompt')).events).toEqual([]);
@@ -399,4 +387,219 @@ describe('a turn, or a process, drops its calls and asks', () => {
       expect(askEvents(finished(next))).toEqual([{ type: 'call-finished', ref }]);
     },
   );
+});
+
+const questionAsked = () => recordedPayload('PermissionRequest', { tool_name: 'AskUserQuestion' });
+const planAsked = () => recordedPayload('PermissionRequest', { tool_name: 'ExitPlanMode' });
+
+/** A question's `PreToolUse`, of the recorded call, in a mode. */
+function questionStarted(mode: string, callId = 'toolu_q'): Payload {
+  const pre = recordedPayload('PreToolUse', { tool_name: 'AskUserQuestion' });
+  return { ...pre, permission_mode: mode, tool_use_id: callId };
+}
+
+/** A call's input of two questions: one with a header, descriptions and several choices; one with neither. */
+const TWO_QUESTIONS = {
+  questions: [
+    {
+      question: 'Which colors should it show?',
+      header: 'Colors',
+      options: [
+        { label: 'Red', description: 'Warm' },
+        { label: 'Blue', description: 'Cool' },
+      ],
+      multiSelect: true,
+    },
+    { question: 'Which fruit?', options: [{ label: 'Mango' }, { label: 'Kiwi' }] },
+  ],
+};
+
+describe("a question's and a plan's PermissionRequest", () => {
+  it('a question opens a question ask: each question, its header, its options with their descriptions, whether several may be chosen, in order', () => {
+    const asked = { ...questionAsked(), tool_input: TWO_QUESTIONS };
+    read(started(asked, 'toolu_1'));
+
+    expect(askOf(asked).content).toEqual({
+      kind: 'question',
+      questions: [
+        {
+          text: 'Which colors should it show?',
+          header: 'Colors',
+          options: [
+            { label: 'Red', description: 'Warm' },
+            { label: 'Blue', description: 'Cool' },
+          ],
+          multiple: true,
+        },
+        { text: 'Which fruit?', options: [{ label: 'Mango' }, { label: 'Kiwi' }], multiple: false },
+      ],
+    });
+  });
+
+  it('an empty header or description is left out', () => {
+    const asked = {
+      ...questionAsked(),
+      tool_input: {
+        questions: [
+          {
+            question: 'Which?',
+            header: '',
+            options: [{ label: 'A', description: '' }, { label: 'B' }],
+          },
+        ],
+      },
+    };
+
+    expect(askOf(asked).content).toEqual({
+      kind: 'question',
+      questions: [{ text: 'Which?', options: [{ label: 'A' }, { label: 'B' }], multiple: false }],
+    });
+  });
+
+  it.each([
+    [
+      "the plan file's text, as it is",
+      { plan: '# Plan\n\n1. Add it.\n', planFilePath: '/p.md' },
+      '# Plan\n\n1. Add it.\n',
+    ],
+    ['none, with no plan file', {}, ''],
+    ['none, when the plan is no string', { plan: 3 }, ''],
+  ])('a plan opens a plan ask: %s', (_case, input, plan) => {
+    const asked = { ...planAsked(), tool_input: input };
+    read(started(asked, 'toolu_1'));
+
+    expect(askOf(asked).content).toEqual({ kind: 'plan', plan });
+  });
+
+  it.each([
+    ['no questions', {}],
+    ['an empty list', { questions: [] }],
+    ['no list', { questions: 'Which?' }],
+    ['a question with no text', { questions: [{ options: [{ label: 'A' }] }] }],
+    ['a question with no options', { questions: [{ question: 'Which?', options: [] }] }],
+    [
+      'an option with no label',
+      { questions: [{ question: 'Which?', options: [{ description: 'A' }] }] },
+    ],
+  ])('a question it cannot read opens no ask: %s', (_case, input) => {
+    const asked = { ...questionAsked(), tool_input: input };
+    read(started(asked, 'toolu_1'));
+
+    expect(read(asked)).toEqual({ events: [] });
+  });
+
+  it("a question it cannot read stays its call's: the Notification that follows opens no ask in the terminal", () => {
+    const asked = { ...questionAsked(), tool_input: { questions: [] }, permission_mode: 'auto' };
+    read(inAuto(started(asked, 'toolu_1')));
+    read(asked);
+
+    expect(read(notification('permission_prompt')).events).toEqual([]);
+  });
+
+  it('a question it cannot read, asked in the terminal alone, opens no ask there either: the Notification tells nothing', () => {
+    const asked = { ...questionAsked(), tool_input: { questions: [] } };
+    read(inAuto(started(asked, 'toolu_1')));
+
+    expect(read(notification('permission_prompt'))).toEqual({ events: [] });
+  });
+
+  it.each([questionAsked, planAsked])(
+    'one that came with no PreToolUse the driver read opens its ask still: %#',
+    (asked) => {
+      expect(askOf(asked()).content.kind).toBe(
+        asked().tool_name === 'ExitPlanMode' ? 'plan' : 'question',
+      );
+    },
+  );
+
+  it.each([questionAsked, planAsked])(
+    "a background task's opens nothing: it carries its agent_id: %#",
+    (asked) => {
+      expect(read({ ...asked(), agent_id: tasksAsk().agent_id })).toEqual({ events: [] });
+    },
+  );
+
+  it.each([questionAsked, planAsked])(
+    "its ask is stopped by the interrupt reply, the hook's request noted for the answer: %#",
+    (asked) => {
+      const payload = asked();
+      expect(askOf(payload)).toMatchObject({
+        interrupt: 'reply',
+        held: { hook: 'PermissionRequest', input: payload.tool_input },
+      });
+    },
+  );
+
+  it('a Notification that follows a held question opens nothing', () => {
+    const asked = { ...questionAsked(), permission_mode: 'auto' };
+    read(inAuto(started(asked, 'toolu_1')));
+    askOf(asked);
+
+    expect(read(notification('permission_prompt')).events).toEqual([]);
+  });
+});
+
+describe("a question's or a plan's call finished, by its id", () => {
+  it("a question answered in the terminal: PostToolUse with its call's id and another input (the answers added) finishes the ask's call", () => {
+    const asked = questionAsked();
+    const call = started(asked, 'toolu_1');
+    read(call);
+    const { ref } = askOf(asked);
+    const post = recordedPayload('PostToolUse', { tool_name: 'AskUserQuestion' });
+
+    expect(askEvents({ ...post, prompt_id: call.prompt_id, tool_use_id: 'toolu_1' })).toEqual([
+      { type: 'call-finished', ref },
+    ]);
+  });
+
+  it("a plan approved in the terminal: PostToolUse with its call's id and the input {} finishes the ask's call", () => {
+    const asked = planAsked();
+    const call = started(asked, 'toolu_1');
+    read(call);
+    const { ref } = askOf(asked);
+    const post = recordedPayload('PostToolUse', { tool_name: 'ExitPlanMode' });
+
+    expect(askEvents({ ...post, prompt_id: call.prompt_id, tool_use_id: 'toolu_1' })).toEqual([
+      { type: 'call-finished', ref },
+    ]);
+  });
+});
+
+describe('a question in dontAsk, held on its PreToolUse', () => {
+  it("one of the session's own opens a question ask held on it, beside its working event, stopped by keys", () => {
+    const pre = questionStarted('dontAsk');
+    const outcome = read(pre);
+
+    expect(outcome.events).toEqual([{ type: 'working' }]);
+    expect(outcome.ask).toEqual({
+      ref: expect.any(String),
+      content: expect.objectContaining({ kind: 'question' }),
+      interrupt: 'keys',
+      held: { hook: 'PreToolUse', input: pre.tool_input },
+    });
+  });
+
+  it.each([
+    ['another tool in dontAsk', { ...started(bashAsked(), 'toolu_1'), permission_mode: 'dontAsk' }],
+    ['a question in default', questionStarted('default')],
+    ['a question in auto', questionStarted('auto')],
+  ])('%s opens no ask: its PreToolUse is answered at once', (_case, pre) => {
+    expect(read(pre).ask).toBeUndefined();
+  });
+
+  it("a background task's opens nothing", () => {
+    const pre = { ...questionStarted('dontAsk'), agent_id: tasksAsk().agent_id };
+    expect(read(pre).ask).toBeUndefined();
+  });
+
+  it('the asking Notification that follows opens nothing: the call is asked', () => {
+    read(questionStarted('dontAsk'));
+
+    expect(read(notification('permission_prompt')).events).toEqual([]);
+  });
+
+  it('a question it cannot read opens no ask', () => {
+    const pre = { ...questionStarted('dontAsk'), tool_input: { questions: [] } };
+    expect(read(pre).ask).toBeUndefined();
+  });
 });

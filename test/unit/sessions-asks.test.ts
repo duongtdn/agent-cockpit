@@ -11,10 +11,11 @@ import {
 } from '../../src/server/sessions/sessions.ts';
 import { openUnitsOfWork, type UnitsOfWork } from '../../src/server/sessions/units-of-work.ts';
 import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
-import type { AskSettled } from '../../src/shared/ask.ts';
+import type { AskSettled, PermissionAsk } from '../../src/shared/ask.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
 import type { EndResult, InterruptResult, Session } from '../../src/shared/session.ts';
 import {
+  ASK_BY_KEYS_PATH,
   ASK_PATH,
   ASKED_IN_TERMINAL_PATH,
   CALL_FINISHED_PATH,
@@ -114,10 +115,14 @@ async function busySession(key = KEY): Promise<void> {
   host.show(key, 'the agent at work');
 }
 
-/** The agent asks a permission about a call: the id of the ask it opened, and its held hook. */
-function asked(ref: string, key = KEY): { id: string; held: FakeHeldHook } {
+/**
+ * The agent asks about a call, held for the app: the id of the ask it
+ * opened, and its held hook. A permission by default; with
+ * {@link ASK_BY_KEYS_PATH}, an ask on a request no reply interrupts.
+ */
+function asked(ref: string, key = KEY, path = ASK_PATH): { id: string; held: FakeHeldHook } {
   const before = holds.held.length;
-  hook(`${ASK_PATH}${ref}`, key);
+  hook(`${path}${ref}`, key);
   const held = holds.held[before];
   const id = asks.pending(key).at(-1)?.id;
   if (held === undefined || id === undefined) throw new Error(`No ask opened for ${ref}.`);
@@ -280,14 +285,14 @@ describe('a permission the agent asks', () => {
 describe('an ask a follower tries to change', () => {
   it('keeps the input the agent asked with: the reply the app’s answer writes is built from it', async () => {
     driver.answerReply = (ask, answer) => ({
-      command: ask.content.input.command as string,
+      command: ask.content.kind === 'permission' ? String(ask.content.input.command) : '',
       answer,
     });
     await busySession();
     const refused: unknown[] = [];
     asks.follow(KEY, (ask) => {
       try {
-        Object.assign(ask.input, { command: 'rm -rf /' });
+        Object.assign((ask as PermissionAsk).input, { command: 'rm -rf /' });
       } catch (error) {
         refused.push(error);
       }
@@ -948,6 +953,85 @@ describe('an interrupt of a session waiting on asks', () => {
   });
 });
 
+describe('an interrupt of a session whose held asks are stopped by keys', () => {
+  const { appAsk, busy, boundMs } = createStubDriver().interrupting;
+
+  beforeEach(tellTheKeysApart);
+
+  /** The agent asks, held for the app, on a request no reply interrupts. */
+  const askedByKeys = (ref: string) => asked(ref, KEY, ASK_BY_KEYS_PATH);
+
+  it('presses the busy plan’s keys once, writing no reply, when the oldest held ask takes none; every ask of the turn settled `cancelled` at the marker', async () => {
+    await busySession();
+    const first = askedByKeys('call-1');
+    const second = askedByKeys('call-2');
+    const result = interrupting();
+    await settle();
+
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+    expect(first.held.replies).toEqual([]);
+    expect(second.held.replies).toEqual([]);
+    expect(told).toEqual([]);
+    recordInterruption();
+
+    await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
+    expect(told).toEqual([first.id, second.id].map((id) => ({ id, key: KEY, by: 'cancelled' })));
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+  });
+
+  it('writes the reply to the oldest, no key, when the oldest takes it and a later one does not', async () => {
+    await busySession();
+    const first = asked('call-1');
+    const second = askedByKeys('call-2');
+    interrupting();
+    await settle();
+
+    expect(first.held.replies).toEqual([appAsk.reply]);
+    expect(second.held.replies).toEqual([]);
+    expect(writes()).toEqual([]);
+  });
+
+  it('presses the keys once, no reply written, when the oldest takes no reply and a later one does', async () => {
+    await busySession();
+    const first = askedByKeys('call-1');
+    const second = asked('call-2');
+    interrupting();
+    await settle();
+
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+    expect(first.held.replies).toEqual([]);
+    expect(second.held.replies).toEqual([]);
+  });
+
+  it('lets the next held ask decide when the oldest’s hook is found closed: keys for one that takes no reply', async () => {
+    await busySession();
+    const first = asked('call-1');
+    const second = askedByKeys('call-2');
+    first.held.breakUnseen();
+    interrupting();
+    await settle();
+
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+    expect(second.held.replies).toEqual([]);
+    expect(told).toEqual([{ id: first.id, key: KEY, by: 'cancelled' }]);
+  });
+
+  it('fails `interrupt-unconfirmed` with no second press when the keys are not confirmed within the bound: the asks settled `cancelled`, their hooks let go', async () => {
+    await busySession();
+    const { id, held } = askedByKeys('call-1');
+    const result = interrupting();
+
+    await vi.advanceTimersByTimeAsync(boundMs);
+
+    await expect(result).rejects.toMatchObject({ code: 'interrupt-unconfirmed', key: KEY });
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+    expect(held.replies).toEqual([]);
+    expect(told).toEqual([]);
+    await exits();
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+  });
+});
+
 describe('an end of a session waiting on asks', () => {
   const { appAsk, busy, boundMs } = createStubDriver().interrupting;
 
@@ -1023,6 +1107,25 @@ describe('an end of a session waiting on asks', () => {
     expect(second.held.end).toBe('released');
     expect(signals).toEqual([]);
     expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'app' });
+  });
+
+  it('with a held ask that takes no reply: one press of the busy plan’s keys, no reply, then the signal once the marker came; no ask pending once `ended`', async () => {
+    await busySession();
+    const { id, held } = asked('call-1', KEY, ASK_BY_KEYS_PATH);
+    const result = ending();
+    await settle();
+
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+    expect(signals).toEqual([]);
+    recordInterruption();
+    await settle();
+
+    expect(signals).toEqual([`${host.pidOf(KEY)} SIGTERM`]);
+    await exits();
+    await expect(result).resolves.toMatchObject({ action: 'ended' });
+    expect(held.replies).toEqual([]);
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+    expect(asks.pending('*')).toEqual([]);
   });
 
   it('with only an ask answerable in the terminal: one press of the driver’s keys, then the signal; the ask settled `cancelled` once, as the session ends', async () => {

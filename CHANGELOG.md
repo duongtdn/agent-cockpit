@@ -458,6 +458,28 @@ Nothing is published yet.
 - `renewToken()` closes the asks' followers too.
 - `examples/asks-on-page`: a page with no terminal that follows every ask
   and answers it, or says where to answer one only the terminal can.
+- Questions and plan approval, offered to the app as asks: the types
+  `QuestionAsk`, `Question`, `QuestionOption`, `QuestionAnswer`, `PlanAsk`
+  and `PlanAnswer` from `.` and `./client`, `Ask` and `AskAnswer` grown by
+  them. A question Claude Code asks (`AskUserQuestion`) is `{ id, key,
+  kind: 'question', questions: [{ text, header?, options: [{ label,
+  description? }], multiple }], answerable, since }`, answered `{ answers }`,
+  one `{ choices }` or `{ text }` per question in order; a plan
+  (`ExitPlanMode`) is `{ id, key, kind: 'plan', plan, answerable, since }`,
+  `plan` the plan file's Markdown or empty, answered `{ approve: true,
+  mode? }` or `{ approve: false, message? }`. Both are held on their
+  `PermissionRequest` while the terminal shows the dialog, the first answer
+  winning; a question in `dontAsk` is held on its `PreToolUse` (registered
+  with a 30-day timeout too) and offered to the app alone. `invalid-answer`
+  checks an answer against its ask's content (one answer per question, each
+  label one of its question's options, given once, one unless `multiple`)
+  and a plan's `mode` against where it holds: refused when the agent does
+  not go on in it after a plan, or when the cockpit is opened beyond
+  loopback and the mode is open and not accepted. A call answered in the
+  terminal is settled by its own `tool_use_id`. An interrupt stops a turn
+  on a question or a plan by the hook's reply, and on a question held in
+  `dontAsk` by one Esc. `examples/asks-on-page` gains the jobs "Ask me" and
+  "Plan a change", their asks drawn and answered on its page.
 
 ### Not yet: refused or missing in this version
 
@@ -472,7 +494,8 @@ Nothing is published yet.
   live: a restarted server lists the recorded keys `ended`.
 - `createCockpit` checks the platform and tmux, not Node's version.
 - The client has no `sessions.list()`; no activity events are built.
-- Asks are permissions only: a question, a plan's approval and a
-  background task's ask still show in the agent's terminal alone, the
-  session `busy`. An ask pending when the server stops is not offered
-  again after a restart: the agent keeps its dialog in the terminal.
+- Asks are permissions, questions and plans to approve: an MCP server's
+  input request and a background task's ask still show in the agent's
+  terminal alone, the session `busy`. An ask pending when the server stops
+  is not offered again after a restart: the agent keeps its dialog in the
+  terminal.

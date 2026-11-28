@@ -279,18 +279,33 @@ run.
   the rule syntax reads as its own — nothing is added, and the next call
   asks again. The app's deny and ask rules, and the cockpit's own denies,
   hold over every rule remembered.
+- **A plan approved never moves a session further than a launch could.**
+  A plan's answer may name the mode the session goes on in. The cockpit
+  refuses a mode the agent ignores after a plan (`bypassPermissions`,
+  `plan`), rather than tell the app it holds; and in a cockpit opened
+  beyond loopback (`authorize`), a mode whose sessions act beyond the
+  cockpit's lines without asking (`acceptEdits`, `auto`) unless the
+  driver's options accept open modes, as `createCockpit` refuses a launch
+  in it. A person in the terminal is not bound by this: the plan dialog's
+  own "Yes, and use auto mode" moves the session to `auto`, as cycling the
+  modes in the terminal does; it is the person's act at their own
+  terminal.
 - **An ask's content is the agent's.** Its `tool`, `input` and
-  `description` come from the agent, and so from the model and from
+  `description`, a question's texts and labels, and a plan come from the
+  agent, and so from the model and from
   whatever it read: a file, a web page, a tool's output, any of which an
   attacker may have written. A page shows them as text (`textContent`),
   never as HTML: a crafted input drawn as HTML would run script in the
-  page that holds the app's token. The description is the agent's own
-  words about the call; the input is what runs: a page that asks a person
-  to decide shows the input.
+  page that holds the app's token (a plan's Markdown, too, is shown as
+  text, or rendered with HTML left out). The description is the agent's
+  own words about the call; the input is what runs: a page that asks a
+  person to decide shows the input.
 - **Nothing is answered for the person.** The cockpit holds an ask until
   someone answers, interrupts the turn or ends the session, with no
   deadline (the agent's hook is set to wait 30 days), and never answers in
-  a person's place. An ask the agent shows in its terminal alone (in
+  a person's place. A question in `dontAsk`, which the agent would deny at
+  once, is held for the app the same way. An ask the agent shows in its
+  terminal alone (in
   `auto` and `plan`, behind an API endpoint that does not pass the agent's
   server-side check) waits for a person there: the app is told of it, but
   cannot answer it. When the cockpit closes, the hooks it held are

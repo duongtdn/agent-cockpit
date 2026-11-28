@@ -239,7 +239,6 @@ describe('the settings of a launch', () => {
 
     const httpEvents = [
       'UserPromptSubmit',
-      'PreToolUse',
       'PostToolUse',
       'Stop',
       'StopFailure',
@@ -254,13 +253,15 @@ describe('the settings of a launch', () => {
     ];
 
     expect(Object.keys(hooks).sort()).toEqual(
-      ['SessionStart', 'PermissionRequest', ...httpEvents].sort(),
+      ['SessionStart', 'PermissionRequest', 'PreToolUse', ...httpEvents].sort(),
     );
     for (const event of httpEvents) {
       expect(hooks[event]).toEqual([{ hooks: [httpHook] }]);
     }
     // A permission's hook is held until a person answers it: 30 days, the only bound the agent keeps.
     expect(hooks.PermissionRequest).toEqual([{ hooks: [{ ...httpHook, timeout: 2_592_000 }] }]);
+    // A question in dontAsk is held on its PreToolUse until the app answers it: the same bound.
+    expect(hooks.PreToolUse).toEqual([{ hooks: [{ ...httpHook, timeout: 2_592_000 }] }]);
   });
 
   it('post under a hook address given with a trailing slash too', async () => {
@@ -504,6 +505,26 @@ describe("the driver's other parts", () => {
       expect(reason).toMatch(/allowed_domains/);
       expect(reason).toMatch(/measured|seen/);
       expect(reason).not.toMatch(/not known/);
+    },
+  );
+});
+
+describe('the modes a session goes on in after a plan approved into them', () => {
+  it.each(['default', 'acceptEdits', 'auto', 'dontAsk'] as const)(
+    "are the agent's own, %s among them, each with the reach of a session launched in it",
+    (permissionMode) => {
+      for (const acceptOpenNetwork of [false, true]) {
+        expect(claudeCode({ acceptOpenNetwork }).modeAfterPlan(permissionMode)).toEqual(
+          claudeCode({ permissionMode, acceptOpenNetwork }).networkOf(),
+        );
+      }
+    },
+  );
+
+  it.each(['plan', 'bypassPermissions', 'turbo'])(
+    'leave out %s, which the agent ignores after a plan (contract 149)',
+    (mode) => {
+      expect(claudeCode().modeAfterPlan(mode)).toBeUndefined();
     },
   );
 });

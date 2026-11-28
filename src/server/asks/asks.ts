@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Ask, AskAnswer, AskSettled } from '../../shared/ask.js';
-import { CockpitError } from '../../shared/cockpit-error.js';
+import { CockpitError, type Issue } from '../../shared/cockpit-error.js';
 import type { AskContent } from '../driver.js';
 import { checkAnswer } from './answers.js';
 
@@ -20,6 +20,13 @@ export type Answering =
   | { readonly answerable: 'app'; readonly handOff: AnswerHandOff }
   | { readonly answerable: 'terminal' };
 
+/**
+ * The cockpit's own rules on an answer, beyond its ask's shape and content:
+ * the issues of an answer the cockpit will not hand to the agent, none for
+ * one it will. Given only an answer that fits its ask, as taken.
+ */
+export type AnswerIssues = (ask: Ask, answer: AskAnswer) => readonly Issue[];
+
 /** What settles an ask other than the app's answer, which the core reads from the agent. */
 export type SettledByAgent = Exclude<AskSettled['by'], 'app'>;
 
@@ -32,6 +39,12 @@ export interface AsksOptions {
    * default, as what the sessions' followers throw.
    */
   readonly handlerThrew?: (thrown: unknown) => void;
+  /**
+   * The cockpit's own rules on an answer, checked after its shape and its
+   * ask's content: none by default. The core builds them from the driver
+   * and the cockpit's options, which the asks know nothing of.
+   */
+  readonly answerIssues?: AnswerIssues;
 }
 
 /**
@@ -75,6 +88,7 @@ interface Follower {
 export class Asks {
   readonly #clock: () => Date;
   readonly #handlerThrew: (thrown: unknown) => void;
+  readonly #answerIssues: AnswerIssues;
   /** In the order the asks opened: a Map keeps its insertion order, and a replaced value its place. */
   readonly #pending = new Map<string, PendingAsk>();
   /** In the order the asks settled. */
@@ -89,6 +103,7 @@ export class Asks {
   constructor(options: AsksOptions) {
     this.#clock = options.clock;
     this.#handlerThrew = options.handlerThrew ?? ((thrown) => console.error(thrown));
+    this.#answerIssues = options.answerIssues ?? (() => []);
   }
 
   /**
@@ -201,17 +216,19 @@ export class Asks {
    * never opened, or forgotten; `already-settled` with `by` for an ask
    * settled before, or whose connection was found closed (`cancelled`);
    * `terminal-only` for an ask answerable in the terminal only;
-   * `invalid-answer` with `issues` for an answer that does not fit its kind.
+   * `invalid-answer` with `issues` for an answer that does not fit its
+   * kind's shape, then its ask's content, then the cockpit's own rules.
    * @throws {@link AsksClosedError} once the asks are closed, before any check.
    */
   async answer(id: string, answer: unknown): Promise<void> {
     if (this.#closed) throw new AsksClosedError(id);
     const { ask, handOff } = this.#answerable(id);
-    const checked = checkAnswer(ask.kind, answer);
-    if ('issues' in checked) {
+    const checked = checkAnswer(ask, answer);
+    const issues = 'issues' in checked ? checked.issues : this.#answerIssues(ask, checked.answer);
+    if ('issues' in checked || issues.length > 0) {
       throw new CockpitError('invalid-answer', `The answer does not fit the ask ${id}.`, {
         id,
-        issues: checked.issues,
+        issues,
       });
     }
     if (handOff(checked.answer) === 'written') {

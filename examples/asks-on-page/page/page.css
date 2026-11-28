@@ -100,3 +100,14 @@ tr[data-state="ended"] {
   padding: 0.5rem 0.75rem;
   opacity: 0.85;
 }
+fieldset.question {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
+  border: 1px solid var(--rule);
+}
+pre.plan {
+  white-space: pre-wrap;
+  padding: 0.5rem;
+  border: 1px solid var(--rule);
+}

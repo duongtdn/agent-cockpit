@@ -20,6 +20,10 @@ import { PATIENCE, POLL } from '../support/patience.ts';
 
 /** The session both tests run the job "Create a file" on: its key, whatever the file. */
 const CREATE = 'create';
+/** The session of the job "Ask me". */
+const QUESTION = 'question';
+/** The session of the job "Plan a change". */
+const PLAN = 'plan-approval';
 /** What the agent's permission dialog says, in its terminal. */
 const PERMISSION_DIALOG = 'Do you want to proceed?';
 /** What the scripted agent answers once its command ran. */
@@ -63,6 +67,11 @@ const sessionRow = (key: string) => page.locator(`#sessions tr[data-key="${key}"
 async function createFile(file: string): Promise<void> {
   await page.getByRole('textbox', { name: 'File' }).fill(file);
   await page.getByRole('button', { name: 'Create it', exact: true }).click();
+}
+
+/** Runs a job of no arguments, as a person presses its button. */
+async function runJob(title: string): Promise<void> {
+  await page.getByRole('button', { name: title, exact: true }).click();
 }
 
 /** Waits for a session's row to show a state. */
@@ -109,6 +118,33 @@ async function answerYesInTerminal(key: string): Promise<void> {
   throw new Error(`The dialog did not take Enter:\n${screenOf(key)}`);
 }
 
+/**
+ * Presses a key in a session's terminal until its screen shows the key
+ * taken, a few times at most: the agent's dialogs were seen to drop a key
+ * pressed as they draw themselves.
+ */
+async function pressUntil(key: string, keys: string, taken: (screen: string) => boolean) {
+  for (let presses = 1; presses <= DIALOG_KEY_PRESSES; presses++) {
+    tmux('send-keys', '-t', key, keys);
+    if (await cameTrue(() => taken(screenOf(key)), PATIENCE.dialogAnswered, POLL.screen)) return;
+  }
+  throw new Error(`The terminal did not take ${keys}:\n${screenOf(key)}`);
+}
+
+/**
+ * Answers the job "Ask me"'s two questions in its session's terminal, as a
+ * person does: Enter on the first's first option, Enter on the second's
+ * (a check box), Tab to the review, Enter to submit.
+ */
+async function answerQuestionsInTerminal(key: string): Promise<void> {
+  const firstAnswered = /☒ Fruit/u;
+  await eventually(() => expect(screenOf(key)).toContain('Which fruit'), undefined, WAIT_MS);
+  await pressUntil(key, 'Enter', (screen) => firstAnswered.test(screen));
+  await pressUntil(key, 'Enter', (screen) => screen.includes('[✔]'));
+  await pressUntil(key, 'Tab', (screen) => screen.includes('Review your answers'));
+  await pressUntil(key, 'Enter', (screen) => !screen.includes('Review your answers'));
+}
+
 describe('asks on the page, against the scripted API', () => {
   it('shows the permission the agent asks, its tool, input and description; Allow lets the turn go on, the ask settled by app', async () => {
     await page.goto(app.link);
@@ -153,5 +189,64 @@ describe('asks on the page, against the scripted API', () => {
     await expect.poll(() => pendingAsk(CREATE).count(), { timeout: WAIT_MS }).toBe(0);
     await inState(CREATE, 'idle');
     expect(await sessionRow(CREATE).locator('.last-answer').textContent()).toContain(COMMAND_RAN);
+  });
+
+  it('shows a question, its headers, texts and options, radio buttons for one choice and check boxes for several; a choice and a free answer, Submit: settled by app, the agent given both', async () => {
+    await runJob('Ask me');
+
+    const ask = pendingAsk(QUESTION);
+    await ask.waitFor();
+    await inState(QUESTION, 'waiting');
+    expect(await ask.getAttribute('data-answerable')).toBe('app');
+    const [fruit, colors] = await ask.locator('fieldset.question').all();
+    if (fruit === undefined || colors === undefined) throw new Error('Two questions expected.');
+    expect(await fruit.locator('legend').textContent()).toContain('Fruit');
+    expect(await fruit.locator('legend').textContent()).toContain('Which fruit');
+    expect(await fruit.getByRole('radio').count()).toBe(2);
+    expect(await colors.getByRole('checkbox').count()).toBe(3);
+    expect(await colors.locator('legend').textContent()).toContain('Which colors');
+    const id = await idOf(ask);
+
+    await fruit.getByRole('radio', { name: /^Mango/u }).check();
+    await colors.getByRole('textbox').fill('Purple, please');
+    await ask.getByRole('button', { name: 'Submit', exact: true }).click();
+
+    await settledAsk(id).waitFor();
+    expect(await settledAsk(id).locator('.by').textContent()).toBe('app');
+    await inState(QUESTION, 'idle');
+    const answer = await sessionRow(QUESTION).locator('.last-answer').textContent();
+    expect(answer).toContain('Mango');
+    expect(answer).toContain('Purple, please');
+  });
+
+  it('shows a plan to approve, its text preformatted; Approve: settled by app, the agent told it was approved', async () => {
+    await runJob('Plan a change');
+
+    const ask = pendingAsk(PLAN);
+    await ask.waitFor();
+    await inState(PLAN, 'waiting');
+    expect(await ask.locator('pre.plan').textContent()).toContain('greet.txt');
+    const id = await idOf(ask);
+
+    await ask.getByRole('button', { name: 'Approve', exact: true }).click();
+
+    await settledAsk(id).waitFor();
+    expect(await settledAsk(id).locator('.by').textContent()).toBe('app');
+    await inState(PLAN, 'idle');
+    expect(await sessionRow(PLAN).locator('.last-answer').textContent()).toContain('approved');
+  });
+
+  it('shows a question answered in the session’s terminal as settled by terminal', async () => {
+    await runJob('Ask me');
+    const ask = pendingAsk(QUESTION);
+    await ask.waitFor();
+    const id = await idOf(ask);
+
+    await answerQuestionsInTerminal(QUESTION);
+
+    await settledAsk(id).waitFor();
+    expect(await settledAsk(id).locator('.by').textContent()).toBe('terminal');
+    await expect.poll(() => pendingAsk(QUESTION).count(), { timeout: WAIT_MS }).toBe(0);
+    await inState(QUESTION, 'idle');
   });
 });

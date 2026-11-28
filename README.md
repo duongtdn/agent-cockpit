@@ -22,11 +22,11 @@ files the cockpit can name that would start code at its next launch. The Claude 
 own driver part, the agent's version checked before each launch, start-up
 dialogs, failed turns, background tasks and compaction. The app
 interrupts, ends and removes its units of work, and idle sessions end
-after a timeout. The agent's permission asks reach the app: followed on
-its server or its page, answered there or in the terminal, the first
-answer winning, "Allow for the session" never wider than the call. Still
-to come: the agent's questions, plans and background tasks' asks, the
-channel, activity.
+after a timeout. The agent's asks reach the app — its permissions, its
+questions and its plans to approve: followed on its server or its page,
+answered there or in the terminal, the first answer winning, "Allow for
+the session" never wider than the call. Still to come: an MCP server's
+input requests and background tasks' asks, the channel, activity.
 Nothing is published to npm so far.
 
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"

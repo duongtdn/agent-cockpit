@@ -27,6 +27,8 @@ function askOf(
   return {
     ref: 'call-1',
     content: { kind: 'permission', tool: change.tool ?? recordedTool, input },
+    interrupt: 'reply',
+    held: { hook: 'PermissionRequest', input },
   };
 }
 
@@ -235,6 +237,106 @@ describe('what "remember" adds for any other tool', () => {
   it('allows once, adding no rule, a tool whose name holds a character a rule reads as its own', () => {
     const ask = askOf('Bash', { tool: 'mcp__odd__name(x)', input: {} });
     expect(driver.answerReply(ask, REMEMBER)).toEqual(ALLOW);
+  });
+});
+
+/** A question's input as the agent gave it: a field the cockpit does not read kept in it. */
+const QUESTION_INPUT = {
+  questions: [
+    { question: 'Which fruit?', options: [{ label: 'Durian' }, { label: 'Mango' }] },
+    {
+      question: 'Which colors?',
+      options: [{ label: 'Red' }, { label: 'Green' }, { label: 'Blue' }],
+      multiSelect: true,
+    },
+  ],
+  metadata: { source: 'agent' },
+};
+
+/** A question held on a hook, read from the input the agent gave. */
+function questionHeldOn(hook: 'PermissionRequest' | 'PreToolUse'): AskOfCall {
+  return {
+    ref: 'call-q',
+    content: {
+      kind: 'question',
+      questions: [
+        {
+          text: 'Which fruit?',
+          options: [{ label: 'Durian' }, { label: 'Mango' }],
+          multiple: false,
+        },
+        {
+          text: 'Which colors?',
+          options: [{ label: 'Red' }, { label: 'Green' }, { label: 'Blue' }],
+          multiple: true,
+        },
+      ],
+    },
+    interrupt: hook === 'PermissionRequest' ? 'reply' : 'keys',
+    held: { hook, input: QUESTION_INPUT },
+  };
+}
+
+/** A plan held on its PermissionRequest, with the input the agent gave. */
+function planOf(input: Record<string, unknown>): AskOfCall {
+  return {
+    ref: 'call-p',
+    content: { kind: 'plan', plan: typeof input.plan === 'string' ? input.plan : '' },
+    interrupt: 'reply',
+    held: { hook: 'PermissionRequest', input },
+  };
+}
+
+const ANSWERS = { answers: [{ text: 'When ripe.' }, { choices: ['Blue', 'Red'] }] } as const;
+
+/** The input the agent goes on with: the one it gave, and each question's answer by its text. */
+const ANSWERED_INPUT = {
+  ...QUESTION_INPUT,
+  answers: { 'Which fruit?': 'When ripe.', 'Which colors?': 'Blue, Red' },
+};
+
+describe("Claude Code's reply to a question's answer", () => {
+  it("allows the call with the agent's input as it gave it and the answers, each question's choices joined in the app's order or its free text", () => {
+    expect(driver.answerReply(questionHeldOn('PermissionRequest'), ANSWERS)).toEqual(
+      decision('allow', { updatedInput: ANSWERED_INPUT }),
+    );
+  });
+
+  it("answers a question held on its PreToolUse (dontAsk) in that hook's envelope", () => {
+    expect(driver.answerReply(questionHeldOn('PreToolUse'), ANSWERS)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        updatedInput: ANSWERED_INPUT,
+      },
+    });
+  });
+});
+
+describe("Claude Code's reply to a plan's answer", () => {
+  it.each([{}, { plan: '# Plan', planFilePath: '/config/plans/p.md' }])(
+    "approves it with the agent's input as it gave it, no other permission: %j",
+    (input) => {
+      expect(driver.answerReply(planOf(input), { approve: true })).toEqual(
+        decision('allow', { updatedInput: input }),
+      );
+    },
+  );
+
+  it('approves it into a mode, set for the session', () => {
+    expect(driver.answerReply(planOf({}), { approve: true, mode: 'acceptEdits' })).toEqual(
+      decision('allow', {
+        updatedInput: {},
+        updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+      }),
+    );
+  });
+
+  it('rejects it with the message when given, bare without', () => {
+    expect(
+      driver.answerReply(planOf({}), { approve: false, message: 'Keep the old API.' }),
+    ).toEqual(decision('deny', { message: 'Keep the old API.' }));
+    expect(driver.answerReply(planOf({}), { approve: false })).toEqual(decision('deny'));
   });
 });
 

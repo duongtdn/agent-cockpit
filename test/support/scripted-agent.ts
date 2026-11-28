@@ -4,13 +4,16 @@ import { join } from 'node:path';
 import type { Driver } from '../../src/server/driver.ts';
 import {
   type FallbackRule,
+  type LoggedRequest,
   messageText,
   pacedTurn,
+  type RequestMessage,
   startFakeApi,
   type Turn,
   toolUse,
   turn,
 } from './fake-api/index.ts';
+import { PLAN, planFileNamedIn, TWO_QUESTIONS } from './questions-and-plans.ts';
 import { tearDownRun } from './real-agent/run-root.ts';
 import { startRealAgentShim } from './real-agent/shim.ts';
 
@@ -48,15 +51,24 @@ const COMMAND_RAN =
 /** What the fake API answers once the command it called was refused, before the refusal's text. */
 const COMMAND_REFUSED = 'The command was not run. The refusal said:';
 
+/** What a prompt says to have the agent ask the person {@link TWO_QUESTIONS}. */
+const ASKS_TO_BE_ASKED = 'Ask me which fruit';
+
+/** What a prompt says to have the agent plan, then ask to have its plan approved. */
+const ASKS_FOR_A_PLAN = 'Plan a greeting file';
+
 /**
  * An example app's stand-in for the agent's model: the Claude Code this
  * repository pins, against a scripted fake of Anthropic's API, so that a
  * person can try the example with no login, no network and no cost. Every
  * question gets {@link SCRIPTED_ANSWER} at once, except one that asks for
- * a thorough answer, which gets {@link THOROUGH_ANSWER}, written slowly,
- * and one that asks for `` `touch <file>` ``, which calls `Bash` with that
+ * a thorough answer, which gets {@link THOROUGH_ANSWER}, written slowly;
+ * one that asks for `` `touch <file>` ``, which calls `Bash` with that
  * command (the agent asks the person's permission first) and then says
- * whether it ran.
+ * whether it ran; one that asks to be asked, which asks the person two
+ * questions and says what they answered; and one that asks for a plan,
+ * which writes a plan to the plan file the agent names, asks to have it
+ * approved, and says whether it was.
  */
 export interface ScriptedAgent {
   /** The temporary folder that holds everything a session writes, removed by {@link close}. */
@@ -144,14 +156,17 @@ export async function startScriptedAgent(appName: string): Promise<ScriptedAgent
 
 /**
  * The fake API's answer to the conversation's last message: to a prompt
- * that asks for a `touch`, that call; to a tool's result, whether the
- * command ran; to any other prompt, {@link THOROUGH_ANSWER} when it asks
- * for that, else {@link SCRIPTED_ANSWER}. The prompt is read first: after a
- * call the person interrupted, the agent sends the next prompt in the same
- * message as the call's result.
+ * that asks for a `touch`, that call; to one that asks to be asked, the
+ * questions; to one that asks for a plan, its plan written; to a tool's
+ * result, what follows from it (by the tool called); to any other prompt,
+ * {@link THOROUGH_ANSWER} when it asks for that, else
+ * {@link SCRIPTED_ANSWER}. The prompt is read first: after a call the
+ * person interrupted, the agent sends the next prompt in the same message
+ * as the call's result.
  */
 const scriptedAnswerTo: FallbackRule = (request) => {
-  const last = request.body?.messages?.findLast(({ role }) => role === 'user');
+  const messages = request.body?.messages ?? [];
+  const last = messages.findLast(({ role }) => role === 'user');
   const prompt = messageText(last);
   const touched = ASKS_FOR_A_TOUCH.exec(prompt)?.[1];
   if (touched !== undefined) {
@@ -162,17 +177,30 @@ const scriptedAnswerTo: FallbackRule = (request) => {
       }),
     );
   }
+  if (prompt.includes(ASKS_TO_BE_ASKED)) return turn(toolUse('AskUserQuestion', TWO_QUESTIONS));
+  if (prompt.includes(ASKS_FOR_A_PLAN)) return planWritten(request);
   const result = toolResultOf(last?.content);
-  if (result !== undefined) return answerToToolResult(result);
+  if (result !== undefined) return answerToToolResult(result, toolOf(messages, result.callId));
   return prompt.includes(ASKS_FOR_A_THOROUGH_ANSWER)
     ? pacedTurn(turn(THOROUGH_ANSWER), THOROUGH_PACE)
     : turn(SCRIPTED_ANSWER);
 };
 
-/** A tool's result, as a message's block gives it: its text and whether it is a refusal or a failure. */
+/**
+ * The plan written to the plan file plan mode names to the model, as it
+ * tells a model to; with none named, the ask to leave plan mode at once.
+ */
+function planWritten(request: LoggedRequest): Turn {
+  const file = planFileNamedIn(request.body);
+  if (file === undefined) return turn(toolUse('ExitPlanMode', {}));
+  return turn(toolUse('Write', { file_path: file, content: PLAN }));
+}
+
+/** A tool's result, as a message's block gives it: its text, whether it is a refusal or a failure, and its call. */
 interface ToolResult {
   readonly text: string;
   readonly isError: boolean;
+  readonly callId: unknown;
 }
 
 /** The tool's result a message holds, if it holds one. */
@@ -187,11 +215,35 @@ function toolResultOf(
     typeof resultContent === 'string' || Array.isArray(resultContent)
       ? messageText({ role: 'user', content: resultContent })
       : '';
-  return { text, isError: block.is_error === true };
+  return { text, isError: block.is_error === true, callId: block.tool_use_id };
 }
 
-function answerToToolResult({ text, isError }: ToolResult): Turn {
-  return turn(isError ? `${COMMAND_REFUSED} ${text}` : COMMAND_RAN);
+/** The name of the tool a call of the conversation's was made to. */
+function toolOf(messages: readonly RequestMessage[], callId: unknown): unknown {
+  for (const { content } of messages) {
+    if (typeof content === 'string') continue;
+    const call = content.find(({ type, id }) => type === 'tool_use' && id === callId);
+    if (call !== undefined) return call.name;
+  }
+  return undefined;
+}
+
+/** What follows a tool's result, by the tool: the next step of a plan, or what came of the call. */
+function answerToToolResult({ text, isError }: ToolResult, tool: unknown): Turn {
+  switch (tool) {
+    case 'Write':
+      return turn(toolUse('ExitPlanMode', {}));
+    case 'ExitPlanMode':
+      return turn(isError ? `The plan was rejected, saying: ${text}` : 'The plan was approved.');
+    case 'AskUserQuestion':
+      return turn(
+        isError
+          ? `The questions were not answered: ${text}`
+          : `You answered. The agent said: ${text}`,
+      );
+    default:
+      return turn(isError ? `${COMMAND_REFUSED} ${text}` : COMMAND_RAN);
+  }
 }
 
 /** Sets variables of this process; the function returned gives back what they were. */

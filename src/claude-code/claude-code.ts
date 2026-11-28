@@ -14,7 +14,7 @@ import { writePrivateFile } from '../server/state/private-files.js';
 import { CockpitError } from '../shared/cockpit-error.js';
 import type { KeyRule } from '../shared/wire.js';
 import { agentVersionReader } from './agent-version.js';
-import { INTERRUPT_REPLY, permissionReply } from './ask-replies.js';
+import { answerReply, INTERRUPT_REPLY } from './ask-replies.js';
 import { agentConfigFolder, keepsConversation, type TranscriptLookup } from './conversations.js';
 import { createHookReader } from './hook-payloads.js';
 import {
@@ -58,7 +58,9 @@ const ENDING = { signal: 'SIGTERM', boundMs: 5_000 } as const;
  * `PermissionRequest`: that hook denied with `interrupt`, no message, which
  * the agent would show nowhere; it closes the turn's other held hooks
  * within milliseconds and writes one marker. One waiting on a dialog no
- * hook holds: one Esc, the only way left.
+ * hook holds: one Esc, the only way left. A question held on
+ * `PreToolUse` (in `dontAsk`), which no reply stops: one Esc too, the busy
+ * plan's, which closes the held hook.
  */
 const INTERRUPTING = {
   busy: { keys: ['Escape'] },
@@ -66,6 +68,18 @@ const INTERRUPTING = {
   terminalAsk: { keys: ['Escape'] },
   boundMs: 5_000,
 } as const;
+
+/**
+ * The modes the agent goes on in when a plan is approved into them
+ * (`setMode`); it ignores any other, `bypassPermissions` and `plan` among
+ * them, and goes on in `default`.
+ */
+const MODES_AFTER_A_PLAN: ReadonlySet<string> = new Set([
+  'default',
+  'acceptEdits',
+  'auto',
+  'dontAsk',
+]);
 
 /** The session's settings, which carry the token in the HTTP hooks' header. */
 const SETTINGS_FILE = 'settings.json';
@@ -229,6 +243,10 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     checkPart: checkJobPart,
     environmentIssues: personsFolderIssues,
     networkOf: (part) => networkOf(checked, part),
+    modeAfterPlan: (mode) =>
+      MODES_AFTER_A_PLAN.has(mode)
+        ? networkOf(checked, { permissionMode: mode as PermissionMode })
+        : undefined,
     readScreen,
     screenStateSigns: SCREEN_STATE_SIGNS,
     readInputBox,
@@ -244,7 +262,7 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
       return launchSession(launch, checked);
     },
     readHook: createHookReader(),
-    answerReply: permissionReply,
+    answerReply,
     follow: (conversation, report) =>
       followTranscript({ ...lookupOf(conversation), isNew: conversation.isNew }, report).stop,
     canResume: (conversation) => keepsConversation(lookupOf(conversation)),

@@ -16,6 +16,7 @@ const client = createCockpitClient({ baseUrl: BASE_URL });
 
 const connection = document.getElementById('connection');
 const runForm = document.getElementById('run-form');
+const askForm = document.getElementById('ask-form');
 const runResult = document.getElementById('run-result');
 const sessionsTable = document.getElementById('sessions');
 const noSessions = document.getElementById('no-sessions');
@@ -41,15 +42,24 @@ const asks = createAsksList(
 client.asks.on('settled', asks.settle);
 client.asks.follow('*', asks.show);
 
-runForm.addEventListener('submit', async (event) => {
+runForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  const jobId = event.submitter.value;
   const file = new FormData(runForm).get('file');
+  run(event.submitter.value, { file }, `on ${file}`);
+});
+
+askForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  run(event.submitter.value, {}, '');
+});
+
+/** Runs a job, saying what the run did, or why it was refused. */
+async function run(jobId, args, what) {
   runResult.textContent = 'Running…';
   try {
-    const result = await client.run(jobId, { file });
-    runResult.textContent = `${jobId} on ${file}: ${result.action} → ${result.state}.`;
+    const result = await client.run(jobId, args);
+    runResult.textContent = `${[jobId, what].filter(Boolean).join(' ')}: ${result.action} → ${result.state}.`;
   } catch (error) {
     runResult.textContent = explain(error);
   }
-});
+}

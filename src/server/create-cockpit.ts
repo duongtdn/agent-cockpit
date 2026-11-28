@@ -22,6 +22,7 @@ import {
   type UntestedVersion,
 } from './agent-status.js';
 import { APP_PORT_SOURCE, createAppPorts, type LearnsAppPorts } from './app-ports.js';
+import { answerRulesOf } from './asks/answer-rules.js';
 import { Asks } from './asks/asks.js';
 import {
   type CheckedCockpitOptions,
@@ -523,7 +524,10 @@ async function openCockpit(
     const appPorts = createAppPorts(checked.ports);
     // The core holds a key while it types a prompt; the pty bridge's terminals join it.
     const holds = createTerminalHolds();
-    const asks = new Asks({ clock: () => new Date() });
+    const asks = new Asks({
+      clock: () => new Date(),
+      answerIssues: answerRulesOf(checked.driver, checked.authorize),
+    });
     const sessions = createSessions({
       host,
       driver: checked.driver,

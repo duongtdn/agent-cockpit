@@ -25,6 +25,19 @@ const KINDS = {
     summary: (ask) => ask.description ?? JSON.stringify(ask.input),
     answers: permissionAnswers,
   },
+  question: {
+    title: (ask) =>
+      ask.questions[0]?.header ? `A question: ${ask.questions[0].header}` : 'A question',
+    content: questionContent,
+    summary: (ask) => ask.questions.map((question) => question.text).join(' '),
+    answers: questionAnswers,
+  },
+  plan: {
+    title: () => 'A plan to approve',
+    content: planContent,
+    summary: (ask) => ask.plan.split('\n').find((line) => line.trim() !== '') ?? 'leave plan mode',
+    answers: planAnswers,
+  },
 };
 
 /**
@@ -166,6 +179,79 @@ function permissionAnswers(_ask, answer) {
     answer(text === '' ? { allow: false } : { allow: false, message: text });
   });
   return [element('p', { className: 'answers' }, [allow, remember]), deny];
+}
+
+/**
+ * A question's content: each question, its header and text, its options
+ * (radio buttons for one choice, check boxes for several) and a field for
+ * a free answer, which answers that question when filled.
+ */
+function questionContent(ask) {
+  return ask.questions.map((question, index) => {
+    const set = element('fieldset', { className: 'question' });
+    set.dataset.index = String(index);
+    const legend = question.header ? `${question.header} — ${question.text}` : question.text;
+    set.append(element('legend', { textContent: legend }));
+    const type = question.multiple ? 'checkbox' : 'radio';
+    for (const option of question.options) {
+      const control = element('input', { type, name: `${ask.id}-${index}`, value: option.label });
+      const words = option.description ? `${option.label} — ${option.description}` : option.label;
+      set.append(element('label', { className: 'option' }, [control, ` ${words}`]));
+    }
+    const free = element('input', {
+      className: 'free',
+      placeholder: 'Or your own answer',
+      autocomplete: 'off',
+    });
+    free.setAttribute('aria-label', `Your own answer to ${question.text}`);
+    set.append(free);
+    return set;
+  });
+}
+
+/** A question's answer: one Submit for every question, each by its own answer or its choices. */
+function questionAnswers(_ask, answer) {
+  const submit = button('Submit', (event) => {
+    const sets = event.target.closest('li').querySelectorAll('fieldset.question');
+    answer({ answers: [...sets].map(answerOf) });
+  });
+  return [element('p', { className: 'answers' }, [submit])];
+}
+
+/** One question's answer: the free one when given, else the options checked. */
+function answerOf(set) {
+  const text = set.querySelector('input.free').value.trim();
+  if (text !== '') return { text };
+  const checked = set.querySelectorAll('input[type=radio]:checked, input[type=checkbox]:checked');
+  return { choices: [...checked].map((control) => control.value) };
+}
+
+/** A plan's content: its text, as the agent wrote it, preformatted. */
+function planContent(ask) {
+  const text = ask.plan === '' ? 'No plan text: the agent asks only to leave plan mode.' : ask.plan;
+  return [element('pre', { className: 'plan', textContent: text })];
+}
+
+/** A plan's answers: approve, approve and accept edits from then on, or reject with a message. */
+function planAnswers(_ask, answer) {
+  const approve = button('Approve', () => answer({ approve: true }));
+  const acceptEdits = button('Approve, accepting edits', () =>
+    answer({ approve: true, mode: 'acceptEdits' }),
+  );
+  const reject = element('form', { className: 'deny' });
+  const message = element('input', {
+    name: 'message',
+    placeholder: 'What to change (optional)',
+    autocomplete: 'off',
+  });
+  message.setAttribute('aria-label', 'What to change');
+  reject.append(message, element('button', { type: 'submit', textContent: 'Reject' }));
+  reject.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = message.value.trim();
+    answer(text === '' ? { approve: false } : { approve: false, message: text });
+  });
+  return [element('p', { className: 'answers' }, [approve, acceptEdits]), reject];
 }
 
 /** Turns the item's controls off while an answer is on its way, and on again when it failed. */

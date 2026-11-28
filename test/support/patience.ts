@@ -64,6 +64,12 @@ export const PATIENCE = {
    * the bound, the next Esc is a key of its own.
    */
   keyWithoutEffect: scaled(1_500),
+  /**
+   * The `Notification` the real agent sends about 6.5 s after an ask it
+   * holds on a hook (2.1.332), watched through where none may come: an
+   * absence has no sign to wait for.
+   */
+  heldAskNotification: scaled(10_000),
   /** A dialog answered, gone from the screen. */
   dialogAnswered: scaled(3_000),
   /** A process the test ended, gone. */

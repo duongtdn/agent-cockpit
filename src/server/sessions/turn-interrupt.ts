@@ -64,17 +64,18 @@ export interface InterruptedSession {
   /** Ends a session found gone from the host, as the next list of the host would. */
   gone(): Promise<void>;
   /**
-   * Stops the turn by a reply when it holds an ask the app can answer, in
-   * one synchronous step: the reply written to the oldest such ask whose
-   * hook takes it, then every ask of the turn settled `cancelled` and
-   * told. The others' hooks are left open, for the agent closes them as
-   * it reads the reply, until {@link releaseHooksLeftOpen}. An ask whose
-   * hook is found closed was let go by the agent: it is settled
-   * `cancelled`, and the next one tried.
+   * Stops the turn by a reply when its oldest held ask the app can answer
+   * takes one, in one synchronous step: the reply written to that ask's
+   * hook, then every ask of the turn settled `cancelled` and told. The
+   * others' hooks are left open, for the agent closes them as it reads
+   * the reply, until {@link releaseHooksLeftOpen}. An ask whose hook is
+   * found closed was let go by the agent: it is settled `cancelled`, and
+   * the next one decides.
    *
    * @param reply - The driver's reply that stops a turn.
    * @returns Whether a hook took the reply: false when the turn holds no
-   * ask the app can answer, or each one's hook was found closed.
+   * ask the app can answer, each one's hook was found closed, or the
+   * oldest takes no reply (nothing written: keys stop it).
    */
   stopByReply(reply: JsonValue): boolean;
   /** Ends with `{}` each hook {@link stopByReply} left open that the agent has not closed since. */
@@ -107,9 +108,9 @@ export interface InterruptOptions {
  *
  * | The turn | Stopped by |
  * |---|---|
- * | holds an ask the app can answer | The driver's reply, written to the oldest such ask's hook; every ask of the turn settled `cancelled`; no key. |
+ * | holds an ask the app can answer, the oldest taking a reply | The driver's reply, written to that ask's hook; every ask of the turn settled `cancelled`; no key. |
  * | else waits on an ask answerable in the terminal only | The driver's keys for it. |
- * | else | The driver's keys for a `busy` turn. |
+ * | else (the oldest held ask taking no reply among it) | The driver's keys for a `busy` turn; the asks settled as the interruption is read. |
  *
  * The session then has the driver's bound to be `idle`:
  * the turn ended, the transcript recorded the interruption, or the screen

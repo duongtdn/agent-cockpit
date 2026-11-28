@@ -239,7 +239,20 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   amended "No": no hook for the call, then `PostToolBatch`; 146 three
   concurrent `Read`s, each ask after its own `PreToolUse`'s answer; 147
   `auto`'s ask in the terminal alone, told by `Notification`
-  `agent_needs_input` then `permission_prompt`), `permission-asks` (the
+  `agent_needs_input` then `permission_prompt`), `questions-and-plans`
+  (the agent's half of 46, 47, 149, through `startContractAgent`: 46 a
+  question's `PermissionRequest` after its `PreToolUse`, in `default` and
+  `auto`, answered by `allow` with `updatedInput`, each answer in the
+  terminal and what it fires; 47 in `dontAsk`, no `PermissionRequest`, the
+  question denied unless its held `PreToolUse` answers it, Esc closing
+  that hook; 149 `ExitPlanMode`'s `PermissionRequest`, with and without a
+  plan file, approved into each mode, rejected with a message, each
+  answer in the terminal), `question-and-plan-asks` (the cockpit's half,
+  150–152: 150 a question offered, answered by the app or in the terminal,
+  interrupted by the reply, the cockpit closed under it; 151 a plan
+  offered, approved, approved into a mode, a mode refused, rejected,
+  answered in the terminal; 152 the `dontAsk` question offered to the app
+  alone and interrupted by one Esc), `permission-asks` (the
   cockpit's half, 137–148, through the cockpit's `asks`, `interrupt`, `end`
   and `close`: 137 the app's allow, the dialog closed, the call run; 138 a
   deny with a message, then bare, the turn going on; 139 "remember" on

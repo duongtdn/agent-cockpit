@@ -11,6 +11,12 @@ export type {
   AskSettled,
   PermissionAnswer,
   PermissionAsk,
+  PlanAnswer,
+  PlanAsk,
+  Question,
+  QuestionAnswer,
+  QuestionAsk,
+  QuestionOption,
 } from '../shared/ask.js';
 export type { CockpitErrorCode, CockpitErrorFields, Issue } from '../shared/cockpit-error.js';
 export { CockpitError, isCockpitError } from '../shared/cockpit-error.js';

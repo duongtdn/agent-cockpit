@@ -394,6 +394,13 @@ export const STUB_EVENTS: Readonly<Record<string, readonly DriverEvent[]>> = {
 export const ASK_PATH = '/ask:';
 
 /**
+ * The start of the path of a stub hook that asks about a call, held for
+ * the app's answer, on a request no reply interrupts: a turn holding it is
+ * stopped by keys. The call's reference follows it.
+ */
+export const ASK_BY_KEYS_PATH = '/ask-by-keys:';
+
+/**
  * The start of the path of a stub hook that tells a call finished: the
  * call's reference follows it.
  */
@@ -411,17 +418,25 @@ export const TOOL_RAN_PATH = '/tool-ran:';
  */
 export const ASKED_IN_TERMINAL_PATH = '/asked-in-terminal:';
 
-/** The permission a stub driver reads asked about a call: a `Bash` command named after it. */
+/**
+ * The permission a stub driver reads asked about a call: a `Bash` command
+ * named after it, a turn holding it stopped by the interrupt reply.
+ */
 export function stubAsk(ref: string): AskOfCall {
   return {
     ref,
     content: { kind: 'permission', tool: 'Bash', input: { command: `touch ${ref}` } },
+    interrupt: 'reply',
   };
 }
 
 /** What a stub hook whose path names a call tells: its ask, its end, or its ask in the terminal. */
 function readCallHook(path: string): HookOutcome | undefined {
   if (path.startsWith(ASK_PATH)) return { events: [], ask: stubAsk(path.slice(ASK_PATH.length)) };
+  if (path.startsWith(ASK_BY_KEYS_PATH)) {
+    const ask = stubAsk(path.slice(ASK_BY_KEYS_PATH.length));
+    return { events: [], ask: { ...ask, interrupt: 'keys' } };
+  }
   if (path.startsWith(TOOL_RAN_PATH)) {
     const ref = path.slice(TOOL_RAN_PATH.length);
     return { events: [{ type: 'working' }, { type: 'call-finished', ref }] };
@@ -431,7 +446,7 @@ function readCallHook(path: string): HookOutcome | undefined {
   }
   if (path.startsWith(ASKED_IN_TERMINAL_PATH)) {
     const ask = stubAsk(path.slice(ASKED_IN_TERMINAL_PATH.length));
-    return { events: [{ type: 'asked-in-terminal', ask }] };
+    return { events: [{ type: 'asked-in-terminal', ask: { ...ask, interrupt: 'keys' } }] };
   }
   return undefined;
 }

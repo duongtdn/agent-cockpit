@@ -22,7 +22,10 @@
  * `already-settled` with what settled it, and no key pressed into a
  * session while an ask the app can answer is pending in it, but the one
  * press of the interrupt's keys an interrupt makes once its reply went
- * unconfirmed: a Yes in the terminal had left that hook unread.
+ * unconfirmed (a Yes in the terminal had left that hook unread) or when
+ * the oldest held ask it found takes no reply (a request no reply
+ * interrupts, which keys stop); and no interrupt's reply written to a
+ * hook whose ask takes none.
  *
  * A failure prints its seed, its path and the shrunk sequence with its
  * `replayPath`; run it again with `INTERLEAVINGS_SEED`, `INTERLEAVINGS_PATH`
@@ -54,6 +57,7 @@ import { CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts'
 import type { Session } from '../../src/shared/session.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
 import {
+  ASK_BY_KEYS_PATH,
   ASK_PATH,
   ASKED_IN_TERMINAL_PATH,
   CALL_FINISHED_PATH,
@@ -171,7 +175,8 @@ const ANSWERS: Readonly<Record<Exclude<AnswerGiven, 'unknown-id'>, unknown>> = {
 
 /** The call a stub ask is about, as its content names it. */
 function refOf(ask: Ask): string {
-  return String(ask.input.command).replace(/^touch /, '');
+  const command = ask.kind === 'permission' ? ask.input.command : undefined;
+  return String(command).replace(/^touch /, '');
 }
 
 /** The core and the units of work on their doubles, and what the properties look at. */
@@ -186,6 +191,10 @@ class World {
    * in it, but an interrupt's one press after its reply: `<key> <write>`.
    */
   readonly writesWhileAsked: string[] = [];
+  /** Each interrupt's reply written to a held hook whose ask takes none: `<key> <call>`. */
+  readonly repliesToAsksByKeys: string[] = [];
+  /** The calls whose asks are held on a request no reply interrupts. */
+  readonly #callsByKeys = new Set<string>();
   /** The id of each ask opened, by the call it is about. */
   readonly #askOfCall = new Map<string, string>();
   /** How many times each ask opened was told settled. */
@@ -433,12 +442,22 @@ class World {
     }
   }
 
-  /** The agent asks a permission about a new call, held, or in its terminal only. */
-  ask(key: string, inTerminal: boolean): void {
+  /**
+   * The agent asks about a new call: held for the app, on a request the
+   * interrupt's reply stops or on one only keys stop, or in its terminal
+   * only.
+   */
+  ask(key: string, way: 'held' | 'held-by-keys' | 'in-terminal'): void {
     const call = `call-${[...this.#calls.values()].flat().length + 1}`;
     this.#calls.set(key, [...(this.#calls.get(key) ?? []), call]);
+    if (way === 'held-by-keys') this.#callsByKeys.add(call);
     const held = this.holds.held.length;
-    this.receive(key, `${inTerminal ? ASKED_IN_TERMINAL_PATH : ASK_PATH}${call}`);
+    const path = {
+      held: ASK_PATH,
+      'held-by-keys': ASK_BY_KEYS_PATH,
+      'in-terminal': ASKED_IN_TERMINAL_PATH,
+    };
+    this.receive(key, `${path[way]}${call}`);
     const hook = this.holds.held[held];
     if (hook !== undefined) this.#callOfHeld.set(hook, call);
   }
@@ -541,6 +560,10 @@ class World {
     return {
       reply: (body) => {
         const outcome = hook.reply(body);
+        const call = this.#callOfHeld.get(hook as FakeHeldHook) ?? '';
+        if (isDeepStrictEqual(body, INTERRUPT_REPLY) && this.#callsByKeys.has(call)) {
+          this.repliesToAsksByKeys.push(`${key} ${call}`);
+        }
         if (outcome === 'written' && isDeepStrictEqual(body, INTERRUPT_REPLY)) {
           this.#repliedToInterrupt = key;
           if (this.#interrupting.has(key)) this.#stoppedByTheReply.add(key);
@@ -750,20 +773,28 @@ class World {
   }
 
   #write(key: string, write: string): void {
-    const fallbackAfterTheReply =
-      write === INTERRUPT_KEYS &&
-      this.#stoppedByTheReply.has(key) &&
-      this.#interrupting.get(key) === 0;
+    const firstPress = write === INTERRUPT_KEYS && this.#interrupting.get(key) === 0;
+    const fallbackAfterTheReply = firstPress && this.#stoppedByTheReply.has(key);
+    const forAnAskByKeys =
+      firstPress && !this.#stoppedByTheReply.has(key) && this.#oldestHeldByKeys(key);
     if (write === INTERRUPT_KEYS) this.#pressedToInterrupt(key, write);
     // A write to a session gone is refused by the host: nothing reaches an agent.
     if (this.host.pidOf(key) === undefined) return;
-    if (!fallbackAfterTheReply && this.asks.pending(key).some((ask) => ask.answerable === 'app')) {
+    const allowedPress = fallbackAfterTheReply || forAnAskByKeys;
+    if (!allowedPress && this.asks.pending(key).some((ask) => ask.answerable === 'app')) {
       this.writesWhileAsked.push(`${key} ${write}`);
     }
     if (this.#ending.has(key)) this.writesAfterEnd.push(`${key} ${write}`);
     else if (this.#endsAsked.has(key) && write !== INTERRUPT_KEYS) {
       this.writesAfterEndAsked.push(`${key} ${write}`);
     }
+  }
+
+  /** Whether the oldest ask of the key the app can answer is held on a request only keys stop. */
+  #oldestHeldByKeys(key: string): boolean {
+    const oldest = this.asks.pending(key).find((ask) => ask.answerable === 'app');
+    if (oldest === undefined) return false;
+    return [...this.#callsByKeys].some((call) => this.#askOfCall.get(call) === oldest.id);
   }
 
   #pressedToInterrupt(key: string, keys: string): void {
@@ -966,6 +997,7 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
         file,
         fc.constantFrom(
           'asked',
+          'asked-by-keys',
           'asked-in-terminal',
           'asked-of-concurrent-calls',
           'yes',
@@ -977,13 +1009,14 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
       .map(([file, act]) =>
         command(`ask ${file} ${act}`, (world) => {
           const key = keyOf(file);
-          if (act === 'asked' || act === 'asked-in-terminal') {
-            world.ask(key, act === 'asked-in-terminal');
-          } else if (act === 'asked-of-concurrent-calls') {
-            // Concurrent calls of one batch: two held, one in the terminal only.
-            world.ask(key, false);
-            world.ask(key, false);
-            world.ask(key, true);
+          if (act === 'asked') world.ask(key, 'held');
+          else if (act === 'asked-by-keys') world.ask(key, 'held-by-keys');
+          else if (act === 'asked-in-terminal') world.ask(key, 'in-terminal');
+          else if (act === 'asked-of-concurrent-calls') {
+            // Concurrent calls of one batch: held by either way, one in the terminal only.
+            world.ask(key, 'held');
+            world.ask(key, 'held-by-keys');
+            world.ask(key, 'in-terminal');
           }
           // A tool that ran tells the turn works too (`PostToolUse`); one that failed only its end (`PostToolUseFailure`).
           else if (act === 'yes') world.finishCall(key, TOOL_RAN_PATH);
@@ -1080,7 +1113,7 @@ afterEach(() => {
 });
 
 describe('the sessions, whatever the order of what happens to them', () => {
-  it('leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply, a late answer refused with what settled its ask', async () => {
+  it('leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask', async () => {
     const { parameters, replayPath } = replay();
     await fc.assert(
       fc.asyncProperty(
@@ -1110,6 +1143,7 @@ describe('the sessions, whatever the order of what happens to them', () => {
             if (!world.closed) world.checkEveryAskSettled();
             expect(world.askBreaches).toEqual([]);
             expect(world.writesWhileAsked).toEqual([]);
+            expect(world.repliesToAsksByKeys).toEqual([]);
             if (!world.closed) {
               expect(world.sessions.liveKeys()).toEqual([]);
               const notEnded = world.sessions.list().filter((each) => each.state !== 'ended');

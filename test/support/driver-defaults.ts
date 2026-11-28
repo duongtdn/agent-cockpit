@@ -2,7 +2,7 @@ import type { Driver } from '../../src/server/driver.ts';
 
 /**
  * The parts of a driver that a test double's tests do not exercise: no
- * agent found, every part and environment fitting, a confined network, a screen that tells
+ * agent found, every part and environment fitting, a confined network (a plan approved into any mode among it), a screen that tells
  * nothing and no sign on it, nothing told outside the hooks, no input box (nothing typed or cleared), every first prompt
  * fitting the launch, the same settings for every part, SIGTERM to end, Esc to interrupt (a held ask by a reply that names it), each answer replied as it is. A double spreads them, then gives what its tests rest on.
  */
@@ -13,6 +13,7 @@ export const DRIVER_DEFAULTS: Pick<
   | 'checkPart'
   | 'environmentIssues'
   | 'networkOf'
+  | 'modeAfterPlan'
   | 'readScreen'
   | 'screenStateSigns'
   | 'follow'
@@ -30,6 +31,7 @@ export const DRIVER_DEFAULTS: Pick<
   checkPart: () => [],
   environmentIssues: async () => [],
   networkOf: () => ({ reach: 'confined' }),
+  modeAfterPlan: () => ({ reach: 'confined' }),
   readScreen: () => ({ shows: 'nothing' }),
   screenStateSigns: { launchPanelClosed: () => false, promptWithdrawn: () => false },
   follow: () => () => {},

@@ -9,8 +9,9 @@ starting over, interrupting, ending and removing, their records, the cap
 on live sessions, the idle timeout, a launcher form from the jobs'
 descriptions and choices), the sessions followed live, a
 session's terminal in the page, access (the app's own API routes, opening
-beyond loopback, and renewing the token), the agent's permission asks,
-followed and answered on a page, and the Claude Code driver: its
+beyond loopback, and renewing the token), the agent's asks (permissions,
+questions and plans to approve), followed and answered on a page, and the
+Claude Code driver: its
 options, a job's driver part, the sandbox and the agent's version. The sections after "Getting started" are
 written as the parts they describe are built; until then they only say what
 they will cover. [examples/jobs-console](../examples/jobs-console/DEMO.md) is
@@ -439,7 +440,7 @@ under a new id) is the one the session follows from then on, and the one
 an ended session's `canResume` tells of, and a resume will take up. `cockpit.sessions.follow` and the client's
 `sessions.follow` give the whole list at once, then at every change.
 
-A session is `waiting` while the agent asks a permission (see
+A session is `waiting` while the agent asks a person (see
 [Asks](#asks)): `pending` lists each ask, `{ kind: 'ask', id }` for one
 the app can answer, `{ kind: 'terminal', id }` for one only the terminal
 can. It is also `waiting` for something in the terminal that is no ask
@@ -643,13 +644,17 @@ timeout later.
 ## Asks
 
 What the agent asks a person before it goes on, and how an app shows and
-answers it. This version offers one kind, the **permission**: the agent
-asks whether it may run a tool (`Bash` with a command, `Write` on a file).
-Questions, plans to approve and a background task's asks come later; until
-then the agent's terminal shows them as before, the session `busy`.
+answers it. This version offers three kinds: the **permission** (the agent
+asks whether it may run a tool: `Bash` with a command, `Write` on a file),
+the **question** (a few questions, each with its options and room for a
+free answer) and the **plan** to approve before the agent leaves plan
+mode. An MCP server's input request and a background task's asks come
+later; until then the agent's terminal shows them as before, the session
+`busy`.
 
 **Both sides may answer; the first answer wins.** When Claude Code asks a
-permission, its terminal shows the dialog at once, and the cockpit holds
+permission, a question or a plan's approval, its terminal shows the dialog
+at once, and the cockpit holds
 the agent's hook and offers the same ask to the app. A person at the
 terminal is never blocked by the app, and an app without a terminal can
 answer from its page. The cockpit sets no deadline: an ask waits until
@@ -667,6 +672,16 @@ client.asks.on('settled', ({ id, key, by }) => markSettled(id, by)); // 'app' | 
 await client.asks.answer(ask.id, { allow: true });
 await client.asks.answer(ask.id, { allow: true, remember: 'session' });
 await client.asks.answer(ask.id, { allow: false, message: 'Not in this folder.' });
+
+// { id, key, kind: 'question', questions: [{ text, header?, options: [{ label, description? }], multiple }], … }
+await client.asks.answer(question.id, {
+  answers: [{ choices: ['Mango'] }, { text: 'Red, but not too bright' }], // one per question, in order
+});
+
+// { id, key, kind: 'plan', plan, … }: plan is Markdown, empty when the agent shows none
+await client.asks.answer(plan.id, { approve: true });
+await client.asks.answer(plan.id, { approve: true, mode: 'acceptEdits' });
+await client.asks.answer(plan.id, { approve: false, message: 'Keep the old API.' });
 ```
 
 The app's server has the same three calls on `cockpit.asks`. A follower
@@ -683,8 +698,25 @@ answered in the terminal just before can say so; `unknown-id`,
 `terminal-only` and `invalid-answer` are the other refusals, in that
 order. `on('settled')` tells every settlement once, the app's own answers
 included: `app`, `terminal` when a person answered in the terminal (a Yes,
-or a "No" with a text, the agent going on), `cancelled` when nobody did (a
-plain "No" or Esc in the terminal, an interrupt, the session's end).
+or a "No" with a text, a question answered or "Chat about this", a plan
+approved or "Tell Claude what to change", the agent going on), `cancelled`
+when nobody did (a plain "No" or Esc in the terminal, an interrupt, the
+session's end).
+
+**Questions and plans.** A question's answer names, for each question in
+order, either the labels chosen (exactly one unless the question is
+`multiple`) or a free text; a label the question does not offer, or one
+too many, is refused `invalid-answer` with an issue pointing at it, before
+the agent sees anything. A question is answered whole: to decline, stop
+the turn. A plan is approved, the session going on in the agent's mode
+after a plan (`default` for Claude Code), or in the `mode` the answer
+names; or rejected, its message reaching the model, which goes on
+planning. A `mode` the agent ignores after a plan (`bypassPermissions`,
+`plan`) is refused, and so, in a cockpit opened beyond loopback, is one
+the cockpit would not launch a session in (`acceptEdits`, `auto`) unless
+the driver accepts open modes. In `dontAsk`, Claude Code would deny a
+question at once: the cockpit holds it for the app instead, which alone
+can answer it (the terminal shows no dialog).
 
 **Allow for the session** (`remember: 'session'`) also lets later calls
 like this one through until the session ends, never wider than what the
@@ -710,7 +742,8 @@ person.
 **Stop and End.** Stop on a session waiting on asks stops its turn: an ask
 the app can answer is stopped by the cockpit's reply on the agent's hook,
 no key pressed, every ask of the turn settled `cancelled`; an ask only the
-terminal can answer, by one Esc. If the reply is not confirmed in time
+terminal can answer, or a question held in `dontAsk`, which no reply
+stops, by one Esc. If the reply is not confirmed in time
 (the person had just answered Yes in the terminal, and the agent no
 longer reads the hook while the tool runs), the cockpit presses one Esc,
 then waits again. End stops the turn so before it ends the session.

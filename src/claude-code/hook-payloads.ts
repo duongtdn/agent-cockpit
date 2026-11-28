@@ -27,10 +27,16 @@ export const HTTP_HOOK_EVENTS: readonly string[] = [
 
 /**
  * The timeout, in seconds, of the hooks that do not keep the agent's
- * default. A permission's hook is held until a person answers it, and the
- * agent never closes a held hook before its timeout: 30 days.
+ * default. A permission's hook, a question's or a plan's, is held until a
+ * person answers it, and the agent never closes a held hook before its
+ * timeout: 30 days. So is a question's `PreToolUse` in `dontAsk`: at the
+ * default the agent would give up on it, and the mode deny the question.
+ * Every other `PreToolUse` is answered at once.
  */
-export const HOOK_TIMEOUTS: Readonly<Record<string, number>> = { PermissionRequest: 2_592_000 };
+export const HOOK_TIMEOUTS: Readonly<Record<string, number>> = {
+  PermissionRequest: 2_592_000,
+  PreToolUse: 2_592_000,
+};
 
 /** What tells nothing. */
 const NOTHING: HookOutcome = { events: [] };
@@ -79,7 +85,8 @@ export type HookReader = (request: HookRequest) => HookOutcome;
  * task of the session's has is the compaction's, which failed, and ended.
  *
  * The session's own hooks are read for its asks too (`createAskReader`):
- * a permission it asks opens an ask, held until settled.
+ * a permission, a question or a plan it asks opens an ask, held until
+ * settled.
  *
  * @returns The reader: for a request, the events it tells and the ask it
  * opens; no event for a path that is not the hooks', a body that is no

@@ -367,6 +367,21 @@ export interface AskOfCall {
   readonly ref: string;
   /** What the agent asks. */
   readonly content: AskContent;
+  /**
+   * How a turn that holds this ask is stopped, when it is the oldest held
+   * ask of the turn: by the driver's interrupt reply on its request
+   * (`'reply'`), or by the busy plan's keys (`'keys'`), for a request no
+   * reply stops. An ask answerable in the terminal only holds no request:
+   * `'keys'`.
+   */
+  readonly interrupt: 'reply' | 'keys';
+  /**
+   * The driver's own note of the request it holds for the app's answer —
+   * which hook holds it, what the agent asked with — handed back to
+   * {@link Driver.answerReply}: opaque to the core. None for an ask no
+   * request holds.
+   */
+  readonly held?: unknown;
 }
 
 /** What a driver makes of a hook request. */
@@ -542,9 +557,11 @@ export interface SessionInterrupting {
   /** What stops the turn of a `busy` session. */
   readonly busy: KeysInterrupt;
   /**
-   * What stops a turn that holds an ask the app can answer: the reply the
-   * oldest such ask's held request is given. The agent rejects every call
-   * of the turn with it, and the core settles the turn's asks `cancelled`.
+   * What stops a turn whose oldest held ask the app can answer takes a
+   * reply ({@link AskOfCall.interrupt}): the reply its held request is
+   * given. The agent rejects every call of the turn with it, and the core
+   * settles the turn's asks `cancelled`. A turn whose oldest held ask
+   * takes none is stopped by the {@link SessionInterrupting.busy} keys.
    */
   readonly appAsk: ReplyInterrupt;
   /**
@@ -756,6 +773,16 @@ export interface Driver {
    */
   networkOf(part?: DriverPart): SessionNetwork;
   /**
+   * Tells how far a session reaches when a plan is approved into a
+   * permission mode: the reach of a session in that mode, by the app's
+   * options and acceptance, as {@link Driver.networkOf} tells it.
+   *
+   * @param mode - The mode a plan's approval names, in the driver's words.
+   * @returns The session's network in that mode; none when the agent does
+   * not go on in it after a plan, or the driver knows no such mode.
+   */
+  modeAfterPlan(mode: string): SessionNetwork | undefined;
+  /**
    * Reads the agent's screen, as the terminal shows it in text: where to
    * type, and what waits for a person in the terminal.
    *
@@ -840,9 +867,10 @@ export interface Driver {
   readHook(request: HookRequest): HookOutcome;
   /**
    * Makes the reply that gives the agent the app's answer to an ask it
-   * waits on: the call allowed once, allowed with a rule that spares the
-   * session asking it again, or denied with the app's message for the
-   * model.
+   * waits on, by the ask's kind: a permission's call allowed once, allowed
+   * with a rule that spares the session asking it again, or denied with
+   * the app's message for the model; a question's answers; a plan approved,
+   * into a mode or not, or rejected with the app's message.
    *
    * @param ask - The ask and its call, as the driver's
    * {@link HookOutcome.ask} gave them.

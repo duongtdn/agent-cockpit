@@ -226,6 +226,14 @@ describe("createCockpit's options", () => {
     ).toEqual([['driver']]);
   });
 
+  it('refuse a driver that does not say which modes its agent goes on in after a plan', async () => {
+    const { modeAfterPlan: _left, ...withoutModes } = claudeCode();
+
+    expect(
+      (await optionIssues({ ...valid(), driver: withoutModes })).map(({ path }) => path),
+    ).toEqual([['driver']]);
+  });
+
   it('refuse a job that does not fit, each issue with its path', async () => {
     const issues = await optionIssues({
       ...valid(),

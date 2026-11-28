@@ -596,7 +596,12 @@ interface OpenAsk {
   readonly ref: string;
   /** The hook the agent waits on for the app's answer; none for an ask answerable in the terminal only. */
   readonly held?: HeldHook;
+  /** How a turn whose oldest held ask this is gets stopped, as the driver read it. */
+  readonly interrupt: AskOfCall['interrupt'];
 }
+
+/** How the oldest held ask of a turn lets it be stopped: by the reply its hook took, or by keys. */
+type OldestHeld = { readonly by: 'reply'; readonly id: string } | { readonly by: 'keys' };
 
 /** An ask the core opens: what the driver read, and how the agent's request is held for the app's answer. */
 interface Asked {
@@ -893,14 +898,14 @@ class SessionRegistry implements Sessions {
    * ask the app can answer, as `InterruptedSession.stopByReply` says.
    */
   #stopByReply(entry: Entry, reply: JsonValue): boolean {
-    const taker = this.#replyToTheOldestHeld(entry, reply);
-    if (taker === undefined) return false;
+    const stopped = this.#replyToTheOldestHeld(entry, reply);
+    if (stopped?.by !== 'reply') return false;
     const settlements = takeAsks(entry, () => true, 'cancelled');
     const ids = settlements.map(({ id }) => id);
     this.#take(entry, courseSettled(courseOf(entry), ids, now()));
     // Told once the session changed, as the agent's settlements are.
     for (const { id, open } of settlements) {
-      if (open.held !== undefined && id !== taker) entry.hooksLeftOpen.set(id, open.held);
+      if (open.held !== undefined && id !== stopped.id) entry.hooksLeftOpen.set(id, open.held);
       this.#options.asks.settle(id, 'cancelled');
     }
     return true;
@@ -908,14 +913,18 @@ class SessionRegistry implements Sessions {
 
   /**
    * Writes a reply to the hook of the session's oldest ask the app can
-   * answer that takes it; one found closed was let go by the agent.
+   * answer, when that ask takes one; one found closed was let go by the
+   * agent, and the next one decides.
    *
-   * @returns The id of the ask whose hook took it, if one did.
+   * @returns The ask whose hook took the reply; `keys` when the oldest
+   * held ask takes none, nothing written; none when no hook is held, or
+   * each one was found closed.
    */
-  #replyToTheOldestHeld(entry: Entry, reply: JsonValue): string | undefined {
-    for (const [id, { held }] of [...entry.asks]) {
+  #replyToTheOldestHeld(entry: Entry, reply: JsonValue): OldestHeld | undefined {
+    for (const [id, { held, interrupt }] of [...entry.asks]) {
       if (held === undefined) continue;
-      if (held.reply(reply) === 'written') return id;
+      if (interrupt === 'keys') return { by: 'keys' };
+      if (held.reply(reply) === 'written') return { by: 'reply', id };
       this.#heldClosed(entry, id);
     }
     return undefined;
@@ -1113,7 +1122,8 @@ class SessionRegistry implements Sessions {
     const { id } = this.#options.asks.open(entry.key, ask.content, answering);
     opening.id = id;
     if (!this.#options.asks.pending(entry.key).some((each) => each.id === id)) return;
-    entry.asks.set(id, held === undefined ? { ref: ask.ref } : { ref: ask.ref, held });
+    const { ref, interrupt } = ask;
+    entry.asks.set(id, held === undefined ? { ref, interrupt } : { ref, held, interrupt });
     const course = courseOf(entry);
     const session = this.#sessionPastStartUp(entry, course.session);
     this.#hear(entry);

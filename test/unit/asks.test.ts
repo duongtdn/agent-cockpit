@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { type AnswerHandOff, Asks, AsksClosedError } from '../../src/server/asks/asks.ts';
+import {
+  type AnswerHandOff,
+  type AnswerIssues,
+  Asks,
+  AsksClosedError,
+} from '../../src/server/asks/asks.ts';
 import type { AskContent } from '../../src/server/driver.ts';
-import type { Ask, AskAnswer, AskSettled } from '../../src/shared/ask.ts';
+import type { Ask, AskAnswer, AskSettled, PermissionAsk } from '../../src/shared/ask.ts';
 import { isCockpitError } from '../../src/shared/cockpit-error.ts';
 
 const OPENED_AT = '2026-11-28T09:30:00.000Z';
@@ -18,14 +23,30 @@ const WRITE: AskContent = {
   input: { file_path: '/work/a.txt', content: 'a' },
 };
 
-/** A registry on a fixed clock, keeping what its handlers threw. */
-function registry() {
+const QUESTION: AskContent = {
+  kind: 'question',
+  questions: [{ text: 'Which fruit?', options: [{ label: 'Durian' }], multiple: false }],
+};
+
+/** A registry on a fixed clock, keeping what its handlers threw, with the cockpit's own rules when given. */
+function registry(answerIssues?: AnswerIssues) {
   const thrown: unknown[] = [];
   const asks = new Asks({
     clock: () => new Date(OPENED_AT),
     handlerThrew: (error) => void thrown.push(error),
+    ...(answerIssues === undefined ? {} : { answerIssues }),
   });
   return { asks, thrown };
+}
+
+/** The cockpit's own rules as a spy: the calls it was given, and the issues it gives. */
+function rules(issues: ReturnType<AnswerIssues> = []) {
+  const calls: Parameters<AnswerIssues>[] = [];
+  const answerIssues: AnswerIssues = (...args) => {
+    calls.push(args);
+    return issues;
+  };
+  return { calls, answerIssues };
 }
 
 /** A held connection: keeps the answers handed to it, and says whether each was written. */
@@ -91,11 +112,11 @@ describe('an ask given to its followers', () => {
       input: { note: { title: 'a', tags: ['x'] } },
     };
     asks.follow('*', (ask) => {
-      const note = ask.input.note as { title: string; tags: string[] };
+      const note = (ask as PermissionAsk).input.note as { title: string; tags: string[] };
       note.title = 'changed';
     });
     asks.follow('*', (ask) => {
-      (ask.input.note as { tags: string[] }).tags.push('y');
+      ((ask as PermissionAsk).input.note as { tags: string[] }).tags.push('y');
     });
     asks.follow('*', (ask) => {
       Object.assign(ask, { answerable: 'terminal' });
@@ -201,6 +222,79 @@ describe('the refusals of an answer, in order', () => {
     });
     expect(held.handed).toEqual([]);
     expect(asks.pending('k1')).toEqual([ask]);
+  });
+
+  it("refuses an answer that does not fit a question's content invalid-answer, with its issues, the ask left pending and nothing handed", async () => {
+    const { asks } = registry();
+    const held = connection();
+    const ask = asks.open('k1', QUESTION, held.answering);
+    expect(await refusal(asks.answer(ask.id, { answers: [{ choices: ['Mango'] }] }))).toMatchObject(
+      {
+        code: 'invalid-answer',
+        id: ask.id,
+        issues: [{ path: ['answers', 0, 'choices', 0] }],
+      },
+    );
+    expect(held.handed).toEqual([]);
+    expect(asks.pending('k1')).toEqual([ask]);
+  });
+
+  it('refuses an answer to a settled question already-settled before it looks at the answer', async () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', QUESTION, connection().answering);
+    asks.settle(ask.id, 'terminal');
+    expect(await refusal(asks.answer(ask.id, { answers: [{ choices: ['Mango'] }] }))).toMatchObject(
+      { code: 'already-settled', by: 'terminal' },
+    );
+  });
+
+  it.each([
+    ['its shape', { answers: 'Durian' }],
+    ['its content', { answers: [{ choices: ['Mango'] }] }],
+  ])("calls the cockpit's own rules only with an answer that passed %s", async (_layer, answer) => {
+    const spy = rules([{ path: ['x'], message: 'Never.' }]);
+    const { asks } = registry(spy.answerIssues);
+    const ask = asks.open('k1', QUESTION, connection().answering);
+    const refused = await refusal(asks.answer(ask.id, answer));
+    expect(spy.calls).toEqual([]);
+    expect(refused).not.toMatchObject({
+      issues: expect.arrayContaining([{ path: ['x'], message: 'Never.' }]),
+    });
+    expect(refused).toMatchObject({ code: 'invalid-answer' });
+  });
+
+  it("calls the cockpit's own rules with the ask and the answer as taken, a field given as undefined left out", async () => {
+    const spy = rules();
+    const { asks } = registry(spy.answerIssues);
+    const ask = asks.open('k1', QUESTION, connection().answering);
+    await asks.answer(ask.id, { answers: [{ choices: ['Durian'], text: undefined }] });
+    expect(spy.calls).toEqual([[ask, { answers: [{ choices: ['Durian'] }] }]]);
+  });
+
+  it("refuses invalid-answer with the issues the cockpit's own rules give, the ask left pending and nothing handed", async () => {
+    const issue = { path: ['mode'], message: 'Not that mode.' };
+    const { asks } = registry(rules([issue]).answerIssues);
+    const held = connection();
+    const ask = asks.open('k1', WRITE, held.answering);
+    expect(await refusal(asks.answer(ask.id, { allow: true }))).toMatchObject({
+      code: 'invalid-answer',
+      id: ask.id,
+      issues: [issue],
+    });
+    expect(held.handed).toEqual([]);
+    expect(asks.pending('k1')).toEqual([ask]);
+  });
+
+  it("hands the answer to its connection when the cockpit's own rules give no issue, and when none are given", async () => {
+    for (const { asks } of [registry(rules().answerIssues), registry()]) {
+      const held = connection();
+      const settled = collector<AskSettled>();
+      asks.on('settled', settled.handler);
+      const ask = asks.open('k1', WRITE, held.answering);
+      await asks.answer(ask.id, { allow: true });
+      expect(held.handed).toEqual([{ allow: true }]);
+      expect(settled.seen).toEqual([{ id: ask.id, key: 'k1', by: 'app' }]);
+    }
   });
 });
 

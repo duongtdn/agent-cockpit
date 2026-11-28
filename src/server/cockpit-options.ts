@@ -195,6 +195,7 @@ const DRIVER_FUNCTIONS: readonly string[] = [
   'checkPart',
   'environmentIssues',
   'networkOf',
+  'modeAfterPlan',
   'readScreen',
 ];
 
@@ -415,10 +416,15 @@ export function jobPartIssues(
 }
 
 /**
- * Why a cockpit opened beyond loopback must not launch sessions of this
- * reach: the driver's reason, when it is open and not accepted.
+ * Why a cockpit opened beyond loopback must not have sessions of this
+ * reach, launched or moved there: the driver's reason, when it is open and
+ * not accepted.
+ *
+ * @param authorize - The cockpit's `authorize`: none on loopback alone.
+ * @param network - The sessions' reach, as the driver tells it.
+ * @returns The reason, or none when the reach is allowed.
  */
-function openNetworkRefusal(
+export function openNetworkRefusal(
   authorize: CockpitOptions['authorize'],
   network: SessionNetwork,
 ): string | undefined {
