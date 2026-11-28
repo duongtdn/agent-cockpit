@@ -23,6 +23,8 @@ export const HTTP_HOOK_EVENTS: readonly string[] = [
   'PostToolUseFailure',
   'PostToolBatch',
   'Notification',
+  'Elicitation',
+  'ElicitationResult',
 ];
 
 /**
@@ -31,11 +33,13 @@ export const HTTP_HOOK_EVENTS: readonly string[] = [
  * person answers it, and the agent never closes a held hook before its
  * timeout: 30 days. So is a question's `PreToolUse` in `dontAsk`: at the
  * default the agent would give up on it, and the mode deny the question.
- * Every other `PreToolUse` is answered at once.
+ * Every other `PreToolUse` is answered at once. So is an MCP server's
+ * input request, held for the app.
  */
 export const HOOK_TIMEOUTS: Readonly<Record<string, number>> = {
   PermissionRequest: 2_592_000,
   PreToolUse: 2_592_000,
+  Elicitation: 2_592_000,
 };
 
 /** What tells nothing. */
@@ -86,7 +90,8 @@ export type HookReader = (request: HookRequest) => HookOutcome;
  *
  * The session's own hooks are read for its asks too (`createAskReader`):
  * a permission, a question or a plan it asks opens an ask, held until
- * settled.
+ * settled; an MCP server's input request opens one the core holds or
+ * lets go.
  *
  * @returns The reader: for a request, the events it tells and the ask it
  * opens; no event for a path that is not the hooks', a body that is no

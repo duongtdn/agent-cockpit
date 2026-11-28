@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { PLUGIN_ROOT } from '../support/elicitations.ts';
 import {
   type AgentFolders,
   agentEnvironment,
@@ -52,6 +53,11 @@ afterAll(() => {
 
 function argsWith(given: unknown): string[] {
   return [...SESSION, '--settings', JSON.stringify(given), '--permission-mode', 'default'];
+}
+
+/** A text matched as itself in a pattern. */
+function escaped(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /** The guard's check of a launch that would pass, with some of it changed. */
@@ -587,13 +593,129 @@ describe("the guard of the real agent's arguments", () => {
       expect(withPlugin()).not.toThrow();
     });
 
-    it('refuses a plugin with anything but commands: hooks, servers, agents', () => {
+    it('refuses a plugin with anything but commands and its MCP servers: hooks, agents, skills, a stray program', () => {
       manifest({ name: 'probe' });
-      for (const stray of ['hooks/hooks.json', '.mcp.json', 'agents/helper.md']) {
+      for (const stray of [
+        'hooks/hooks.json',
+        'agents/helper.md',
+        'skills/s/SKILL.md',
+        'other.js',
+        'lib/x.js',
+      ]) {
         const path = writeFile(join(plugin, stray), '{}');
-        expect(withPlugin(), stray).toThrow(/a plugin holding .*only commands have a rule/);
+        expect(withPlugin(), stray).toThrow(
+          new RegExp(
+            `a plugin holding ${escaped(stray)}: only commands and the MCP servers that are its programs have a rule`,
+          ),
+        );
         unlinkSync(path);
       }
+    });
+
+    describe('its MCP servers', () => {
+      const server = (file = 'house-server.js') => ({
+        command: 'node',
+        args: [`${PLUGIN_ROOT}/${file}`],
+      });
+      const servers = (mcpServers: object) =>
+        writeFile(join(plugin, '.mcp.json'), JSON.stringify({ mcpServers }));
+      const program = (file = 'house-server.js') => writeFile(join(plugin, file), '');
+
+      it('lets a server pass that is a program of the plugin, run by node: with its type, beside commands', () => {
+        manifest({ name: 'forms' });
+        program();
+        servers({ house: server() });
+        expect(withPlugin()).not.toThrow();
+        servers({ house: { type: 'stdio', ...server() } });
+        expect(withPlugin()).not.toThrow();
+        writeFile(join(plugin, 'commands', 'greet.md'), 'Say hello.');
+        expect(withPlugin()).not.toThrow();
+      });
+
+      it('lets two servers pass, each its own program', () => {
+        manifest({ name: 'forms' });
+        program('one.js');
+        program('two.js');
+        servers({ one: server('one.js'), two: server('two.js') });
+        expect(withPlugin()).not.toThrow();
+      });
+
+      it.each([
+        ['in a folder of the plugin', `${PLUGIN_ROOT}/lib/x.js`],
+        ['above the plugin', `${PLUGIN_ROOT}/../x.js`],
+        ['by an absolute path', '/usr/lib/x.js'],
+        ['that does not exist', `${PLUGIN_ROOT}/missing.js`],
+        ['that is no file of the plugin', '--verbose'],
+      ])('refuses an argument naming a program %s', (_, argument) => {
+        manifest({ name: 'forms' });
+        program();
+        writeFile(join(plugin, 'lib', 'x.js'), '');
+        servers({ house: { command: 'node', args: [argument] } });
+        expect(withPlugin()).toThrow(
+          new RegExp(
+            `the MCP server "house", whose argument ${escaped(argument)} is no program at the plugin's top`,
+          ),
+        );
+      });
+
+      it('refuses a server that names no program: no arguments, or none given', () => {
+        manifest({ name: 'forms' });
+        program();
+        for (const house of [{ command: 'node', args: [] }, { command: 'node' }]) {
+          servers({ house });
+          expect(withPlugin(), JSON.stringify(house)).toThrow(
+            /the MCP server "house", which names no program of the plugin/,
+          );
+        }
+      });
+
+      it('refuses a program that is a link, to a file of the plugin or elsewhere', () => {
+        manifest({ name: 'forms' });
+        program('real.js');
+        for (const target of [join(plugin, 'real.js'), join(elsewhere, 'outside.js')]) {
+          writeFileSync(join(elsewhere, 'outside.js'), '');
+          const link = join(plugin, 'linked.js');
+          symlinkSync(target, link);
+          made.push(link);
+          servers({ house: server('linked.js') });
+          expect(withPlugin(), target).toThrow(
+            /whose argument .*linked\.js is no program at the plugin's top/,
+          );
+          unlinkSync(link);
+        }
+      });
+
+      it.each(['python3', '/usr/bin/node', 'sh'])('refuses a server run by %s', (command) => {
+        manifest({ name: 'forms' });
+        program();
+        servers({ house: { ...server(), command } });
+        expect(withPlugin()).toThrow(
+          new RegExp(
+            `the MCP server "house", run by ${escaped(JSON.stringify(command))}: only node has a rule`,
+          ),
+        );
+      });
+
+      it('refuses a server by address, with variables or a folder, a file that says more, or no JSON', () => {
+        manifest({ name: 'forms' });
+        program();
+        for (const [given, problem] of [
+          [{ house: { type: 'http', url: 'http://127.0.0.1:1' } }, /which says "url"/],
+          [{ house: { ...server(), env: { A: '1' } } }, /which says "env"/],
+          [{ house: { ...server(), cwd: '/' } }, /which says "cwd"/],
+        ] as const) {
+          servers(given);
+          expect(withPlugin(), JSON.stringify(given)).toThrow(problem);
+        }
+        writeFile(join(plugin, '.mcp.json'), JSON.stringify({ mcpServers: {}, other: 1 }));
+        expect(withPlugin()).toThrow(
+          /a plugin whose \.mcp\.json is refused: it says "other", which has no rule/,
+        );
+        writeFile(join(plugin, '.mcp.json'), '{');
+        expect(withPlugin()).toThrow(
+          /a plugin whose \.mcp\.json is refused: it cannot be read as JSON of an object/,
+        );
+      });
     });
 
     it('refuses a manifest that says more than who the plugin is, or no JSON', () => {

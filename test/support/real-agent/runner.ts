@@ -9,7 +9,12 @@ import {
   variablesAfter,
 } from './environment.ts';
 import { type AgentLaunch, assertStaysLocal, loopbackOrigin } from './guard.ts';
-import { agentFoldersOutside, createAgentFolders, tearDownRun } from './run-root.ts';
+import {
+  agentFoldersOutside,
+  createAgentFolders,
+  type McpServersOf,
+  tearDownRun,
+} from './run-root.ts';
 
 export type { AgentSession, SessionEnd, TranscriptEntry } from '../agent-session.ts';
 
@@ -35,6 +40,8 @@ export interface RealAgentRunnerOptions {
    * which the launch rules must let pass; none by default.
    */
   readonly variables?: Readonly<Record<string, string>>;
+  /** The person's MCP servers, in the agent's configuration file; none by default. */
+  readonly mcpServers?: McpServersOf;
 }
 
 /** What a test chooses about one launch. */
@@ -43,6 +50,11 @@ export interface LaunchOptions {
   readonly prompt?: string;
   /** The session's permission mode; `default` when left out. */
   readonly permissionMode?: string;
+  /**
+   * Options added before the prompt (`--plugin-dir`, `--strict-mcp-config`),
+   * each of which the launch rules must let pass; none by default.
+   */
+  readonly options?: readonly string[];
 }
 
 /** Runs the pinned agent for one test, in folders and on a tmux socket of its own. */
@@ -99,7 +111,7 @@ export async function startRealAgentRunner(
   options: RealAgentRunnerOptions,
 ): Promise<RealAgentRunner> {
   const apiOrigin = loopbackOrigin(options.apiBaseUrl);
-  const folders = await createAgentFolders(options.leftOutOfRecipe);
+  const folders = await createAgentFolders(options.leftOutOfRecipe, options.mcpServers);
   const environment = { ...agentEnvironment(folders, apiOrigin), ...options.variables };
   const host = createTmuxSessionHost({ appName: `real-agent-${randomUUID()}` });
   const processIds: number[] = [];
@@ -108,7 +120,7 @@ export async function startRealAgentRunner(
 
   async function launch(
     conversation: readonly [option: '--session-id' | '--resume', id: string],
-    { prompt, permissionMode = 'default' }: LaunchOptions,
+    { prompt, permissionMode = 'default', options: more = [] }: LaunchOptions,
   ): Promise<AgentSession> {
     const changes = onlyTheseVariables(environment, process.env);
     const checked: AgentLaunch = {
@@ -122,6 +134,7 @@ export async function startRealAgentRunner(
         permissionMode,
         '--model',
         'haiku',
+        ...more,
         ...(prompt === undefined ? [] : ['--', prompt]),
       ],
       workFolder: folders.workFolder,

@@ -1,6 +1,106 @@
 {
   "version": "2.1.332",
   "payloads": {
+    "Elicitation": [
+      {
+        "shape": "mode=form +requested_schema",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "7385b449-a5ea-4b9b-a6c5-3c12e15228ac",
+          "hook_event_name": "Elicitation",
+          "mcp_server_name": "elicit",
+          "message": "Which roof should the house have?",
+          "mode": "form",
+          "requested_schema": {
+            "type": "object",
+            "properties": {
+              "roof": {
+                "type": "string",
+                "title": "Roof",
+                "description": "The roof",
+                "enum": ["flat", "pitched"]
+              }
+            },
+            "required": ["roof"]
+          }
+        }
+      },
+      {
+        "shape": "mode=url +elicitation_id +url",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "a851bbc6-0a9f-4141-8c66-86acc4d659be",
+          "hook_event_name": "Elicitation",
+          "mcp_server_name": "elicit",
+          "message": "Open the page to connect your account.",
+          "mode": "url",
+          "url": "https://example.com/connect?state=abc",
+          "elicitation_id": "elic-url-1"
+        }
+      }
+    ],
+    "ElicitationResult": [
+      {
+        "shape": "mode=form action=accept +content",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "1b522e25-e287-48f3-9d61-978bfc5a2aa2",
+          "hook_event_name": "ElicitationResult",
+          "mcp_server_name": "elicit",
+          "mode": "form",
+          "action": "accept",
+          "content": {
+            "roof": "flat"
+          }
+        }
+      },
+      {
+        "shape": "mode=form action=cancel",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "91b013f6-ee53-4d9a-ab4e-3867f3606e87",
+          "hook_event_name": "ElicitationResult",
+          "mcp_server_name": "elicit",
+          "mode": "form",
+          "action": "cancel"
+        }
+      },
+      {
+        "shape": "mode=form action=decline",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "b89b0847-9189-4028-a7b6-b72751af45cb",
+          "hook_event_name": "ElicitationResult",
+          "mcp_server_name": "elicit",
+          "mode": "form",
+          "action": "decline"
+        }
+      },
+      {
+        "shape": "mode=url action=accept +elicitation_id",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "09fccbfe-a035-4ee9-a6e4-dd98b051b859",
+          "hook_event_name": "ElicitationResult",
+          "mcp_server_name": "elicit",
+          "elicitation_id": "elic-url-1",
+          "mode": "url",
+          "action": "accept"
+        }
+      }
+    ],
     "MessageDisplay": [
       {
         "shape": "plain",
@@ -29,6 +129,30 @@
           "hook_event_name": "Notification",
           "message": "Auto mode can't check actions in this session and needs your choice",
           "notification_type": "agent_needs_input"
+        }
+      },
+      {
+        "shape": "notification_type=elicitation_dialog",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "1b522e25-e287-48f3-9d61-978bfc5a2aa2",
+          "hook_event_name": "Notification",
+          "message": "Claude Code needs your input",
+          "notification_type": "elicitation_dialog"
+        }
+      },
+      {
+        "shape": "notification_type=elicitation_response",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "91b013f6-ee53-4d9a-ab4e-3867f3606e87",
+          "hook_event_name": "Notification",
+          "message": "Elicitation response for server \"elicit\": cancel",
+          "notification_type": "elicitation_response"
         }
       },
       {
@@ -634,6 +758,174 @@
         }
       },
       {
+        "shape": "tool_name=mcp__elicit__choose_roof +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "7385b449-a5ea-4b9b-a6c5-3c12e15228ac",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__elicit__choose_roof",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"pitched\"}}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 10054,
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__choose_roof_given_up +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "a10222a4-3e1c-450a-81b3-f616ff95874f",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__elicit__choose_roof_given_up",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "No answer: the form timed out."
+            }
+          ],
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 59,
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__nested +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "64c5f465-ac67-4d19-91f3-22550c8f11c7",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__elicit__nested",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "The person answered: {\"code\":-32602,\"message\":\"Invalid elicitation request: [\\n  {\\n    \\\"code\\\": \\\"invalid_union\\\",\\n    \\\"errors\\\": [\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_union\\\",\\n          \\\"errors\\\": [\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_union\\\",\\n                \\\"errors\\\": [\\n                  [\\n                    {\\n                      \\\"code\\\": \\\"invalid_value\\\",\\n                      \\\"values\\\": [\\n                        \\\"string\\\"\\n                      ],\\n                      \\\"path\\\": [\\n                        \\\"type\\\"\\n                      ],\\n                      \\\"message\\\": \\\"Invalid input: expected \\\\\\\"string\\\\\\\"\\\"\\n                    },\\n                    {\\n                      \\\"expected\\\": \\\"array\\\",\\n                      \\\"code\\\": \\\"invalid_type\\\",\\n                      \\\"path\\\": [\\n                        \\\"enum\\\"\\n                      ],\\n                      \\\"message\\\": \\\"Invalid input: expected array, received undefined\\\"\\n                    }\\n                  ],\\n                  [\\n                    {\\n                      \\\"code\\\": \\\"invalid_union\\\",\\n                      \\\"errors\\\": [\\n                        [\\n                          {\\n                            \\\"code\\\": \\\"invalid_value\\\",\\n                            \\\"values\\\": [\\n                              \\\"string\\\"\\n                            ],\\n                            \\\"path\\\": [\\n                              \\\"type\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected \\\\\\\"string\\\\\\\"\\\"\\n                          },\\n                          {\\n                            \\\"expected\\\": \\\"array\\\",\\n                            \\\"code\\\": \\\"invalid_type\\\",\\n                            \\\"path\\\": [\\n                              \\\"enum\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected array, received undefined\\\"\\n                          }\\n                        ],\\n                        [\\n                          {\\n                            \\\"code\\\": \\\"invalid_value\\\",\\n                            \\\"values\\\": [\\n                              \\\"string\\\"\\n                            ],\\n                            \\\"path\\\": [\\n                              \\\"type\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected \\\\\\\"string\\\\\\\"\\\"\\n                          },\\n                          {\\n                            \\\"expected\\\": \\\"array\\\",\\n                            \\\"code\\\": \\\"invalid_type\\\",\\n                            \\\"path\\\": [\\n                              \\\"oneOf\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected array, received undefined\\\"\\n                          }\\n                        ]\\n                      ],\\n                      \\\"path\\\": [],\\n                      \\\"message\\\": \\\"Invalid input\\\"\\n                    }\\n                  ],\\n                  [\\n                    {\\n                      \\\"code\\\": \\\"invalid_union\\\",\\n                      \\\"errors\\\": [\\n                        [\\n                          {\\n                            \\\"code\\\": \\\"invalid_value\\\",\\n                            \\\"values\\\": [\\n                              \\\"array\\\"\\n                            ],\\n                            \\\"path\\\": [\\n                              \\\"type\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected \\\\\\\"array\\\\\\\"\\\"\\n                          },\\n                          {\\n                            \\\"expected\\\": \\\"object\\\",\\n                            \\\"code\\\": \\\"invalid_type\\\",\\n                            \\\"path\\\": [\\n                              \\\"items\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected object, received undefined\\\"\\n                          }\\n                        ],\\n                        [\\n                          {\\n                            \\\"code\\\": \\\"invalid_value\\\",\\n                            \\\"values\\\": [\\n                              \\\"array\\\"\\n                            ],\\n                            \\\"path\\\": [\\n                              \\\"type\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected \\\\\\\"array\\\\\\\"\\\"\\n                          },\\n                          {\\n                            \\\"expected\\\": \\\"object\\\",\\n                            \\\"code\\\": \\\"invalid_type\\\",\\n                            \\\"path\\\": [\\n                              \\\"items\\\"\\n                            ],\\n                            \\\"message\\\": \\\"Invalid input: expected object, received undefined\\\"\\n                          }\\n                        ]\\n                      ],\\n                      \\\"path\\\": [],\\n                      \\\"message\\\": \\\"Invalid input\\\"\\n                    }\\n                  ]\\n                ],\\n                \\\"path\\\": [],\\n                \\\"message\\\": \\\"Invalid input\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"values\\\": [\\n                  \\\"boolean\\\"\\n                ],\\n                \\\"path\\\": [\\n                  \\\"type\\\"\\n                ],\\n                \\\"message\\\": \\\"Invalid input: expected \\\\\\\"boolean\\\\\\\"\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"values\\\": [\\n                  \\\"string\\\"\\n                ],\\n                \\\"path\\\": [\\n                  \\\"type\\\"\\n                ],\\n                \\\"message\\\": \\\"Invalid input: expected \\\\\\\"string\\\\\\\"\\\"\\n              }\\n            ],\\n            [\\n              {\\n                \\\"code\\\": \\\"invalid_value\\\",\\n                \\\"values\\\": [\\n                  \\\"number\\\",\\n                  \\\"integer\\\"\\n                ],\\n                \\\"path\\\": [\\n                  \\\"type\\\"\\n                ],\\n                \\\"message\\\": \\\"Invalid option: expected one of \\\\\\\"number\\\\\\\"|\\\\\\\"integer\\\\\\\"\\\"\\n              }\\n            ]\\n          ],\\n          \\\"path\\\": [\\n            \\\"requestedSchema\\\",\\n            \\\"properties\\\",\\n            \\\"address\\\"\\n          ],\\n          \\\"message\\\": \\\"Invalid input\\\"\\n        }\\n      ],\\n      [\\n        {\\n          \\\"code\\\": \\\"invalid_value\\\",\\n          \\\"values\\\": [\\n            \\\"url\\\"\\n          ],\\n          \\\"path\\\": [\\n            \\\"mode\\\"\\n          ],\\n          \\\"message\\\": \\\"Invalid input: expected \\\\\\\"url\\\\\\\"\\\"\\n        },\\n        {\\n          \\\"expected\\\": \\\"string\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [\\n            \\\"elicitationId\\\"\\n          ],\\n          \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n        },\\n        {\\n          \\\"expected\\\": \\\"string\\\",\\n          \\\"code\\\": \\\"invalid_type\\\",\\n          \\\"path\\\": [\\n            \\\"url\\\"\\n          ],\\n          \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n        }\\n      ]\\n    ],\\n    \\\"path\\\": [\\n      \\\"params\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input\\\"\\n  }\\n]\"}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 14,
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__odd +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "ecaca603-87e6-4424-8426-f73150eeacf3",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__elicit__odd",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "The person answered: {\"action\":\"cancel\",\"content\":{}}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_3_0",
+          "duration_ms": 11,
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__open_link +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "a851bbc6-0a9f-4141-8c66-86acc4d659be",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__elicit__open_link",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "The person answered: {\"action\":\"accept\"}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 19,
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__plugin_forms_elicit__choose_roof +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "70e8d7a3-9375-4c1e-90fb-6667c6d25d88",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__plugin_forms_elicit__choose_roof",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"flat\"}}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 17,
+          "mcp_server": {
+            "name": "plugin:forms:elicit",
+            "source": "plugin"
+          }
+        }
+      },
+      {
         "shape": "tool_name=Read",
         "payload": {
           "session_id": "{{session_id}}",
@@ -889,6 +1181,132 @@
             "planFilePath": "{{root}}/config/plans/hi-majestic-owl.md"
           },
           "tool_use_id": "toolu_fake_3_0"
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__choose_roof +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "7385b449-a5ea-4b9b-a6c5-3c12e15228ac",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__elicit__choose_roof",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__choose_roof_given_up +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "a10222a4-3e1c-450a-81b3-f616ff95874f",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__elicit__choose_roof_given_up",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__nested +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "64c5f465-ac67-4d19-91f3-22550c8f11c7",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__elicit__nested",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__odd +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "ecaca603-87e6-4424-8426-f73150eeacf3",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__elicit__odd",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_3_0",
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__open_link +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "a851bbc6-0a9f-4141-8c66-86acc4d659be",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__elicit__open_link",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__plugin_forms_elicit__choose_roof +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "70e8d7a3-9375-4c1e-90fb-6667c6d25d88",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__plugin_forms_elicit__choose_roof",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "plugin:forms:elicit",
+            "source": "plugin"
+          }
         }
       },
       {

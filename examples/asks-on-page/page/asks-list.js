@@ -38,6 +38,13 @@ const KINDS = {
     summary: (ask) => ask.plan.split('\n').find((line) => line.trim() !== '') ?? 'leave plan mode',
     answers: planAnswers,
   },
+  input: {
+    title: (ask) =>
+      ask.form === undefined ? `A page to open, from ${ask.server}` : `A form from ${ask.server}`,
+    content: inputContent,
+    summary: (ask) => ask.message,
+    answers: inputAnswers,
+  },
 };
 
 /**
@@ -254,9 +261,147 @@ function planAnswers(_ask, answer) {
   return [element('p', { className: 'answers' }, [approve, acceptEdits]), reject];
 }
 
+/**
+ * An input request's content: the server's message, as text; for a form,
+ * a control per field, in the server's order (its title, required ones
+ * marked, defaults filled in); for a URL, the URL whole and a link the
+ * person opens themselves — the page never opens it.
+ */
+function inputContent(ask) {
+  const message = element('p', { className: 'message', textContent: ask.message });
+  if (ask.form === undefined) {
+    const link = element('a', { href: ask.url, target: '_blank', rel: 'noopener noreferrer' });
+    link.textContent = ask.url;
+    return [message, element('p', { className: 'url' }, [link])];
+  }
+  const form = element('form', { className: 'input-form' });
+  const required = new Set(ask.form.required ?? []);
+  for (const [name, field] of Object.entries(ask.form.properties)) {
+    form.append(fieldControl(name, field, required.has(name)));
+  }
+  return [message, form];
+}
+
+/** The input type of a text field, by its format. */
+const TEXT_INPUT_TYPES = {
+  email: 'email',
+  uri: 'url',
+  date: 'date',
+  'date-time': 'datetime-local',
+};
+
+/** One field of a form: a label holding its control, by the field's shape. */
+function fieldControl(name, field, required) {
+  const title = field.title ?? name;
+  const label = element('label', { className: 'field' });
+  label.dataset.name = name;
+  label.append(`${title}${required ? ' *' : ''} `);
+  const control = controlOf(field);
+  control.name = name;
+  if (required && control.type !== 'checkbox') control.required = true;
+  label.append(control);
+  if (field.description !== undefined) {
+    label.append(element('small', { textContent: ` ${field.description}` }));
+  }
+  return label;
+}
+
+function controlOf(field) {
+  if (field.type === 'boolean') {
+    return element('input', { type: 'checkbox', checked: field.default === true });
+  }
+  if (field.type === 'number' || field.type === 'integer') {
+    const control = element('input', {
+      type: 'number',
+      step: field.type === 'integer' ? '1' : 'any',
+    });
+    if (field.minimum !== undefined) control.min = String(field.minimum);
+    if (field.maximum !== undefined) control.max = String(field.maximum);
+    if (field.default !== undefined) control.value = String(field.default);
+    return control;
+  }
+  const choices = choicesOf(field);
+  if (choices !== undefined)
+    return field.type === 'array' ? checkBoxes(choices, field) : select(choices, field);
+  const control = element('input', {
+    type: TEXT_INPUT_TYPES[field.format] ?? 'text',
+    autocomplete: 'off',
+  });
+  if (field.minLength !== undefined) control.minLength = field.minLength;
+  if (field.maxLength !== undefined) control.maxLength = field.maxLength;
+  if (field.default !== undefined) control.value = field.default;
+  return control;
+}
+
+/** A choice field's values and labels: `enum` with `enumNames`, or `oneOf`/`anyOf` entries. */
+function choicesOf(field) {
+  const source = field.type === 'array' ? field.items : field;
+  if (source.enum !== undefined) {
+    return source.enum.map((value, at) => ({ value, label: field.enumNames?.[at] ?? value }));
+  }
+  const titled = source.oneOf ?? source.anyOf;
+  return titled?.map((entry) => ({ value: entry.const, label: entry.title }));
+}
+
+function select(choices, field) {
+  const control = element('select');
+  control.append(element('option', { value: '', textContent: '—' }));
+  for (const { value, label } of choices) {
+    control.append(
+      element('option', { value, textContent: label, selected: field.default === value }),
+    );
+  }
+  return control;
+}
+
+function checkBoxes(choices, field) {
+  const group = element('span', { className: 'choices' });
+  for (const { value, label } of choices) {
+    const box = element('input', {
+      type: 'checkbox',
+      value,
+      checked: field.default?.includes(value) === true,
+    });
+    group.append(element('label', {}, [box, ` ${label}`]));
+  }
+  return group;
+}
+
+/** An input request's answers: Accept (the form's fields filled, empty optional ones left out), Decline, Cancel. */
+function inputAnswers(ask, answer) {
+  const accept = button('Accept', (event) => {
+    const form = event.target.closest('li').querySelector('form.input-form');
+    answer(
+      form === null ? { action: 'accept' } : { action: 'accept', values: valuesOf(ask.form, form) },
+    );
+  });
+  const decline = button('Decline', () => answer({ action: 'decline' }));
+  const cancel = button('Cancel', () => answer({ action: 'cancel' }));
+  return [element('p', { className: 'answers' }, [accept, decline, cancel])];
+}
+
+/** The values a form holds, each of its field's type; an empty text, number or choice left out. */
+function valuesOf(schema, form) {
+  const values = {};
+  for (const [name, field] of Object.entries(schema.properties)) {
+    const label = form.querySelector(`label.field[data-name="${CSS.escape(name)}"]`);
+    if (label === null) continue;
+    if (field.type === 'boolean') {
+      values[name] = label.querySelector('input').checked;
+    } else if (field.type === 'array') {
+      values[name] = [...label.querySelectorAll('input:checked')].map((box) => box.value);
+    } else {
+      const { value } = label.querySelector('input, select');
+      if (value === '') continue;
+      values[name] = field.type === 'number' || field.type === 'integer' ? Number(value) : value;
+    }
+  }
+  return values;
+}
+
 /** Turns the item's controls off while an answer is on its way, and on again when it failed. */
 function setBusy(item, busy) {
-  for (const control of item.querySelectorAll('button, input')) control.disabled = busy;
+  for (const control of item.querySelectorAll('button, input, select')) control.disabled = busy;
 }
 
 function button(label, onClick) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
@@ -239,6 +240,8 @@ export interface ContractCockpitOptions {
   readonly appAddress?: string;
   /** The app's jobs beside {@link SAY}: none by default. */
   readonly jobs?: readonly Job[];
+  /** Whether an MCP server's input requests are offered to the app: the cockpit's default when left out. */
+  readonly elicitations?: 'terminal' | 'app';
 }
 
 /**
@@ -277,6 +280,8 @@ export async function startContractCockpit(
     () => assertNoUnexpectedPath(api),
   );
   const shim = await startRealAgentShim(api.baseUrl, options.shim);
+  // Last of all, and also when the cockpit never started (its options refused): no root is left behind.
+  closers.push(() => rm(shim.root, { recursive: true, force: true, maxRetries: 5 }));
   finalChecks.push(() => {
     const left = agentFoldersOutside(shim.root);
     if (left.length > 0)
@@ -325,6 +330,7 @@ export async function startContractCockpit(
     jobs: [SAY as unknown as Job, ...(options.jobs ?? [])],
     stateDirectory: shim.stateFolder,
     port: app.port,
+    ...(options.elicitations === undefined ? {} : { elicitations: options.elicitations }),
   });
   app.serve(cockpit);
   closers.push(() =>

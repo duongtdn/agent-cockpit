@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { cpSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { Driver } from '../../src/server/driver.ts';
 import {
   type FallbackRule,
@@ -57,6 +58,12 @@ const ASKS_TO_BE_ASKED = 'Ask me which fruit';
 /** What a prompt says to have the agent plan, then ask to have its plan approved. */
 const ASKS_FOR_A_PLAN = 'Plan a greeting file';
 
+/** What a prompt says to have the agent call the example's MCP tool. */
+const ASKS_TO_DESCRIBE_THE_HOUSE = 'Describe the house';
+
+/** The example's MCP tool, as the agent names a plugin's: its plugin `forms`, its server `house`. */
+const DESCRIBE_HOUSE_TOOL = 'mcp__plugin_forms_house__describe_house';
+
 /**
  * An example app's stand-in for the agent's model: the Claude Code this
  * repository pins, against a scripted fake of Anthropic's API, so that a
@@ -68,7 +75,8 @@ const ASKS_FOR_A_PLAN = 'Plan a greeting file';
  * whether it ran; one that asks to be asked, which asks the person two
  * questions and says what they answered; and one that asks for a plan,
  * which writes a plan to the plan file the agent names, asks to have it
- * approved, and says whether it was.
+ * approved, and says whether it was; and one that asks to describe the
+ * house, which calls the example's MCP tool and says what came back.
  */
 export interface ScriptedAgent {
   /** The temporary folder that holds everything a session writes, removed by {@link close}. */
@@ -88,6 +96,15 @@ export interface ScriptedAgent {
    * @returns The driver, checked.
    */
   driver(driver: Driver): Driver;
+  /**
+   * Copies an app's plugin into the root, where the guard takes it (a
+   * folder of the run's, holding only its manifest, commands, and MCP
+   * servers that are its own programs run by `node`).
+   *
+   * @param folder - The plugin's folder.
+   * @returns The copy's folder: the driver's `pluginDir`.
+   */
+  plugin(folder: string): string;
   /**
    * Ends the sessions and their tmux server, waits for the agents to exit,
    * stops the fake API, removes the root and gives this process back the
@@ -150,6 +167,11 @@ export async function startScriptedAgent(appName: string): Promise<ScriptedAgent
     workFolder: shim.workFolder,
     stateFolder: shim.stateFolder,
     driver: (driver) => shim.guarded(driver),
+    plugin: (folder) => {
+      const copy = join(shim.root, 'plugins', basename(folder));
+      cpSync(folder, copy, { recursive: true });
+      return copy;
+    },
     close,
   };
 }
@@ -179,6 +201,7 @@ const scriptedAnswerTo: FallbackRule = (request) => {
   }
   if (prompt.includes(ASKS_TO_BE_ASKED)) return turn(toolUse('AskUserQuestion', TWO_QUESTIONS));
   if (prompt.includes(ASKS_FOR_A_PLAN)) return planWritten(request);
+  if (prompt.includes(ASKS_TO_DESCRIBE_THE_HOUSE)) return turn(toolUse(DESCRIBE_HOUSE_TOOL, {}));
   const result = toolResultOf(last?.content);
   if (result !== undefined) return answerToToolResult(result, toolOf(messages, result.callId));
   return prompt.includes(ASKS_FOR_A_THOROUGH_ANSWER)
@@ -235,6 +258,8 @@ function answerToToolResult({ text, isError }: ToolResult, tool: unknown): Turn 
       return turn(toolUse('ExitPlanMode', {}));
     case 'ExitPlanMode':
       return turn(isError ? `The plan was rejected, saying: ${text}` : 'The plan was approved.');
+    case DESCRIBE_HOUSE_TOOL:
+      return turn(`The form came back: ${text}`);
     case 'AskUserQuestion':
       return turn(
         isError

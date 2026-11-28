@@ -136,9 +136,15 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   test); `disableAllHooks` only as `true`; `--setting-sources` naming only
   `user`, `project` and `local`; `--strict-mcp-config`, the one flag (an
   option with no value) in `FLAG_RULES`; `--plugin-dir` only for a plugin
-  of commands, the run's own (a real folder inside the run's root holding
-  `.claude-plugin/plugin.json`, which says only `name`, `description` and
-  `version`, and `commands/*.md`: no hooks, MCP servers or agents). A work
+  of commands and MCP servers, the run's own (a real folder inside the
+  run's root holding `.claude-plugin/plugin.json`, which says only `name`,
+  `description` and `version`, `commands/*.md`, and a `.mcp.json` whose
+  servers are each run by `node` with at least one argument, every argument
+  `${CLAUDE_PLUGIN_ROOT}/<file>` naming a regular file at the plugin's top,
+  no link, the files so named and nothing else: no hooks, agents, skills,
+  servers by address or variables). The agent's `PATH` begins with the
+  run's `programs/` folder, which holds only `node` (a link to the Node
+  that runs the suite), for such a server. A work
   folder may be a link inside the root to a real folder inside it, and is
   then checked by both its paths, since the agent reads settings above
   either. A feature that needs one more option or setting adds its rule
@@ -159,13 +165,21 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   of the launch but those a test names in `passedOn`, which then reach the
   agent and are checked as the launch's: what the driver strips is seen
   stripped at the agent (row 74). `startContractCockpit({ driver, shim,
-  personsSettings, directory, appAddress, jobs })` takes the driver's options
+  personsSettings, directory, appAddress, jobs, elicitations })` takes the driver's options
   (or a function of the run's folders, for a plugin's), the shim's
   `leftOutOfRecipe` (`onboarding`, `folder-trust`, `key-approval`: each a
   piece of the agent's `.claude.json` left out, for a test of the start-up
-  dialog it spares), its `variables` and `passedOn`, the person's own
-  settings, and the app's jobs beside `say` (run, sent to and opened
-  through the cockpit's `run`, `send` and `open`). The rows of the
+  dialog it spares), its `variables` and `passedOn`, its `mcpServers` (the
+  person's, written into the run's `.claude.json`, from the run's root),
+  the person's own
+  settings, the app's jobs beside `say` (run, sent to and opened
+  through the cockpit's `run`, `send` and `open`), and the cockpit's
+  `elicitations`. `startContractAgent({ runner: { mcpServers } })` gives
+  the agent's half the same servers, and a launch's `options` add checked
+  options before the prompt (`--plugin-dir`, `--strict-mcp-config`). The
+  MCP server of these rows is `test/support/elicit-server.mjs`
+  (`test/support/elicitations.ts`: its entry, its log in the run's root,
+  the file that makes it give up), dependency-free. The rows of the
   driver's options, dialogs, failed turns, compaction, `/clear`, interruptions, interrupt and end, tasks, version, the app's sandbox
   and the settings files' denies run through it. `keysSent()` gives every
   write the cockpit made into its terminals (each tmux `send-keys`, logged
@@ -273,7 +287,28 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   `dontAsk` denied, `auto`'s `python3` and `plan`'s `touch` asked in the
   terminal alone (from `Notification`), settled by a Yes or interrupted by
   the cockpit's Esc; 148 a Yes after `close` reaching a new listener at the
-  same address as `PostToolUse`).
+  same address as `PostToolUse`), `elicitations` (the agent's half of an
+  MCP server's input request, through `startContractAgent`: 60 the
+  `Elicitation` hook held, its payload, no form and no `Notification`
+  while held, the reply's accept with content, decline, cancel, a URL's
+  accept, content off the form passed unchecked, no reply stopping the
+  turn, Esc while held stopping it and leaving the hook open, a `{}` then
+  showing a stray form, a `cancel` nothing; 153 let go: the form in the
+  terminal, `elicitation_dialog`, Accept, Decline and Esc each firing
+  `ElicitationResult` and the turn going on, Ctrl+C nothing, Esc on the
+  form then Esc stopping the turn, one Esc on an idle box nothing, a URL
+  accepted; 154 a server that gives up, held and shown, a nested schema
+  refused before any hook, unknown keywords dropped, a plugin's server
+  named `plugin:<plugin>:<server>` and absent under
+  `--strict-mcp-config`), `input-asks` (the cockpit's half, 155–156: 155
+  with `elicitations: 'app'`: offered with its form or URL, accepted,
+  declined, cancelled, an accept off the form refused at the field, a
+  server that gives up `cancelled`, `interrupt` by one Esc with the hook
+  closed by a cancel and no form after, the cockpit closed under it; 156
+  by default: offered `terminal`, the app refused `terminal-only`, a
+  person's accept and Esc settled `terminal` with their answer, a server
+  that gives up `cancelled`, `interrupt` and `end` by two Escs, the second
+  after `ElicitationResult`).
 - **A behavior that does not hold is a finding**: the test keeps stating the
   behavior and fails; it is never bent to pass.
 - **A test is written with `test/contract/harness.ts`**:

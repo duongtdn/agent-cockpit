@@ -2,8 +2,9 @@
 // with `touch`, a command it asks the person's permission for: the first
 // in the agent's default mode, where the cockpit offers the ask to the
 // page; the second in plan mode, where the agent asks in its terminal
-// alone, and the page can only show where to answer. The other two have
-// it ask the person questions, and ask for its plan to be approved.
+// alone, and the page can only show where to answer. Two more have it ask
+// the person questions, and ask for its plan to be approved. The last has
+// it call the app's MCP server, which asks the person to fill a form.
 
 import { claudeCode } from '@duongtdn/agent-cockpit/claude-code';
 import { z } from 'zod';
@@ -28,6 +29,10 @@ const ASK_ME =
 /** What the job "Plan a change" says: the scripted agent writes its plan, then asks to have it approved. */
 const PLAN_A_CHANGE =
   'Plan a greeting file: write the plan to your plan file, then ask me to approve it with ExitPlanMode.';
+
+/** What the job "Describe the house" says: the scripted agent calls the app's MCP tool. */
+const DESCRIBE_THE_HOUSE =
+  'Describe the house: call the tool describe_house of the MCP server house, nothing else.';
 
 /** The prompt of the file jobs: the scripted agent calls exactly this command. */
 const prompt = ({ file }) => `Create the empty file ${file}: run \`touch ${file}\`, nothing else.`;
@@ -75,6 +80,16 @@ export function jobsOf() {
       key: () => 'plan-approval',
       prompt: () => PLAN_A_CHANGE,
       driver: claudeCode.job({ permissionMode: 'plan' }),
+    },
+    {
+      id: 'house',
+      title: 'Describe the house',
+      description: "The app's MCP server asks for a form; the page fills it in.",
+      args: noArgs,
+      key: () => 'house',
+      prompt: () => DESCRIBE_THE_HOUSE,
+      // The plugin's tools run unasked: the form comes with no permission ask before it.
+      driver: claudeCode.job({ permissions: { allow: ['mcp__plugin_forms_house'] } }),
     },
   ];
 }

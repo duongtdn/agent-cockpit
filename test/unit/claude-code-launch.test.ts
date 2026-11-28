@@ -250,10 +250,11 @@ describe('the settings of a launch', () => {
       'PostToolUseFailure',
       'PostToolBatch',
       'Notification',
+      'ElicitationResult',
     ];
 
     expect(Object.keys(hooks).sort()).toEqual(
-      ['SessionStart', 'PermissionRequest', 'PreToolUse', ...httpEvents].sort(),
+      ['SessionStart', 'PermissionRequest', 'PreToolUse', 'Elicitation', ...httpEvents].sort(),
     );
     for (const event of httpEvents) {
       expect(hooks[event]).toEqual([{ hooks: [httpHook] }]);
@@ -262,6 +263,8 @@ describe('the settings of a launch', () => {
     expect(hooks.PermissionRequest).toEqual([{ hooks: [{ ...httpHook, timeout: 2_592_000 }] }]);
     // A question in dontAsk is held on its PreToolUse until the app answers it: the same bound.
     expect(hooks.PreToolUse).toEqual([{ hooks: [{ ...httpHook, timeout: 2_592_000 }] }]);
+    // An MCP server's input request is held for the app's answer: the same bound.
+    expect(hooks.Elicitation).toEqual([{ hooks: [{ ...httpHook, timeout: 2_592_000 }] }]);
   });
 
   it('post under a hook address given with a trailing slash too', async () => {

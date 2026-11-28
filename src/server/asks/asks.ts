@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Ask, AskAnswer, AskSettled } from '../../shared/ask.js';
+import type { Ask, AskAnswer, AskSettled, InputAnswer } from '../../shared/ask.js';
 import { CockpitError, type Issue } from '../../shared/cockpit-error.js';
 import type { AskContent } from '../driver.js';
 import { checkAnswer } from './answers.js';
@@ -137,13 +137,15 @@ export class Asks {
    *
    * @param id - The ask's id.
    * @param by - What settled it.
+   * @param answer - What a person answered in the terminal, when the agent
+   * told it (an input request's): kept with the settlement.
    * @returns Whether it settled the ask now: false for one settled before,
    * or unknown.
    */
-  settle(id: string, by: SettledByAgent): boolean {
+  settle(id: string, by: SettledByAgent, answer?: InputAnswer): boolean {
     const pending = this.#pending.get(id);
     if (pending === undefined) return false;
-    this.#settle(pending.ask, by);
+    this.#settle(pending.ask, by, answer);
     return true;
   }
 
@@ -290,8 +292,11 @@ export class Asks {
     return { ask: pending.ask, handOff: pending.answering.handOff };
   }
 
-  #settle(ask: Ask, by: AskSettled['by']): void {
-    const settled: AskSettled = { id: ask.id, key: ask.key, by };
+  #settle(ask: Ask, by: AskSettled['by'], answer?: InputAnswer): void {
+    const settled: AskSettled =
+      answer === undefined
+        ? { id: ask.id, key: ask.key, by }
+        : { id: ask.id, key: ask.key, by, answer };
     this.#pending.delete(ask.id);
     this.#remember(settled);
     for (const handler of [...this.#settledHandlers]) this.#tellOne(handler, settled);

@@ -78,7 +78,24 @@ export interface InterruptedSession {
    * oldest takes no reply (nothing written: keys stop it).
    */
   stopByReply(reply: JsonValue): boolean;
-  /** Ends with `{}` each hook {@link stopByReply} left open that the agent has not closed since. */
+  /**
+   * The oldest ask of the turn answerable in the terminal only, and how
+   * its turn is stopped; none when there is none, or while the turn holds
+   * an ask for the app (the busy plan's keys stop it then).
+   */
+  oldestTerminalAsk(): TerminalAsk | undefined;
+  /**
+   * In one synchronous step, settles every ask of the turn `cancelled`,
+   * told, the held ones' hooks left open as {@link stopByReply} leaves
+   * them, and begins to wait for the word that what the terminal shows of
+   * the ask `ref` names closed: an `ask-settled` or a `call-finished` of
+   * it, even though the ask is settled already, or the session's end.
+   *
+   * @param ref - The driver's reference to the ask whose keys the interrupt presses.
+   * @returns The word, fulfilled once heard; and what stops the waiting once the interrupt is past it.
+   */
+  closeTerminalAsk(ref: string): TerminalAskClosing;
+  /** Closes each hook {@link stopByReply} or {@link closeTerminalAsk} left open that the agent has not closed since. */
   releaseHooksLeftOpen(): void;
   /**
    * Clears the agent's input box, the page's terminals' keys held
@@ -87,6 +104,26 @@ export interface InterruptedSession {
    * key goes into it once its end was asked.
    */
   readonly clearInputBox?: () => Promise<InputBoxClearing>;
+}
+
+/**
+ * An ask answerable in the terminal only, as the interrupt chooses its
+ * way by it: the driver's keys for it stop the turn (`'keys'`), or only
+ * close what the terminal shows of it (`'close'`).
+ */
+export interface TerminalAsk {
+  /** The driver's reference to it. */
+  readonly ref: string;
+  /** How its turn is stopped. */
+  readonly interrupt: 'keys' | 'close';
+}
+
+/** An interrupt's wait to hear that what the terminal showed of an ask closed. */
+export interface TerminalAskClosing {
+  /** Fulfilled once the word came, or the session ended. */
+  readonly closed: Promise<void>;
+  /** Stops listening for the word. */
+  stopWaiting(): void;
 }
 
 /** The interrupt's ways, and when it gives up. */
@@ -109,8 +146,10 @@ export interface InterruptOptions {
  * | The turn | Stopped by |
  * |---|---|
  * | holds an ask the app can answer, the oldest taking a reply | The driver's reply, written to that ask's hook; every ask of the turn settled `cancelled`; no key. |
+ * | holds an ask the app can answer, the oldest taking none | The driver's keys for a `busy` turn; the asks settled as the interruption is read. |
+ * | else waits on asks answerable in the terminal only, the oldest one's keys closing only what the terminal shows (an MCP server's form) | Every ask of the turn settled `cancelled`; the driver's keys for it; then, once the agent told it closed or the driver's bound passed, the keys for a `busy` turn, once. |
  * | else waits on an ask answerable in the terminal only | The driver's keys for it. |
- * | else (the oldest held ask taking no reply among it) | The driver's keys for a `busy` turn; the asks settled as the interruption is read. |
+ * | else | The driver's keys for a `busy` turn. |
  *
  * The session then has the driver's bound to be `idle`:
  * the turn ended, the transcript recorded the interruption, or the screen
@@ -154,7 +193,7 @@ async function stopTheTurn(
   // Listened to before the turn is stopped, which its end may answer at once.
   const rest = restingState(target);
   try {
-    const stoppedBy = await stopNow(target, options.interrupting);
+    const stoppedBy = await stopNow(target, options);
     const settled = await restedWithin(target, rest.reached, stoppedBy, options);
     if (closing.aborted) throw refusal();
     if (settled === undefined) throw unconfirmed(target);
@@ -202,22 +241,40 @@ async function restedWithin(
  * table says, chosen in the step that carries it out: nothing the session
  * does in between can make it stale.
  */
-async function stopNow(
-  target: InterruptedSession,
-  interrupting: SessionInterrupting,
-): Promise<StoppedBy> {
+async function stopNow(target: InterruptedSession, options: InterruptOptions): Promise<StoppedBy> {
+  const { interrupting } = options;
   if (target.stopByReply(interrupting.appAsk.reply)) return 'reply';
-  const { terminalAsk, busy } = interrupting;
-  await pressKeys(target, waitsOnATerminalAsk(target.session()) ? terminalAsk.keys : busy.keys);
+  const terminal = target.oldestTerminalAsk();
+  if (terminal?.interrupt === 'close') await closeThenStop(target, terminal.ref, options);
+  else
+    await pressKeys(
+      target,
+      terminal === undefined ? interrupting.busy.keys : interrupting.terminalAsk.keys,
+    );
   return 'keys';
 }
 
-/** Whether a session waits on an ask answerable in the terminal only: an entry of kind `terminal` with an ask's id. */
-function waitsOnATerminalAsk(session: Session | undefined): boolean {
-  return (
-    session?.state === 'waiting' &&
-    session.pending.some((each) => each.kind === 'terminal' && each.id !== undefined)
-  );
+/**
+ * Stops a turn whose terminal shows what its keys only close: closes it,
+ * waits within the driver's bound for the agent to tell it closed, then
+ * presses the busy plan's keys once — never two presses in a row on the
+ * agent's input box. Neither press is made into a session being ended or
+ * found gone.
+ */
+async function closeThenStop(
+  target: InterruptedSession,
+  ref: string,
+  { interrupting, closing }: InterruptOptions,
+): Promise<void> {
+  const closingAsk = target.closeTerminalAsk(ref);
+  try {
+    if (!(await pressKeys(target, interrupting.terminalAsk.keys))) return;
+    await fulfilledWithin(closingAsk.closed, interrupting.boundMs, closing);
+    if (closing.aborted) return;
+    await pressKeys(target, interrupting.busy.keys);
+  } finally {
+    closingAsk.stopWaiting();
+  }
 }
 
 /**

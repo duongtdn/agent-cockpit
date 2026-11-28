@@ -307,6 +307,8 @@ describe("what Claude Code's hooks tell the core", () => {
         'PostToolUseFailure',
         'PostToolBatch',
         'Notification',
+        'Elicitation',
+        'ElicitationResult',
       ].sort(),
     );
   });

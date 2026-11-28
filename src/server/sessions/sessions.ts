@@ -9,7 +9,7 @@
  * @packageDocumentation
  */
 
-import type { AskSettled } from '../../shared/ask.js';
+import type { AskSettled, InputAnswer } from '../../shared/ask.js';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import {
   type BackgroundTask,
@@ -64,7 +64,12 @@ import {
   waitsOnAnAsk,
 } from './session-states.js';
 import { type DialogShown, StartUpWatch } from './start-up-watch.js';
-import { type InterruptedSession, interruptTurn } from './turn-interrupt.js';
+import {
+  type InterruptedSession,
+  interruptTurn,
+  type TerminalAsk,
+  type TerminalAskClosing,
+} from './turn-interrupt.js';
 import { SessionTypingTerminal } from './typing-terminal.js';
 import { WithdrawnWatch } from './withdrawn-watch.js';
 
@@ -188,6 +193,11 @@ export interface SessionsOptions {
    * gracefully. `process.kill` when left out.
    */
   readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
+  /**
+   * Whether an MCP server's input request is held for the app (`'app'`)
+   * or let go to the agent's terminal (`'terminal'`, when left out).
+   */
+  readonly elicitations?: 'terminal' | 'app';
 }
 
 /** One launch of a session's agent, what the units of work decided: which conversation, where, with what. */
@@ -570,7 +580,12 @@ interface Entry {
    * agent closes them as it reads the reply; those left are let go once
    * that interrupt is over, or as the session's end begins or it ends.
    */
-  readonly hooksLeftOpen: Map<string, HeldHook>;
+  readonly hooksLeftOpen: Map<string, OpenAsk>;
+  /**
+   * The references of the asks an interrupt closed in the terminal and
+   * waits to hear closed, each with what tells the interrupt so.
+   */
+  readonly closingRefs: Map<string, () => void>;
   /** The host's kill of the session while it is out: settled, whether it killed or failed. */
   killOut?: Promise<unknown>;
 }
@@ -596,8 +611,14 @@ interface OpenAsk {
   readonly ref: string;
   /** The hook the agent waits on for the app's answer; none for an ask answerable in the terminal only. */
   readonly held?: HeldHook;
-  /** How a turn whose oldest held ask this is gets stopped, as the driver read it. */
+  /**
+   * How a turn whose oldest held ask, or oldest ask answerable in the
+   * terminal only, this is gets stopped: as the driver read it for the
+   * way the ask was opened, held or let go.
+   */
   readonly interrupt: AskOfCall['interrupt'];
+  /** What its held hook is given when the ask is settled by anything but the app's answer; `{}` when absent. */
+  readonly closingReply?: JsonValue;
 }
 
 /** How the oldest held ask of a turn lets it be stopped: by the reply its hook took, or by keys. */
@@ -615,6 +636,8 @@ interface Settlement {
   readonly id: string;
   readonly open: OpenAsk;
   readonly by: SettledByAgent;
+  /** The person's answer in the terminal, when the agent told it. */
+  readonly answer?: InputAnswer;
 }
 
 class SessionRegistry implements Sessions {
@@ -889,8 +912,26 @@ class SessionRegistry implements Sessions {
       sendKeys: (keys) => this.#options.host.sendKeys(key, keys),
       gone: () => this.#gone(entry),
       stopByReply: (reply) => this.#stopByReply(entry, reply),
+      oldestTerminalAsk: () => oldestTerminalAsk(entry),
+      closeTerminalAsk: (ref) => this.#closeTerminalAsk(entry, ref),
       releaseHooksLeftOpen: () => releaseHooksLeftOpen(entry),
     };
+  }
+
+  /**
+   * Settles every ask of the session's turn `cancelled`, told, as the
+   * interrupt closes what the terminal shows of one, and waits to hear it
+   * closed, as `InterruptedSession.closeTerminalAsk` says. The held hooks
+   * are left open until the interrupt is over, as a reply leaves them.
+   */
+  #closeTerminalAsk(entry: Entry, ref: string): TerminalAskClosing {
+    this.#cancelTheTurnsAsks(entry);
+    let heard: () => void = () => {};
+    const closed = new Promise<void>((resolve) => {
+      heard = resolve;
+    });
+    entry.closingRefs.set(ref, heard);
+    return { closed, stopWaiting: () => void entry.closingRefs.delete(ref) };
   }
 
   /**
@@ -900,15 +941,27 @@ class SessionRegistry implements Sessions {
   #stopByReply(entry: Entry, reply: JsonValue): boolean {
     const stopped = this.#replyToTheOldestHeld(entry, reply);
     if (stopped?.by !== 'reply') return false;
+    this.#cancelTheTurnsAsks(entry, stopped.id);
+    return true;
+  }
+
+  /**
+   * Settles every ask of the session's turn `cancelled`, told, as an
+   * interrupt stops the turn: the held hooks but the one its reply went to
+   * are left open, for the agent closes them as it stops, until the
+   * interrupt is over.
+   *
+   * @param replied - The ask whose hook took the interrupt's reply, if one did.
+   */
+  #cancelTheTurnsAsks(entry: Entry, replied?: string): void {
     const settlements = takeAsks(entry, () => true, 'cancelled');
     const ids = settlements.map(({ id }) => id);
     this.#take(entry, courseSettled(courseOf(entry), ids, now()));
     // Told once the session changed, as the agent's settlements are.
     for (const { id, open } of settlements) {
-      if (open.held !== undefined && id !== stopped.id) entry.hooksLeftOpen.set(id, open.held);
+      if (open.held !== undefined && id !== replied) entry.hooksLeftOpen.set(id, open);
       this.#options.asks.settle(id, 'cancelled');
     }
-    return true;
   }
 
   /**
@@ -1033,7 +1086,20 @@ class SessionRegistry implements Sessions {
     if (entry === undefined || !entry.lifecycle.isListened) return;
     const { events, ask } = this.#options.driver.readHook({ key, path, body });
     this.#told(entry, events);
-    if (ask !== undefined && this.#opensAsks(entry)) this.#openAsk(entry, { ask, hold });
+    if (ask === undefined || !this.#opensAsks(entry)) return;
+    // An ask the core lets go holds no request: the listener answers it at once, the terminal shows it.
+    this.#openAsk(entry, this.#holds(ask) ? { ask, hold } : { ask });
+  }
+
+  /**
+   * Whether the core holds an ask's request for the app: always, but for
+   * one the agent shows only once let go, which it holds by its rule — an
+   * MCP server's input request when the app takes them.
+   */
+  #holds({ letGo, content }: AskOfCall): boolean {
+    return (
+      letGo === undefined || (content.kind === 'input' && this.#options.elicitations === 'app')
+    );
   }
 
   /** Follows the session's state from what its agent told, a hook's events or others. */
@@ -1046,6 +1112,10 @@ class SessionRegistry implements Sessions {
     // One hook is one change: its followers never see a session half told.
     let course: SessionCourse = courseOf(entry);
     for (const event of events) {
+      // Heard even for an ask the interrupt took already: the word it waits on.
+      if (event.type === 'ask-settled' || event.type === 'call-finished') {
+        entry.closingRefs.get(event.ref)?.();
+      }
       course = { ...course, session: this.#sessionAfterStartUp(entry, course.session, event) };
       // The agent says it ends, the session goes on until its process is
       // gone: declining a dialog may say so too, before any other hook.
@@ -1080,17 +1150,22 @@ class SessionRegistry implements Sessions {
     if (event.type === 'call-finished') {
       return takeAsks(entry, (open) => open.ref === event.ref, 'terminal');
     }
+    if (event.type === 'ask-settled') {
+      const taken = takeAsks(entry, (open) => open.ref === event.ref, event.by);
+      const { answer } = event;
+      return answer === undefined ? taken : taken.map((settlement) => ({ ...settlement, answer }));
+    }
     const by = asksSettledBy(course, event);
     return by === undefined ? [] : takeAsks(entry, () => true, by);
   }
 
   /**
-   * Lets the agent's hook go, with no decision (the agent no longer reads
-   * a reply on it), and tells the settlement.
+   * Closes the agent's hook (the agent no longer reads an answer on it),
+   * and tells the settlement.
    */
-  #tellSettled({ id, open, by }: Settlement): void {
-    open.held?.release();
-    this.#options.asks.settle(id, by);
+  #tellSettled({ id, open, by, answer }: Settlement): void {
+    closeHeld(open);
+    this.#options.asks.settle(id, by, answer);
   }
 
   /**
@@ -1122,8 +1197,7 @@ class SessionRegistry implements Sessions {
     const { id } = this.#options.asks.open(entry.key, ask.content, answering);
     opening.id = id;
     if (!this.#options.asks.pending(entry.key).some((each) => each.id === id)) return;
-    const { ref, interrupt } = ask;
-    entry.asks.set(id, held === undefined ? { ref, interrupt } : { ref, held, interrupt });
+    entry.asks.set(id, openAskOf(ask, held));
     const course = courseOf(entry);
     const session = this.#sessionPastStartUp(entry, course.session);
     this.#hear(entry);
@@ -1161,6 +1235,8 @@ class SessionRegistry implements Sessions {
       this.#tellSettled(settlement);
     }
     releaseHooksLeftOpen(entry);
+    // An interrupt waiting to hear a form closed hears no more of a session gone.
+    for (const heard of entry.closingRefs.values()) heard();
   }
 
   /** Takes the course the session is on now. */
@@ -1274,6 +1350,7 @@ class SessionRegistry implements Sessions {
       stopFollowingLeft: [],
       asks: new Map(),
       hooksLeftOpen: new Map(),
+      closingRefs: new Map(),
       ...(replaces === undefined ? {} : { replaces }),
     };
     return entry;
@@ -1567,10 +1644,42 @@ function takeAsks(
   return taken;
 }
 
-/** Lets go, with `{}`, of each hook an interrupt's reply left open: the agent reads no reply on it. */
+/** Closes each hook an interrupt left open: the agent reads no answer on it. */
 function releaseHooksLeftOpen(entry: Entry): void {
-  for (const held of entry.hooksLeftOpen.values()) held.release();
+  for (const open of entry.hooksLeftOpen.values()) closeHeld(open);
   entry.hooksLeftOpen.clear();
+}
+
+/** Closes an ask's held hook, if any: with its closing reply when it has one, else with `{}`. */
+function closeHeld({ held, closingReply }: OpenAsk): void {
+  if (held === undefined) return;
+  if (closingReply === undefined) held.release();
+  else held.reply(closingReply);
+}
+
+/**
+ * An ask as the core keeps it, held or let go: the way its turn is
+ * stopped is the driver's for that way, and a let-go ask holds no request
+ * to close.
+ */
+function openAskOf(ask: AskOfCall, held: HeldHook | undefined): OpenAsk {
+  const { ref, closingReply } = ask;
+  if (held === undefined) return { ref, interrupt: ask.letGo?.interrupt ?? ask.interrupt };
+  const open = { ref, held, interrupt: ask.interrupt };
+  return closingReply === undefined ? open : { ...open, closingReply };
+}
+
+/**
+ * The session's oldest ask answerable in the terminal only, and how its
+ * turn is stopped; none while it holds an ask for the app, whose keys stop
+ * the turn first.
+ */
+function oldestTerminalAsk(entry: Entry): TerminalAsk | undefined {
+  const asks = [...entry.asks.values()];
+  if (asks.some((open) => open.held !== undefined)) return undefined;
+  const oldest = asks[0];
+  if (oldest === undefined) return undefined;
+  return { ref: oldest.ref, interrupt: oldest.interrupt === 'close' ? 'close' : 'keys' };
 }
 
 /**

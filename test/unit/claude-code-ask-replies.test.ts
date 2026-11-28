@@ -350,3 +350,50 @@ describe("how Claude Code's driver stops a turn waiting on an ask", () => {
     expect(driver.interrupting.terminalAsk).toEqual(driver.interrupting.busy);
   });
 });
+
+describe("Claude Code's reply to an input request's answer", () => {
+  /** The ask the driver reads from a recorded Elicitation of a form or a URL. */
+  function inputAsk(mode: 'form' | 'url'): AskOfCall {
+    const asked = driver.readHook({
+      key: 'k',
+      path: '/hooks',
+      body: recordedPayload('Elicitation', { mode }),
+    }).ask;
+    if (asked === undefined) throw new Error(`No ask of a ${mode}'s Elicitation.`);
+    return asked;
+  }
+
+  const elicitation = (fields: Record<string, unknown>) => ({
+    hookSpecificOutput: { hookEventName: 'Elicitation', ...fields },
+  });
+
+  it("gives a form's accept the values as its content, in the app's order", () => {
+    const values = { roof: 'pitched', floors: 2 };
+    const reply = driver.answerReply(inputAsk('form'), { action: 'accept', values });
+
+    expect(reply).toEqual(elicitation({ action: 'accept', content: values }));
+    expect(
+      Object.keys(
+        (reply as { hookSpecificOutput: { content: object } }).hookSpecificOutput.content,
+      ),
+    ).toEqual(['roof', 'floors']);
+  });
+
+  it("gives a URL's accept no content", () => {
+    expect(driver.answerReply(inputAsk('url'), { action: 'accept' })).toEqual(
+      elicitation({ action: 'accept' }),
+    );
+  });
+
+  it.each(['decline', 'cancel'] as const)('gives a %s alone', (action) => {
+    expect(driver.answerReply(inputAsk('form'), { action })).toEqual(elicitation({ action }));
+  });
+
+  it("answers in the Elicitation hook's envelope, whatever the session's mode", () => {
+    const reply = driver.answerReply(inputAsk('form'), { action: 'decline' }) as {
+      hookSpecificOutput: { hookEventName: string };
+    };
+    expect(reply.hookSpecificOutput.hookEventName).toBe('Elicitation');
+    expect(reply).not.toHaveProperty('hookSpecificOutput.decision');
+  });
+});

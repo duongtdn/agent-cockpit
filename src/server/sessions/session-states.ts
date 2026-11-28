@@ -265,6 +265,7 @@ function nextCourse(
     case 'call-finished':
     case 'batch-ended':
     case 'asked-in-terminal':
+    case 'ask-settled':
       return course;
   }
 }

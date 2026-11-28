@@ -666,6 +666,23 @@ describe('following the asks', () => {
     follower.opened.socket.close();
   });
 
+  it("passes a settlement's answer through, told and in where the asks stand", async () => {
+    const answer = { action: 'accept', values: { roof: 'flat' } } as const;
+    rememberedSettled = [{ id: 'ask-0', key: 'explain-a', by: 'terminal', answer }];
+    const follower = await asksFollower(FOLLOW_ASKS_PATH);
+    expect(await follower.next(1)).toEqual([
+      { type: 'asks', pending: [], settled: rememberedSettled },
+    ]);
+
+    for (const handler of settledHandlers)
+      handler({ id: 'ask-1', key: 'explain-a', by: 'terminal', answer });
+
+    expect((await follower.next(2)).slice(1)).toEqual([
+      { type: 'settled', id: 'ask-1', key: 'explain-a', by: 'terminal', answer },
+    ]);
+    follower.opened.socket.close();
+  });
+
   it('refuses a handshake for a key that is no key, 404', async () => {
     expect(await openSocket(ws(`${FOLLOW_ASKS_PATH}?key=A`), { token: TOKEN })).toMatchObject({
       refused: { status: 404 },

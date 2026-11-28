@@ -1,5 +1,11 @@
 import type { AskContent, AskOfCall, DriverEvent, HookOutcome } from '../server/driver.js';
 import type { Question, QuestionOption } from '../shared/ask.js';
+import {
+  elicitationAnswered,
+  elicitationAsked,
+  elicitationsGivenUp,
+  type OpenElicitation,
+} from './elicitation-reading.js';
 
 /** The tool by which the agent asks a person questions. */
 const QUESTION_TOOL = 'AskUserQuestion';
@@ -21,7 +27,7 @@ const QUESTIONS_ON_PRE_TOOL_USE = 'dontAsk';
  * reply echoes.
  */
 export interface HeldRequest {
-  readonly hook: 'PermissionRequest' | 'PreToolUse';
+  readonly hook: 'PermissionRequest' | 'PreToolUse' | 'Elicitation';
   readonly input: Readonly<Record<string, unknown>>;
 }
 
@@ -53,6 +59,10 @@ interface Call extends ToolCall {
   readonly askableInTerminal: boolean;
   /** Whether an ask was matched to it: by its `PermissionRequest`, or opened from a `Notification`. */
   asked: boolean;
+  /** The MCP server whose tool it calls, as its `PreToolUse` names it; none for the agent's own tools. */
+  readonly server: unknown;
+  /** Whether an elicitation of its server was tied to it. */
+  elicited: boolean;
 }
 
 /** An ask opened and not yet settled by a call finished. */
@@ -63,10 +73,11 @@ interface OpenAsk {
   readonly callId: unknown;
 }
 
-/** A session's unfinished calls and open asks, each in arrival order. */
+/** A session's unfinished calls, open asks and open elicitations, each in arrival order. */
 interface Turn {
   calls: Call[];
   asks: OpenAsk[];
+  elicitations: OpenElicitation[];
 }
 
 /**
@@ -90,49 +101,67 @@ export type AskReader = (key: string, payload: Record<string, unknown>) => HookO
  * it was asked with (the answers added, the plan left out): its id alone
  * tells it.
  *
+ * An MCP server's input request (`Elicitation`) is tied to the oldest
+ * unfinished call of its server not tied yet, which its hook does not
+ * name: a person's answer in the terminal (`ElicitationResult`) settles
+ * the oldest open one of its server (in URL mode, the one of its id), its
+ * call's end one it is still open on — the server gave up.
+ *
  * @returns The reader: for a hook, the ask it opens (a permission, a
  * question or a plan of the session's own, on its `PermissionRequest`; a
- * question in `dontAsk`, on its `PreToolUse`) and the events it tells
- * (`call-finished`, `batch-ended`, `asked-in-terminal`); none for any
- * other hook.
+ * question in `dontAsk`, on its `PreToolUse`; an input request, on its
+ * `Elicitation`) and the events it tells (`call-finished`, `batch-ended`,
+ * `asked-in-terminal`, `ask-settled`); none for any other hook.
  */
 export function createAskReader(): AskReader {
   const turns = new Map<string, Turn>();
   let refsMade = 0;
-  const openAsk: AskOpener = (turn, call, how) => {
+  const newRef: RefMaker = () => {
     refsMade += 1;
-    const ref = `call-${refsMade}`;
-    turn.asks.push({ ref, identity: call.identity, callId: call.id });
-    return { ref, ...how };
+    return `call-${refsMade}`;
   };
 
   return (key, payload) => {
-    const turn = turns.get(key) ?? { calls: [], asks: [] };
-    const outcome = read(turn, payload, openAsk);
-    if (turn.calls.length === 0 && turn.asks.length === 0) turns.delete(key);
+    const turn = turns.get(key) ?? { calls: [], asks: [], elicitations: [] };
+    const outcome = read(turn, payload, newRef);
+    const empty =
+      turn.calls.length === 0 && turn.asks.length === 0 && turn.elicitations.length === 0;
+    if (empty) turns.delete(key);
     else turns.set(key, turn);
     return outcome;
   };
 }
 
+/** Gives a reference no ask of the reader had. */
+type RefMaker = () => string;
+
 /** Opens an ask about a call: its identity and id, and the ask as the driver read it, but its reference. */
-type AskOpener = (
+function openAsk(
   turn: Turn,
   call: Pick<Call, 'identity' | 'id'>,
   how: Omit<AskOfCall, 'ref'>,
-) => AskOfCall;
+  newRef: RefMaker,
+): AskOfCall {
+  const ref = newRef();
+  turn.asks.push({ ref, identity: call.identity, callId: call.id });
+  return { ref, ...how };
+}
 
-function read(turn: Turn, payload: Record<string, unknown>, openAsk: AskOpener): HookOutcome {
+function read(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): HookOutcome {
   switch (payload.hook_event_name) {
     case 'PreToolUse':
-      return callStarted(turn, payload, openAsk);
+      return callStarted(turn, payload, newRef);
     case 'PermissionRequest':
-      return permissionAsked(turn, payload, openAsk);
+      return permissionAsked(turn, payload, newRef);
+    case 'Elicitation':
+      return elicitationAsked(turn, payload, newRef());
+    case 'ElicitationResult':
+      return elicitationAnswered(turn, payload);
     case 'PostToolUse':
     case 'PostToolUseFailure':
       return callFinished(turn, payload);
     case 'Notification':
-      return notified(turn, payload, openAsk);
+      return notified(turn, payload, newRef);
     case 'PostToolBatch':
       // The next batch's calls come only after this hook's reply: whatever is open is this batch's.
       forget(turn);
@@ -151,11 +180,7 @@ function read(turn: Turn, payload: Record<string, unknown>, openAsk: AskOpener):
   }
 }
 
-function callStarted(
-  turn: Turn,
-  payload: Record<string, unknown>,
-  openAsk: AskOpener,
-): HookOutcome {
+function callStarted(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): HookOutcome {
   const started = toolCall(payload);
   if (started === undefined) return NOTHING;
   const call: Call = {
@@ -164,6 +189,8 @@ function callStarted(
     promptId: payload.prompt_id,
     askableInTerminal: payload.permission_mode !== ASKS_THROUGH_ITS_HOOK,
     asked: false,
+    server: isRecord(payload.mcp_server) ? payload.mcp_server.name : undefined,
+    elicited: false,
   };
   turn.calls.push(call);
   if (started.tool !== QUESTION_TOOL || payload.permission_mode !== QUESTIONS_ON_PRE_TOOL_USE) {
@@ -174,13 +201,13 @@ function callStarted(
   // Asked on this hook: its Notification is no permission asked in the terminal.
   call.asked = true;
   const held: HeldRequest = { hook: 'PreToolUse', input: started.input };
-  return { events: [], ask: openAsk(turn, call, { content, interrupt: 'keys', held }) };
+  return { events: [], ask: openAsk(turn, call, { content, interrupt: 'keys', held }, newRef) };
 }
 
 function permissionAsked(
   turn: Turn,
   payload: Record<string, unknown>,
-  openAsk: AskOpener,
+  newRef: RefMaker,
 ): HookOutcome {
   const asked = toolCall(payload);
   if (asked === undefined) return NOTHING;
@@ -194,7 +221,10 @@ function permissionAsked(
   if (content === undefined) return NOTHING;
   const held: HeldRequest = { hook: 'PermissionRequest', input: asked.input };
   const about = { identity: asked.identity, id: call?.id };
-  return { events: [], ask: openAsk(turn, about, { content, interrupt: 'reply', held }) };
+  return {
+    events: [],
+    ask: openAsk(turn, about, { content, interrupt: 'reply', held }, newRef),
+  };
 }
 
 function callFinished(turn: Turn, payload: Record<string, unknown>): HookOutcome {
@@ -202,15 +232,18 @@ function callFinished(turn: Turn, payload: Record<string, unknown>): HookOutcome
   if (finished === undefined) return NOTHING;
   const id = payload.tool_use_id;
   turn.calls = turn.calls.filter((each) => each.id !== id);
+  const events: DriverEvent[] = [];
   const settled =
     turn.asks.find((each) => each.callId !== undefined && each.callId === id) ??
     turn.asks.find((each) => each.identity === finished.identity);
-  if (settled === undefined) return NOTHING;
-  turn.asks = turn.asks.filter((each) => each !== settled);
-  return { events: [{ type: 'call-finished', ref: settled.ref }] };
+  if (settled !== undefined) {
+    turn.asks = turn.asks.filter((each) => each !== settled);
+    events.push({ type: 'call-finished', ref: settled.ref });
+  }
+  return { events: [...events, ...elicitationsGivenUp(turn, id)] };
 }
 
-function notified(turn: Turn, payload: Record<string, unknown>, openAsk: AskOpener): HookOutcome {
+function notified(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): HookOutcome {
   if (!ASKING_NOTIFICATIONS.includes(payload.notification_type)) return NOTHING;
   // A held ask's notice comes as a dialog's would: a call running in default mode is no ask.
   const call = turn.calls.find((each) => !each.asked && each.askableInTerminal);
@@ -220,7 +253,7 @@ function notified(turn: Turn, payload: Record<string, unknown>, openAsk: AskOpen
   if (content === undefined) return NOTHING;
   const event: DriverEvent = {
     type: 'asked-in-terminal',
-    ask: openAsk(turn, call, { content, interrupt: 'keys' }),
+    ask: openAsk(turn, call, { content, interrupt: 'keys' }, newRef),
   };
   return { events: [event] };
 }
@@ -228,6 +261,7 @@ function notified(turn: Turn, payload: Record<string, unknown>, openAsk: AskOpen
 function forget(turn: Turn): void {
   turn.calls = [];
   turn.asks = [];
+  turn.elicitations = [];
 }
 
 /** A tool call as a hook names it: its tool and input, and what tells it from other calls. */

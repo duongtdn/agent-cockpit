@@ -480,12 +480,34 @@ Nothing is published yet.
   on a question or a plan by the hook's reply, and on a question held in
   `dontAsk` by one Esc. `examples/asks-on-page` gains the jobs "Ask me" and
   "Plan a change", their asks drawn and answered on its page.
+- An MCP server's input request (an elicitation), offered to the app as an
+  ask: the types `InputAsk`, `InputForm`, `InputField` and `InputAnswer`
+  from `.` and `./client`, `Ask` and `AskAnswer` grown by them, and
+  `AskSettled.answer`. An input request is `{ id, key, kind: 'input',
+  server, message, form?, url?, answerable, since }`, `form` its fields in
+  MCP's flat shapes as the cockpit read them, `url` an absolute `http` or
+  `https` URL; answered `{ action: 'accept', values? }`, `{ action:
+  'decline' }` or `{ action: 'cancel' }`, an accept's values checked
+  against the form (`invalid-answer` at `['values', field]`, inside a list
+  at `['values', field, index]`). `createCockpit({ elicitations })`:
+  `'terminal'` by default, the terminal shows the form and the ask is
+  answerable there only, its settlement carrying the person's answer
+  (`answer`); `'app'` holds the request (Claude Code's `Elicitation` hook,
+  registered with a 30-day timeout) for the app. A request the cockpit
+  cannot check opens no ask. A server that gives up settles it
+  `cancelled`. An interrupt on a held one presses one Esc and closes its
+  hook with a cancel; on a form shown in the terminal, one Esc closes the
+  form and, once the agent told it closed, one more stops the turn. The
+  client's `asks.on('settled')` passes the settlement's `answer` on.
+  `examples/asks-on-page` gains the job "Describe the house": the app's own
+  plugin gives its sessions an MCP server whose form the page draws and
+  answers.
 
 ### Not yet: refused or missing in this version
 
 - `createCockpit` refuses every option but `name`, `directory`, `driver`,
   `jobs`, `hiddenEnv`, `stateDirectory`, `agentPort`, `authorize`,
-  `origins`, `terminal`, `port`, `maxSessions` and `idleTimeout`, and every job field but
+  `origins`, `terminal`, `port`, `maxSessions`, `idleTimeout` and `elicitations`, and every job field but
   `id`, `title`, `description`, `args`, `key`, `prompt`, `driver`,
   `options`, `directory` and `fresh`, with `invalid-options`.
 - A key whose tmux session an earlier process of the app left cannot be run:
@@ -494,8 +516,8 @@ Nothing is published yet.
   live: a restarted server lists the recorded keys `ended`.
 - `createCockpit` checks the platform and tmux, not Node's version.
 - The client has no `sessions.list()`; no activity events are built.
-- Asks are permissions, questions and plans to approve: an MCP server's
-  input request and a background task's ask still show in the agent's
-  terminal alone, the session `busy`. An ask pending when the server stops
+- Asks are permissions, questions, plans to approve and MCP servers' input
+  requests: a background task's ask still shows in the agent's terminal
+  alone, the session `busy`. An ask pending when the server stops
   is not offered again after a restart: the agent keeps its dialog in the
   terminal.

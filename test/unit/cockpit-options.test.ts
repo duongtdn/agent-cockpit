@@ -62,6 +62,7 @@ describe("createCockpit's options", () => {
       authorize: 'yes',
       port: -1,
       hiddenEnv: 'SECRET',
+      elicitations: 'both',
     });
 
     expect(issues.map(({ path }) => path).sort()).toEqual(
@@ -70,6 +71,7 @@ describe("createCockpit's options", () => {
         ['authorize'],
         ['directory'],
         ['driver'],
+        ['elicitations'],
         ['hiddenEnv'],
         ['jobs'],
         ['name'],
@@ -81,11 +83,30 @@ describe("createCockpit's options", () => {
     );
   });
 
-  it.each(['channel', 'elicitations', 'typo'])(
+  it.each(['channel', 'typo'])(
     'refuse %s, an option this version does not take, rather than ignore it',
     async (name) => {
       expect(await optionIssues({ ...valid(), [name]: undefined })).toEqual([
         { path: [name], message: 'Not an option of this version of the cockpit.' },
+      ]);
+    },
+  );
+
+  it("leave an MCP server's input requests to the terminal when elicitations is left out", async () => {
+    expect((await checkCockpitOptions(valid())).elicitations).toBe('terminal');
+  });
+
+  it.each(['terminal', 'app'])('take elicitations %s as given', async (elicitations) => {
+    expect((await checkCockpitOptions({ ...valid(), elicitations })).elicitations).toBe(
+      elicitations,
+    );
+  });
+
+  it.each(['App', 'both', true, 1, null, {}])(
+    'refuse elicitations %j, naming the two it takes',
+    async (elicitations) => {
+      expect(await optionIssues({ ...valid(), elicitations })).toEqual([
+        { path: ['elicitations'], message: expect.stringMatching(/'terminal' or 'app'/) },
       ]);
     },
   );

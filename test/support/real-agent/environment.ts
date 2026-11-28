@@ -14,6 +14,17 @@ export interface AgentFolders {
   readonly temporaryFolder: string;
 }
 
+/**
+ * The folder of a run's root that holds the programs the agent finds first
+ * on its `PATH`: `node`, a link to the Node that runs the suite, which a
+ * plugin's MCP server is run by, wherever that Node is installed.
+ *
+ * @param root - The run's temporary root.
+ */
+export function programsFolderOf(root: string): string {
+  return `${root}/programs`;
+}
+
 /** How the temporary root of a run begins its name, in the machine's temporary folder. */
 export const ROOT_NAME_PREFIX = 'cockpit-real-agent-';
 
@@ -56,7 +67,8 @@ export const TERMINAL_VARIABLES: readonly string[] = [
  */
 export function agentEnvironment(folders: AgentFolders, apiOrigin: string): Record<string, string> {
   return {
-    PATH: '/usr/local/bin:/usr/bin:/bin',
+    // The run's programs first: `node` alone, for an MCP server a plugin runs by that name.
+    PATH: `${programsFolderOf(folders.root)}:/usr/local/bin:/usr/bin:/bin`,
     HOME: folders.home,
     CLAUDE_CONFIG_DIR: folders.configFolder,
     // Without it the agent keeps a folder a session in the machine's temporary folder, and leaves it there.

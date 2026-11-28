@@ -1,0 +1,5 @@
+{
+  "name": "forms",
+  "description": "The example's MCP server, which asks the person to describe a house.",
+  "version": "0.0.0"
+}

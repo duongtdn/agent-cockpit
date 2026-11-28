@@ -59,7 +59,8 @@ export const PLACEHOLDERS = {
 /**
  * The fields whose value tells a variant of an event apart from another of
  * the same fields: how a session started or ended, what a turn failed on,
- * what started a compaction, which tool a call is of.
+ * what started a compaction, which tool a call is of, whether an MCP
+ * server asks for a form or a URL, and how a person answered it.
  */
 const TELLING_FIELDS: readonly string[] = [
   'source',
@@ -68,6 +69,8 @@ const TELLING_FIELDS: readonly string[] = [
   'trigger',
   'tool_name',
   'notification_type',
+  'mode',
+  'action',
 ];
 
 /** Tells whether this run records the payloads it sees. */

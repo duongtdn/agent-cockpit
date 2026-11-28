@@ -127,6 +127,8 @@ const ROW_OF_EACH_HTTP_HOOK: Readonly<Record<string, string>> = {
   PostToolUseFailure: '142 (permissions.test.ts)',
   PostToolBatch: '144 (permissions.test.ts)',
   Notification: '147 (permissions.test.ts)',
+  Elicitation: '155 (input-asks.test.ts)',
+  ElicitationResult: '156 (input-asks.test.ts)',
 };
 
 it('every HTTP hook the driver configures has a row that reads it through the listener', () => {

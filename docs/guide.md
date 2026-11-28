@@ -644,13 +644,13 @@ timeout later.
 ## Asks
 
 What the agent asks a person before it goes on, and how an app shows and
-answers it. This version offers three kinds: the **permission** (the agent
+answers it. This version offers four kinds: the **permission** (the agent
 asks whether it may run a tool: `Bash` with a command, `Write` on a file),
 the **question** (a few questions, each with its options and room for a
-free answer) and the **plan** to approve before the agent leaves plan
-mode. An MCP server's input request and a background task's asks come
-later; until then the agent's terminal shows them as before, the session
-`busy`.
+free answer), the **plan** to approve before the agent leaves plan
+mode, and an MCP server's **input request** (a form to fill, or a URL to
+open). A background task's asks come later; until then the agent's
+terminal shows them as before, the session `busy`.
 
 **Both sides may answer; the first answer wins.** When Claude Code asks a
 permission, a question or a plan's approval, its terminal shows the dialog
@@ -667,7 +667,7 @@ const stop = client.asks.follow('*', (ask) => {
   // { id, key, kind: 'permission', tool, input, description?, answerable, since }
   showAsk(ask); // tool, input and description come from the agent: show them as text
 });
-client.asks.on('settled', ({ id, key, by }) => markSettled(id, by)); // 'app' | 'terminal' | 'cancelled'
+client.asks.on('settled', ({ id, key, by, answer }) => markSettled(id, by, answer)); // 'app' | 'terminal' | 'cancelled'
 
 await client.asks.answer(ask.id, { allow: true });
 await client.asks.answer(ask.id, { allow: true, remember: 'session' });
@@ -684,7 +684,7 @@ await client.asks.answer(plan.id, { approve: true, mode: 'acceptEdits' });
 await client.asks.answer(plan.id, { approve: false, message: 'Keep the old API.' });
 ```
 
-The app's server has the same three calls on `cockpit.asks`. A follower
+The app's server has the same calls on `cockpit.asks`. A follower
 gets the pending asks at once, then each new one, so a reloaded page, or
 one opened later, finds the ask still waiting; following never changes
 what the agent is answered. A page whose socket dropped reconnects by
@@ -718,6 +718,41 @@ the driver accepts open modes. In `dontAsk`, Claude Code would deny a
 question at once: the cockpit holds it for the app instead, which alone
 can answer it (the terminal shows no dialog).
 
+**An MCP server's input request.** An MCP server the agent calls may ask
+the person for input: a form (`form`, its fields as MCP's JSON Schema of
+flat fields) or a URL to open (`url`). Where it goes is the app's choice,
+for every session, with `createCockpit({ elicitations })`:
+
+- `'terminal'` (the default): the agent's terminal shows the form at once,
+  and the cockpit offers it to the app `answerable: 'terminal'`, for a page
+  to show where to answer. When the person answers there, the settlement
+  is `terminal` and carries their answer (`answer: { action: 'accept',
+  values: { roof: 'flat' } }`, a `decline`, or a `cancel` for Esc).
+- `'app'`: the cockpit holds the request and offers it to the app; the
+  terminal shows only that the agent waits. An app with no terminal
+  mounted, as [examples/asks-on-page](../examples/asks-on-page/DEMO.md),
+  takes them so.
+
+```js
+// { id, key, kind: 'input', server, message, form?, url?, answerable, since }
+await client.asks.answer(input.id, { action: 'accept', values: { roof: 'pitched', floors: 2 } });
+await client.asks.answer(link.id, { action: 'accept' }); // a URL: the person opens it themselves
+await client.asks.answer(input.id, { action: 'decline' }); // or { action: 'cancel' }
+```
+
+The values are checked against the form before the server sees them:
+every required field, no other, each of its type, within its bounds, one
+of its choices, of its format; a value that does not fit is refused
+`invalid-answer` at `['values', field]`, the ask still pending, so the page
+can show the person what to fix. The cockpit fills no `default`: a page
+that shows one sends it. A request the cockpit cannot check (a field or
+keyword outside MCP's flat shapes, a URL that is not `http` or `https`) is
+never offered to the app: the terminal shows it, and the session stays
+`busy`. A server that gives up on its request (its own timeout) settles
+it `cancelled`. An app gives its sessions MCP servers through its own
+plugin (`claudeCode({ pluginDir })`, the plugin's `.mcp.json`); with
+`otherMcpServers: false` a plugin's MCP servers do not start at all.
+
 **Allow for the session** (`remember: 'session'`) also lets later calls
 like this one through until the session ends, never wider than what the
 person saw: a `Bash` call is remembered as that exact command (`touch b`
@@ -742,8 +777,12 @@ person.
 **Stop and End.** Stop on a session waiting on asks stops its turn: an ask
 the app can answer is stopped by the cockpit's reply on the agent's hook,
 no key pressed, every ask of the turn settled `cancelled`; an ask only the
-terminal can answer, or a question held in `dontAsk`, which no reply
-stops, by one Esc. If the reply is not confirmed in time
+terminal can answer, or a question held in `dontAsk` or an input request
+held for the app, which no reply stops, by one Esc (the input request's
+hook is then closed with a cancel). An MCP server's form shown in the
+terminal takes two: one Esc closes the form, and once the agent tells it
+closed, one more stops the turn; the cockpit never presses two in a row
+on the input box. If the reply is not confirmed in time
 (the person had just answered Yes in the terminal, and the agent no
 longer reads the hook while the tool runs), the cockpit presses one Esc,
 then waits again. End stops the turn so before it ends the session.

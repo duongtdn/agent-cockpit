@@ -19,7 +19,7 @@ const folders = {
 describe("the real agent's environment", () => {
   it('is the recipe that starts with no login and calls nothing but the fake API', () => {
     expect(agentEnvironment(folders, 'http://127.0.0.1:4010')).toEqual({
-      PATH: '/usr/local/bin:/usr/bin:/bin',
+      PATH: '/tmp/r/programs:/usr/local/bin:/usr/bin:/bin',
       HOME: '/tmp/r/home',
       CLAUDE_CONFIG_DIR: '/tmp/r/config',
       TMPDIR: '/tmp/r/tmp',

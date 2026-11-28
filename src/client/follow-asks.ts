@@ -48,10 +48,11 @@ export function createAsksFollowing(
   const follows = new Set<GivenAsks>();
   const settledHandlers = new Set<(settled: AskSettled) => void>();
 
-  const tellSettled = ({ id, key, by }: AskSettled): void => {
+  const tellSettled = ({ id, key, by, answer }: AskSettled): void => {
     let given = false;
     for (const asks of follows) given = asks.delete(id) || given;
-    if (given) callEach(settledHandlers, { id, key, by });
+    if (given)
+      callEach(settledHandlers, answer === undefined ? { id, key, by } : { id, key, by, answer });
   };
 
   const follow: AsksFollowing['follow'] = (scope, handler) => {

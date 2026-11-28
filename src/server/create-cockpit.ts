@@ -543,6 +543,7 @@ async function openCockpit(
       }),
       holds,
       asks,
+      elicitations: checked.elicitations,
     });
     receiver.sessions = sessions;
     const jobs = new Map<string, Job>(checked.jobs.map((job) => [job.id, job]));

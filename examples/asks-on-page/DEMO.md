@@ -1,18 +1,30 @@
 # Asks on the page
 
 A small app on Fastify that mounts the cockpit under `/cockpit`, offers
-jobs whose agent asks a permission, asks questions, or asks to have its
-plan approved, and serves a page that shows every ask of the agent's and
-answers it, with no terminal in the page: Allow, Allow for the session, or
-Deny with a message; the questions' choices or free answers; Approve, or
-Reject with a message. An ask only a person in the
+jobs whose agent asks a permission, asks questions, asks to have its
+plan approved, or calls the app's MCP server, which asks for a form, and
+serves a page that shows every ask of the agent's and answers it, with no
+terminal in the page: Allow, Allow for the session, or Deny with a
+message; the questions' choices or free answers; Approve, or Reject with
+a message; the form's fields, Accept, Decline or Cancel. An ask only a person in the
 session's terminal can answer shows where to answer it, and every ask
 settled since the page opened shows what settled it: the app, the terminal,
 or neither (`cancelled`).
 
 - `server.js` — the app: the cockpit, the Fastify server, the page's files.
   It prints the link to open and the command that reaches a session's
-  terminal.
+  terminal. The page mounts no terminal, so the cockpit takes the MCP
+  servers' input requests for it (`elicitations: 'app'`): with the default
+  (`'terminal'`) the form would be the session's terminal's, and the page
+  could only say where to answer it.
+- `forms-plugin/` — the app's own plugin (`claudeCode({ pluginDir })`):
+  its `.mcp.json` gives the sessions the MCP server `house`
+  (`house-server.js`, no dependency), whose tool `describe_house` asks the
+  person, through the agent, to fill a form (a roof, flat or pitched,
+  required; a number of floors from 1 to 5; a garden or not; a name of at
+  most 40 characters) and returns what they answered. The agent names it
+  `plugin:forms:house`. `otherMcpServers` stays on: with
+  `otherMcpServers: false` a plugin's MCP servers do not start.
 - `jobs.js` — the jobs. Each has the agent create an empty file with
   `` `touch <file>` ``, a command it asks permission for, and each is one
   session whatever the file (a run on an idle session sends it the next
@@ -30,13 +42,21 @@ or neither (`cancelled`).
   - **Plan a change** (key `plan-approval`): in plan mode, the agent writes
     a plan to its plan file, then asks to have it approved
     (`ExitPlanMode`); the cockpit offers it as an ask of kind `plan`.
+  - **Describe the house** (key `house`): the agent calls the plugin's
+    tool, allowed by the job's own rules (so no permission ask comes
+    first); its server asks for the form, which the cockpit offers as an
+    ask of kind `input`.
 - `page/` — the page: plain HTML and JavaScript. `page.js` runs the jobs,
   follows the sessions (`sessions-table.js`) and the asks of every session
   (`client.asks.follow('*', …)`, `client.asks.on('settled', …)`).
   `asks-list.js` draws each ask by its kind: a kind is one entry of its
   `KINDS` table (its title, content, one-line summary and answers): the
-  permission, the question and the plan are each one entry, and the list
-  itself knows none. The browser loads the package's `client`
+  permission, the question, the plan and the input request are each one
+  entry, and the list itself knows none. An input request's form is drawn
+  a control per field, from its JSON Schema: a select for a choice, a
+  number for a number, a check box for a yes or no, a text field for a
+  text, required ones marked; a URL request shows its URL as a link the
+  person opens, never opened by the page. The browser loads the package's `client`
   entry, as built, through an import map; the app serves exactly those
   files. No bundler, no xterm.js.
 - The default agent is the repository's `test/support/scripted-agent.ts`:
@@ -46,12 +66,15 @@ or neither (`cancelled`).
   the call ran or was refused, says which. The prompt of "Ask me" gets the
   two questions, then a line with what was answered; the prompt of "Plan a
   change" gets a `Write` of a short plan to the plan file plan mode names,
-  then `ExitPlanMode`, then whether the plan was approved. It is
+  then `ExitPlanMode`, then whether the plan was approved; the prompt of
+  "Describe the house" gets a call of the plugin's tool, then "The form came
+  back:" and what the server got. It copies the plugin into its own folder,
+  where its checks of every launch take it. It is
   development support, not part of the package: an app runs the person's
   own `claude`.
 
 The end-to-end test (`test/e2e/asks-on-page.test.ts`) follows steps 2, 4,
-9, 10 and 11 in a browser, with its own keys in the session's terminal;
+9, 10, 11 and 12 in a browser, with its own keys in the session's terminal;
 `test/e2e/examples-end.test.ts` checks that it leaves nothing behind however
 it ends.
 
@@ -159,7 +182,20 @@ Open http://127.0.0.1:4330/#cockpit=…
     shows the same two questions: press Enter for `Mango`, Enter to check
     `Red`, Tab to the review, Enter to submit. On the page the ask moves to
     _Settled asks_, `settled by terminal`.
-12. **Stop the server** with Ctrl+C (or close its terminal). It prints
+12. **A form**: press _Describe the house_. A session `house` starts and
+    shows `waiting`; the ask shows `house — A form from
+    plugin:forms:house`, the server's message "Describe the house you
+    would like.", and a control per field: _Roof_ (required, a select of
+    flat and pitched), _Floors_ (a number from 1 to 5), _Garden_ (a check
+    box), _Name_ (at most 40 characters). In the session's terminal the
+    agent shows only "running Elicitation hook": the form is the page's.
+    Pick _pitched_, set 2 floors, check _Garden_, type a name and press
+    _Accept_: settled by `app`, `idle`, its last answer "The form came
+    back: The person answered: {…}" with the values the server got. A value
+    the form does not take (6 floors, say, typed past the field's bounds)
+    is refused under the ask with `invalid-answer`; the ask stays.
+    _Decline_ and _Cancel_ tell the server so.
+13. **Stop the server** with Ctrl+C (or close its terminal). It prints
     "Stopped.", ends the sessions and their tmux server, stops the fake API
     and removes its folder. The page says the server cannot be reached and
     keeps trying.

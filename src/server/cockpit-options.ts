@@ -124,6 +124,17 @@ export interface CockpitOptions {
    * answered with a bare 500), and is tried again one timeout later.
    */
   readonly idleTimeout?: `${bigint}${'ms' | 's' | 'm' | 'h'}` | false;
+  /**
+   * Who answers an MCP server's input request (an elicitation) in every
+   * session: `'terminal'`, when left out, leaves it to the agent's own
+   * terminal, offered to the app answerable there only, with the person's
+   * answer on its settlement; `'app'` holds it and offers it to the app,
+   * the terminal showing only that the agent waits. A request the cockpit
+   * cannot check (a field or keyword it does not read, a URL that is no
+   * absolute `http` or `https` one) is the terminal's either way, and
+   * opens no ask.
+   */
+  readonly elicitations?: 'terminal' | 'app';
 }
 
 /** The options once checked: the app's folder absolute, the access options with their values. */
@@ -138,6 +149,8 @@ export interface CheckedCockpitOptions extends CockpitOptions {
   readonly hiddenEnv: readonly string[];
   /** The idle timeout in milliseconds; absent when the app turned it off. */
   readonly idleTimeoutMs?: number;
+  /** Who answers an MCP server's input request; `'terminal'` when left out. */
+  readonly elicitations: 'terminal' | 'app';
 }
 
 /**
@@ -183,6 +196,7 @@ const OPTION_NAMES: readonly string[] = [
   'port',
   'maxSessions',
   'idleTimeout',
+  'elicitations',
 ];
 
 const isFunction = (value: unknown): boolean => typeof value === 'function';
@@ -290,6 +304,7 @@ const options = z.object({
   port: z.union([port, z.array(port).min(1)]).optional(),
   maxSessions: z.int().min(1).optional(),
   idleTimeout: idleTimeout.optional(),
+  elicitations: z.enum(['terminal', 'app'], { error: "Expected 'terminal' or 'app'." }).optional(),
 });
 
 /**
@@ -338,6 +353,7 @@ export async function checkCockpitOptions(given: unknown): Promise<CheckedCockpi
     terminal: checked.terminal ?? 'on',
     ports: checked.port === undefined ? [] : [checked.port].flat(),
     hiddenEnv: checked.hiddenEnv ?? [],
+    elicitations: checked.elicitations ?? 'terminal',
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
   };
 }

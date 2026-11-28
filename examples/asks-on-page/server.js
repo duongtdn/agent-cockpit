@@ -1,6 +1,7 @@
 // Asks on the page: an app on Fastify that mounts the cockpit under
-// `/cockpit`, offers jobs whose agent asks a permission, asks questions or
-// asks to have its plan approved (`jobs.js`), serves the page that shows and
+// `/cockpit`, offers jobs whose agent asks a permission, asks questions,
+// asks to have its plan approved, or calls the app's MCP server, which asks
+// for a form (`jobs.js`, `forms-plugin/`), serves the page that shows and
 // answers the agent's asks, with no terminal mounted, and prints the link
 // to open and how to reach a session's terminal.
 //
@@ -29,6 +30,9 @@ const APP_NAME = 'asks-on-page';
 const TMUX_SOCKET = `agent-cockpit-${APP_NAME}`;
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+/** The app's plugin, which gives its sessions its MCP server (`house`). */
+const FORMS_PLUGIN = join(here, 'forms-plugin');
 
 /** The page's own files, beside `index.html`: its style sheet and its modules. */
 const PAGE_FILES = ['page.css', 'page.js', 'asks-list.js', 'sessions-table.js', 'explain.js'];
@@ -89,8 +93,10 @@ async function start() {
   cockpit = await createCockpit({
     name: APP_NAME,
     directory: agent.directory,
-    driver: agent.driver(claudeCode()),
+    driver: agent.driver(claudeCode({ pluginDir: agent.plugin(FORMS_PLUGIN) })),
     jobs: jobsOf(),
+    // The page mounts no terminal: an MCP server's form is the page's to answer.
+    elicitations: 'app',
     ...(agent.stateDirectory === undefined ? {} : { stateDirectory: agent.stateDirectory }),
   });
   app = Fastify();
@@ -127,6 +133,7 @@ function yourOwnAgent() {
     directory: process.cwd(),
     tmux: `tmux -L ${TMUX_SOCKET}`,
     driver: (driver) => driver,
+    plugin: (folder) => folder,
     close: async () => {},
   };
 }
@@ -142,6 +149,8 @@ async function scriptedAgent() {
     // The scripted agent keeps the cockpit's tmux socket in its own folder.
     tmux: `TMUX_TMPDIR=${process.env.TMUX_TMPDIR} tmux -L ${TMUX_SOCKET}`,
     driver: (driver) => scripted.driver(driver),
+    // A copy in its folder: the scripted agent's launches take only a plugin of the run's.
+    plugin: (folder) => scripted.plugin(folder),
     close: () => scripted.close(),
   };
 }

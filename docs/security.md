@@ -300,11 +300,28 @@ run.
   text, or rendered with HTML left out). The description is the agent's
   own words about the call; the input is what runs: a page that asks a
   person to decide shows the input.
+- **An MCP server's input request is the server's, and its values are
+  checked.** Its `server`, `message`, its form's titles and descriptions,
+  and its `url` come from an MCP server and from whatever it read: a page
+  shows them as text, shows a URL whole, and never opens it unasked (a
+  link the person follows). The agent passes the values it is answered to
+  the server unchecked; the cockpit refuses an accept whose values do not
+  fit the form (a field it lacks, a value of another type, out of its
+  bounds, not one of its choices, not of its format, a text over 100,000
+  characters), so that a server never gets from the app what its form did
+  not allow. A request the cockpit cannot check — a field or keyword it
+  does not read, as a newer MCP version could send, or a URL that is no
+  absolute `http` or `https` one — is not offered to the app at all: the
+  terminal shows it. With `elicitations: 'app'`, the person's own MCP
+  servers ask through the app's page too, not only the app's.
 - **Nothing is answered for the person.** The cockpit holds an ask until
   someone answers, interrupts the turn or ends the session, with no
   deadline (the agent's hook is set to wait 30 days), and never answers in
   a person's place. A question in `dontAsk`, which the agent would deny at
-  once, is held for the app the same way. An ask the agent shows in its
+  once, is held for the app the same way, and so is an MCP server's input
+  request with `elicitations: 'app'`; one the turn's end, an interrupt or
+  the session's end settles is closed with a cancel, never with an empty
+  answer the agent would show as the form again. An ask the agent shows in its
   terminal alone (in
   `auto` and `plan`, behind an API endpoint that does not pass the agent's
   server-side check) waits for a person there: the app is told of it, but

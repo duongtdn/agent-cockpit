@@ -33,6 +33,8 @@ import type { LostEnters } from './results.ts';
 export interface ContractAgent {
   /** The scripted double of the API the agent talks to. */
   readonly api: FakeApi;
+  /** The run's temporary root, which holds the other folders. */
+  readonly root: string;
   /** Where the agent's hooks arrive. */
   readonly hooks: HookReceiver;
   /** The folder the sessions work in. */
@@ -112,8 +114,8 @@ export interface ContractAgentOptions {
    * command runs without an ask. A test of the ask itself gives its own.
    */
   readonly permissions?: object;
-  /** What the runner leaves out of the configuration and gives the agent beside it: see {@link RealAgentRunnerOptions}. */
-  readonly runner?: Pick<RealAgentRunnerOptions, 'leftOutOfRecipe' | 'variables'>;
+  /** What the runner leaves out of the configuration, the person's MCP servers it writes in, and what it gives the agent beside it: see {@link RealAgentRunnerOptions}. */
+  readonly runner?: Pick<RealAgentRunnerOptions, 'leftOutOfRecipe' | 'variables' | 'mcpServers'>;
 }
 
 /**
@@ -171,7 +173,11 @@ export async function startContractAgent(
   });
   closers.push(() => runner.close());
   finalChecks.push(() => expect(runner.leftOutsideRoot()).toEqual([]));
-  return { api, ...drivenAgent({ api, hooks, launcher: runner, meta, patienceMs }) };
+  return {
+    api,
+    root: runner.root,
+    ...drivenAgent({ api, hooks, launcher: runner, meta, patienceMs }),
+  };
 }
 
 function runningTestMeta(): TaskMeta {
@@ -181,7 +187,7 @@ function runningTestMeta(): TaskMeta {
 }
 
 /** An agent's sessions as a test drives them, whatever the agent talks to. */
-export type DrivenAgent = Omit<ContractAgent, 'api'>;
+export type DrivenAgent = Omit<ContractAgent, 'api' | 'root'>;
 
 /** What launches an agent's sessions in one work folder: the real agent's runner, or a fake agent's. */
 export type Launcher = Pick<RealAgentRunner, 'workFolder' | 'startNew' | 'resume'>;

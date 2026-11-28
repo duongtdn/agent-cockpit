@@ -12,7 +12,7 @@
  * @packageDocumentation
  */
 
-import type { Ask, AskAnswer } from '../shared/ask.js';
+import type { Ask, AskAnswer, InputAnswer } from '../shared/ask.js';
 import type { Issue } from '../shared/cockpit-error.js';
 import type { BackgroundTask, EndReason, StartupDialog, TurnError } from '../shared/session.js';
 import type { KeyRule } from '../shared/wire.js';
@@ -342,6 +342,22 @@ export type DriverEvent =
       readonly type: 'asked-in-terminal';
       /** The ask, and the call it is about. */
       readonly ask: AskOfCall;
+    }
+  | {
+      /**
+       * The agent told how an open ask ended, other than by its call
+       * finishing: a person answered it in the terminal (`'terminal'`, with
+       * the answer when the agent tells it), or it was taken back with
+       * nobody's answer (`'cancelled'`: an MCP server that gave up on its
+       * request). The core settles the ask so.
+       */
+      readonly type: 'ask-settled';
+      /** The driver's reference to the ask, as its {@link AskOfCall} gave it. */
+      readonly ref: string;
+      /** What settled it. */
+      readonly by: 'terminal' | 'cancelled';
+      /** The person's answer, when the agent told it. */
+      readonly answer?: InputAnswer;
     };
 
 /** The fields of an ask that the core gives it rather than the agent. */
@@ -372,9 +388,28 @@ export interface AskOfCall {
    * ask of the turn: by the driver's interrupt reply on its request
    * (`'reply'`), or by the busy plan's keys (`'keys'`), for a request no
    * reply stops. An ask answerable in the terminal only holds no request:
-   * `'keys'`.
+   * `'keys'` when the terminal's keys stop the turn, `'close'` when they
+   * only close what the terminal shows, the busy plan's keys then stopping
+   * the turn once the driver told it closed (an `ask-settled` or a
+   * `call-finished` of its reference) or its bound passed.
    */
-  readonly interrupt: 'reply' | 'keys';
+  readonly interrupt: 'reply' | 'keys' | 'close';
+  /**
+   * Set when the agent shows this ask in its terminal only once its
+   * request is let go (answered with no decision): the core holds the
+   * request or lets it go by its own rule (an MCP server's input request
+   * by the `elicitations` option); once let go, the ask is answerable in
+   * the terminal only and its turn is stopped the way `interrupt` names.
+   * Absent: the core holds the request whenever it can.
+   */
+  readonly letGo?: { readonly interrupt: 'keys' | 'close' };
+  /**
+   * The reply a held request gets when its ask is settled by anything but
+   * the app's answer (the turn's end, an interrupt, the session's end):
+   * for a request the agent would answer otherwise than as let go. The
+   * listener's empty reply when absent.
+   */
+  readonly closingReply?: JsonValue;
   /**
    * The driver's own note of the request it holds for the app's answer —
    * which hook holds it, what the agent asked with — handed back to
@@ -554,7 +589,11 @@ export interface SessionEnding {
  * turn to stop; the driver says how its agent stops one.
  */
 export interface SessionInterrupting {
-  /** What stops the turn of a `busy` session. */
+  /**
+   * What stops the turn of a `busy` session; also the second step of a
+   * turn whose oldest ask answerable in the terminal only takes `'close'`
+   * ({@link AskOfCall.interrupt}), once what the terminal showed closed.
+   */
   readonly busy: KeysInterrupt;
   /**
    * What stops a turn whose oldest held ask the app can answer takes a
@@ -566,13 +605,15 @@ export interface SessionInterrupting {
   readonly appAsk: ReplyInterrupt;
   /**
    * What stops a turn that waits on an ask answerable only in the
-   * terminal, which no held request lets the core answer.
+   * terminal, which no held request lets the core answer; for an ask that
+   * takes `'close'`, what closes it, the turn going on.
    */
   readonly terminalAsk: KeysInterrupt;
   /**
    * How long the core waits, in milliseconds, for the session to be
    * `idle` once it stopped the turn: past it, the interrupt fails
-   * `interrupt-unconfirmed`.
+   * `interrupt-unconfirmed`. Also how long it waits for the word that
+   * what the terminal showed closed, before its second step.
    */
   readonly boundMs: number;
 }

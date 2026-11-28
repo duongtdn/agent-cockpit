@@ -1,8 +1,16 @@
 import { z } from 'zod';
-import type { Ask, AskAnswer, QuestionAnswer, QuestionAsk } from '../../shared/ask.js';
+import type {
+  Ask,
+  AskAnswer,
+  InputAnswer,
+  InputAsk,
+  QuestionAnswer,
+  QuestionAsk,
+} from '../../shared/ask.js';
 import type { Issue } from '../../shared/cockpit-error.js';
 import { issuesOf } from '../jobs.js';
 import { lengthOverPromptBound, MAX_PROMPT_LENGTH } from '../prompt-length.js';
+import { formIssues } from './input-form.js';
 
 /**
  * A text the model reads — a denial's or a rejection's message, a free
@@ -59,6 +67,12 @@ function entryShapeOf(entry: unknown): typeof CHOICES | typeof FREE_TEXT | undef
   return hasChoices ? CHOICES : FREE_TEXT;
 }
 
+/** An accept's values: an object of the form's fields, checked against the form once it has this shape. */
+const VALUES = z.custom<Record<string, unknown>>(
+  (value) => typeof value === 'object' && value !== null && !Array.isArray(value),
+  { error: "Expected the values, an object of the form's fields." },
+);
+
 /**
  * Each kind's answer, as the app may give it. Every shape is strict: a field
  * of another kind's answer is refused rather than dropped, so that an answer
@@ -100,6 +114,20 @@ const ANSWER_SHAPES: { readonly [Kind in Ask['kind']]: z.ZodType<AskAnswer> } = 
       }),
     ]),
   ),
+  input: z.preprocess(
+    withoutUndefinedFields,
+    z.discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('accept'), values: VALUES.exactOptional() }),
+      z.strictObject({
+        action: z.literal('decline'),
+        values: z.never({ error: 'A decline carries no values.' }).exactOptional(),
+      }),
+      z.strictObject({
+        action: z.literal('cancel'),
+        values: z.never({ error: 'A cancel carries no values.' }).exactOptional(),
+      }),
+    ]),
+  ) as z.ZodType<AskAnswer>,
 };
 
 /**
@@ -111,6 +139,7 @@ const OWN_FIELD: { readonly [Kind in Ask['kind']]: string } = {
   permission: 'allow',
   question: 'answers',
   plan: 'approve',
+  input: 'action',
 };
 
 /** An answer checked against its ask: the answer it fits as, or each way it does not fit. */
@@ -119,7 +148,8 @@ export type AnswerCheck = { readonly answer: AskAnswer } | { readonly issues: re
 /**
  * Checks an answer the app gave against its ask: first the shape its ask's
  * kind takes, then, once it has that shape, the ask's content (a question's
- * answers one per question, each choice one of that question's options).
+ * answers one per question, each choice one of that question's options; an
+ * input request's values those its form takes).
  *
  * @param ask - The ask answered.
  * @param answer - The answer as given: any value, a parsed body among them.
@@ -132,8 +162,32 @@ export function checkAnswer(ask: Ask, answer: unknown): AnswerCheck {
   if (foreign !== undefined) return { issues: [foreign] };
   const parsed = ANSWER_SHAPES[ask.kind].safeParse(answer);
   if (!parsed.success) return { issues: issuesOf(parsed.error.issues) };
-  const issues = ask.kind === 'question' ? questionIssues(ask, parsed.data as QuestionAnswer) : [];
+  const issues = contentIssues(ask, parsed.data);
   return issues.length === 0 ? { answer: parsed.data } : { issues };
+}
+
+/** How an answer of the right shape does not fit its ask's content: a question's or an input request's. */
+function contentIssues(ask: Ask, answer: AskAnswer): Issue[] {
+  if (ask.kind === 'question') return questionIssues(ask, answer as QuestionAnswer);
+  if (ask.kind === 'input') return inputIssues(ask, answer as InputAnswer);
+  return [];
+}
+
+/**
+ * How an input request's accept does not fit it: values given to a URL, or
+ * none to a form, or values that do not fit the form.
+ */
+function inputIssues({ form }: InputAsk, answer: InputAnswer): Issue[] {
+  if (answer.action !== 'accept') return [];
+  if (form === undefined) {
+    return answer.values === undefined
+      ? []
+      : [{ path: ['values'], message: 'A URL request takes no values.' }];
+  }
+  if (answer.values === undefined) {
+    return [{ path: ['values'], message: "A form's accept takes its values." }];
+  }
+  return formIssues(form, answer.values);
 }
 
 /** The issue of an answer meant for another kind of ask, if it is one. */

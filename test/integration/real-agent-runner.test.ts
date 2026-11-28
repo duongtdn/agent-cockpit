@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -109,8 +110,11 @@ describe('the runner of the real agent', () => {
   it('keeps no settings file that could change between the check and the launch', async () => {
     const started = await startRunner({ permissions: { allow: ['Bash'] } });
 
-    expect(readdirSync(started.root).sort()).toEqual(['config', 'home', 'tmp', 'work']);
+    expect(readdirSync(started.root).sort()).toEqual(['config', 'home', 'programs', 'tmp', 'work']);
     expect(readdirSync(join(started.root, 'config'))).toEqual(['.claude.json']);
+    // The agent's own programs: the suite's Node alone, for a plugin's MCP server.
+    expect(readdirSync(join(started.root, 'programs'))).toEqual(['node']);
+    expect(readlinkSync(join(started.root, 'programs', 'node'))).toBe(process.execPath);
   });
 
   it('hands the agent the checked settings themselves, on its command line', async () => {

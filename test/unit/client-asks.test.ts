@@ -163,6 +163,18 @@ describe('asks.follow, over the asks’ WebSocket', () => {
     expect(settlements).toEqual([{ id: 'ask-1', key: 'explain-a', by: 'app' }]);
   });
 
+  it("tells a settlement's answer as it came", () => {
+    follow('*');
+    const answer = { action: 'accept', values: { roof: 'flat' } } as const;
+
+    connectedWith(
+      snapshot([bash]),
+      sent({ type: 'settled', id: 'ask-1', key: 'explain-a', by: 'terminal', answer }),
+    );
+
+    expect(settlements).toEqual([{ id: 'ask-1', key: 'explain-a', by: 'terminal', answer }]);
+  });
+
   it('tells no settlement of an ask it never delivered: the snapshot’s past ones included', () => {
     follow('*');
 

@@ -709,6 +709,31 @@ describe('a session whose asks are settled', () => {
   });
 });
 
+describe('the word of how one ask ended', () => {
+  const askWaiting: Session = {
+    key: KEY,
+    state: 'waiting',
+    since: BEFORE,
+    pending: [{ kind: 'terminal', id: 'ask-1' }],
+  };
+
+  it.each<[string, Session]>([
+    ['busy', busy],
+    ['waiting', askWaiting],
+    ['idle', idle],
+  ])('moves no state of a course that is %s: only the settlement it makes does', (_, session) => {
+    const course = { session };
+    const event: DriverEvent = {
+      type: 'ask-settled',
+      ref: 'el-1',
+      by: 'terminal',
+      answer: { action: 'accept', values: { roof: 'flat' } },
+    };
+
+    expect(courseAfter(course, event, true, NOW)).toEqual(course);
+  });
+});
+
 describe('what settles every pending ask of the session', () => {
   const promptTaken = { session: busy, promptTakenAt: NOW };
 
@@ -721,6 +746,8 @@ describe('what settles every pending ask of the session', () => {
     [{ type: 'interrupted', at: BEFORE }, undefined],
     [{ type: 'working' }, undefined],
     [{ type: 'call-finished', ref: 'call-1' }, undefined],
+    [{ type: 'ask-settled', ref: 'el-1', by: 'cancelled' }, undefined],
+    [{ type: 'ask-settled', ref: 'el-1', by: 'terminal', answer: { action: 'cancel' } }, undefined],
   ])('%o: %s', (event, by) => {
     expect(asksSettledBy(promptTaken, event)).toBe(by);
   });

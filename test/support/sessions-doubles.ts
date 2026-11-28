@@ -430,8 +430,82 @@ export function stubAsk(ref: string): AskOfCall {
   };
 }
 
+/**
+ * The start of the path of a stub hook by which an MCP server asks for a
+ * form (an elicitation): the core holds it for the app or lets it go to
+ * the terminal; the reference follows it.
+ */
+export const ELICITED_PATH = '/elicited:';
+
+/**
+ * The start of the path of a stub hook that asks a permission the agent
+ * shows only once let go, as a background task's: the call's reference
+ * follows it.
+ */
+export const LET_GO_PERMISSION_PATH = '/let-go-permission:';
+
+/** The start of the path of a stub hook that tells how an open ask ended: see {@link askSettledPath}. */
+export const ASK_SETTLED_PATH = '/ask-settled:';
+
+/** How a stub's `ask-settled` tells an ask ended: a person's accept or Esc in the terminal, or nobody's. */
+export type StubSettling = 'accepted' | 'cancelled-in-terminal' | 'cancelled';
+
+/** A person's accept of a stub form in the terminal, as the driver tells it. */
+export const STUB_FORM_ACCEPT = { action: 'accept', values: { roof: 'flat' } } as const;
+
+/** The path of a stub hook that tells how the ask of a reference ended. */
+export function askSettledPath(ref: string, how: StubSettling): string {
+  return `${ASK_SETTLED_PATH}${ref}:${how}`;
+}
+
+/** The closing reply of a stub elicitation: what its held request gets when nobody answered it. */
+export const STUB_CANCEL = { stub: 'cancel' } as const;
+
+/**
+ * The input request a stub driver reads from an MCP server's elicitation:
+ * a form of one choice, stopped by the busy keys while held, closed by the
+ * terminal's keys once let go, its request closed with {@link STUB_CANCEL}.
+ */
+export function stubElicitation(ref: string): AskOfCall {
+  return {
+    ref,
+    content: {
+      kind: 'input',
+      server: 'stub',
+      message: `Which roof, for ${ref}?`,
+      form: {
+        type: 'object',
+        properties: { roof: { type: 'string', enum: ['flat', 'pitched'] } },
+        required: ['roof'],
+      },
+    },
+    interrupt: 'keys',
+    letGo: { interrupt: 'close' },
+    closingReply: STUB_CANCEL,
+  };
+}
+
+function settlingEvent(rest: string): DriverEvent {
+  const at = rest.lastIndexOf(':');
+  const ref = rest.slice(0, at);
+  const how = rest.slice(at + 1) as StubSettling;
+  if (how === 'cancelled') return { type: 'ask-settled', ref, by: 'cancelled' };
+  const answer = how === 'accepted' ? STUB_FORM_ACCEPT : ({ action: 'cancel' } as const);
+  return { type: 'ask-settled', ref, by: 'terminal', answer };
+}
+
 /** What a stub hook whose path names a call tells: its ask, its end, or its ask in the terminal. */
 function readCallHook(path: string): HookOutcome | undefined {
+  if (path.startsWith(ELICITED_PATH)) {
+    return { events: [], ask: stubElicitation(path.slice(ELICITED_PATH.length)) };
+  }
+  if (path.startsWith(LET_GO_PERMISSION_PATH)) {
+    const ask = stubAsk(path.slice(LET_GO_PERMISSION_PATH.length));
+    return { events: [], ask: { ...ask, letGo: { interrupt: 'keys' } } };
+  }
+  if (path.startsWith(ASK_SETTLED_PATH)) {
+    return { events: [settlingEvent(path.slice(ASK_SETTLED_PATH.length))] };
+  }
   if (path.startsWith(ASK_PATH)) return { events: [], ask: stubAsk(path.slice(ASK_PATH.length)) };
   if (path.startsWith(ASK_BY_KEYS_PATH)) {
     const ask = stubAsk(path.slice(ASK_BY_KEYS_PATH.length));

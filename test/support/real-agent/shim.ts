@@ -12,7 +12,7 @@ import {
 } from './environment.ts';
 import { assertStaysLocal, loopbackOrigin } from './guard.ts';
 import { isInside } from './launch-rules.ts';
-import { createAgentFolders } from './run-root.ts';
+import { createAgentFolders, type McpServersOf } from './run-root.ts';
 
 /** What the Claude Code driver launches, looked up on the `PATH` of the server's environment. */
 const AGENT_COMMAND = 'claude';
@@ -67,6 +67,8 @@ export interface RealAgentShimOptions {
    * reaches the agent, checked by the guard as the launch's. None by default.
    */
   readonly passedOn?: readonly string[];
+  /** The person's MCP servers, in the agent's configuration file; none by default. */
+  readonly mcpServers?: McpServersOf;
 }
 
 /**
@@ -85,8 +87,8 @@ export async function startRealAgentShim(
   options: RealAgentShimOptions = {},
 ): Promise<RealAgentShim> {
   const apiOrigin = loopbackOrigin(apiBaseUrl);
-  const { leftOutOfRecipe = [], variables = {}, passedOn = [] } = options;
-  const folders = await createAgentFolders(leftOutOfRecipe);
+  const { leftOutOfRecipe = [], variables = {}, passedOn = [], mcpServers } = options;
+  const folders = await createAgentFolders(leftOutOfRecipe, mcpServers);
   const environment = { ...agentEnvironment(folders, apiOrigin), ...variables };
   const shimFolder = join(folders.root, 'bin');
   const stateFolder = join(folders.root, 'state');

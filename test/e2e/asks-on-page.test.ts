@@ -24,6 +24,8 @@ const CREATE = 'create';
 const QUESTION = 'question';
 /** The session of the job "Plan a change". */
 const PLAN = 'plan-approval';
+/** The session of the job "Describe the house". */
+const HOUSE = 'house';
 /** What the agent's permission dialog says, in its terminal. */
 const PERMISSION_DIALOG = 'Do you want to proceed?';
 /** What the scripted agent answers once its command ran. */
@@ -248,5 +250,47 @@ describe('asks on the page, against the scripted API', () => {
     expect(await settledAsk(id).locator('.by').textContent()).toBe('terminal');
     await expect.poll(() => pendingAsk(QUESTION).count(), { timeout: WAIT_MS }).toBe(0);
     await inState(QUESTION, 'idle');
+  });
+
+  it('shows a form an MCP server asks for, a control per field; filled and accepted: settled by app, the server given the values', async () => {
+    await runJob('Describe the house');
+
+    const ask = pendingAsk(HOUSE);
+    await ask.waitFor();
+    await inState(HOUSE, 'waiting');
+    expect(await ask.getAttribute('data-answerable')).toBe('app');
+    expect(await ask.textContent()).toContain('A form from plugin:forms:house');
+    const roof = ask.getByRole('combobox', { name: /Roof/u });
+    expect(await roof.locator('option').allTextContents()).toEqual(
+      expect.arrayContaining(['flat', 'pitched']),
+    );
+    expect(await roof.getAttribute('required')).not.toBeNull();
+    const floors = ask.getByRole('spinbutton', { name: /Floors/u });
+    expect(await floors.getAttribute('min')).toBe('1');
+    expect(await floors.getAttribute('max')).toBe('5');
+    expect(await floors.getAttribute('step')).toBe('1');
+    const name = ask.getByRole('textbox', { name: /Name/u });
+    expect(await name.getAttribute('maxlength')).toBe('40');
+    const id = await idOf(ask);
+
+    await roof.selectOption('pitched');
+    await floors.fill('2');
+    await ask.getByRole('checkbox', { name: /Garden/u }).check();
+    await name.fill('Rose Cottage');
+    await ask.getByRole('button', { name: 'Accept', exact: true }).click();
+
+    await settledAsk(id).waitFor();
+    expect(await settledAsk(id).locator('.by').textContent()).toBe('app');
+    await inState(HOUSE, 'idle');
+    const answer = await sessionRow(HOUSE).locator('.last-answer').textContent();
+    expect(answer).toContain('The form came back');
+    for (const value of [
+      '"roof":"pitched"',
+      '"floors":2',
+      '"garden":true',
+      '"name":"Rose Cottage"',
+    ]) {
+      expect(answer).toContain(value);
+    }
   });
 });

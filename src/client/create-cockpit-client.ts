@@ -229,7 +229,9 @@ export interface CockpitClient {
      * from `sessions.follow`. With no follow, none.
      *
      * @param event - `'settled'`.
-     * @param handler - Receives the ask's id, its key and what settled it.
+     * @param handler - Receives the ask's id, its key and what settled it,
+     * with the person's answer when an input request was answered in the
+     * terminal.
      * @returns A function that removes the handler.
      * @throws `TypeError` for an event the asks do not have.
      */

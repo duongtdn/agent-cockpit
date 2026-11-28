@@ -18,6 +18,7 @@ import {
   ASK_BY_KEYS_PATH,
   ASK_PATH,
   ASKED_IN_TERMINAL_PATH,
+  askSettledPath,
   CALL_FINISHED_PATH,
   createFakeHolds,
   createFakeHost,
@@ -25,12 +26,17 @@ import {
   createRecordingHookAccess,
   createStubDriver,
   createTestAsks,
+  ELICITED_PATH,
   type FakeHeldHook,
   type FakeHolds,
   type FakeHost,
+  LET_GO_PERMISSION_PATH,
   PROMPT_PATH,
+  STUB_CANCEL,
+  STUB_FORM_ACCEPT,
   type StubDriver,
   stubAsk,
+  stubElicitation,
   stubFolders,
   stubScreen,
   TOOL_RAN_PATH,
@@ -63,7 +69,15 @@ beforeEach(() => {
   told = [];
   signals = [];
   asks.on('settled', (settled) => void told.push(settled));
-  sessions = createSessions({
+  sessions = testSessions();
+});
+
+/**
+ * The sessions of a test, on its doubles; an MCP server's input requests
+ * left to the terminal unless `elicitations` says otherwise.
+ */
+function testSessions(elicitations?: 'terminal' | 'app'): Sessions {
+  return createSessions({
     host,
     driver,
     hooks: createRecordingHookAccess(),
@@ -79,8 +93,15 @@ beforeEach(() => {
     asks,
     // An agent signalled stays until the test makes it go.
     signal: (pid, signal) => void signals.push(`${pid} ${signal}`),
+    ...(elicitations === undefined ? {} : { elicitations }),
   });
-});
+}
+
+/** Makes the test's sessions anew, taking an MCP server's input requests as `elicitations` says. */
+function takingElicitations(elicitations: 'terminal' | 'app'): void {
+  sessions.close();
+  sessions = testSessions(elicitations);
+}
 
 afterEach(() => {
   sessions.close();
@@ -1140,6 +1161,404 @@ describe('an end of a session waiting on asks', () => {
 
     await expect(result).resolves.toMatchObject({ action: 'ended' });
     expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+    expect(asks.pending('*')).toEqual([]);
+  });
+});
+
+/** The agent's MCP server asks for a form, let go to the terminal: the id of the ask it opened. */
+function elicitedInTerminal(ref: string): string {
+  const before = holds.held.length;
+  hook(`${ELICITED_PATH}${ref}`);
+  if (holds.held.length !== before) throw new Error(`The elicitation ${ref} was held.`);
+  const id = asks.pending(KEY).at(-1)?.id;
+  if (id === undefined) throw new Error(`No ask opened for ${ref}.`);
+  return id;
+}
+
+/** The agent's MCP server asks for a form, held for the app: the id of its ask and its held hook. */
+const elicitedForTheApp = (ref: string) => asked(ref, KEY, ELICITED_PATH);
+
+describe('an MCP elicitation the agent asks', () => {
+  it('is let go to the terminal by default: no hook held, answerable in the terminal only, the session waiting on the terminal; the app’s answer refused `terminal-only`', async () => {
+    await busySession();
+    const id = elicitedInTerminal('el-1');
+
+    expect(holds.held).toEqual([]);
+    expect(asks.pending(KEY)).toEqual([
+      expect.objectContaining({ id, kind: 'input', answerable: 'terminal' }),
+    ]);
+    expect(sessionOf()).toMatchObject({ state: 'waiting', pending: [{ kind: 'terminal', id }] });
+    await expect(asks.answer(id, STUB_FORM_ACCEPT)).rejects.toMatchObject({
+      code: 'terminal-only',
+    });
+  });
+
+  it('is held for the app with `elicitations: app`: answerable by the app, the session waiting on it; the app’s accept written as the driver’s reply, settled `app`', async () => {
+    takingElicitations('app');
+    await busySession();
+    const { id, held } = elicitedForTheApp('el-1');
+
+    expect(asks.pending(KEY)).toEqual([expect.objectContaining({ id, answerable: 'app' })]);
+    expect(sessionOf()).toMatchObject({ state: 'waiting', pending: [{ kind: 'ask', id }] });
+    await asks.answer(id, STUB_FORM_ACCEPT);
+
+    expect(held.replies).toEqual([driver.answerReply(stubElicitation('el-1'), STUB_FORM_ACCEPT)]);
+    expect(told).toEqual([{ id, key: KEY, by: 'app' }]);
+  });
+
+  it.each(['terminal', 'app'] as const)(
+    'leaves a permission, which the agent shows held, held with `elicitations: %s`',
+    async (elicitations) => {
+      takingElicitations(elicitations);
+      await busySession();
+
+      expect(() => asked('call-1')).not.toThrow();
+    },
+  );
+
+  it('lets go an ask of another kind the agent shows only once let go, even with `elicitations: app`', async () => {
+    takingElicitations('app');
+    await busySession();
+    hook(`${LET_GO_PERMISSION_PATH}call-1`);
+
+    expect(holds.held).toEqual([]);
+    expect(asks.pending(KEY)).toEqual([expect.objectContaining({ answerable: 'terminal' })]);
+  });
+
+  it('is settled `terminal` with the person’s answer when the driver tells it; the session busy again', async () => {
+    await busySession();
+    const id = elicitedInTerminal('el-1');
+
+    hook(askSettledPath('el-1', 'accepted'));
+
+    expect(told).toEqual([{ id, key: KEY, by: 'terminal', answer: STUB_FORM_ACCEPT }]);
+    expect(sessionOf()?.state).toBe('busy');
+  });
+
+  it('is settled `cancelled`, with no answer, when the driver tells nobody answered it', async () => {
+    await busySession();
+    const id = elicitedInTerminal('el-1');
+
+    hook(askSettledPath('el-1', 'cancelled'));
+
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+  });
+
+  it('settles and tells nothing on the driver’s word about a reference of no pending ask', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    hook(askSettledPath('el-1', 'accepted'));
+
+    hook(askSettledPath('el-1', 'cancelled'));
+    hook(askSettledPath('nobody', 'accepted'));
+
+    expect(told).toHaveLength(1);
+  });
+
+  it.each([
+    ['the turn’s end', () => hook('/turn-ended')],
+    ['the batch’s end', () => hook('/batch-ended')],
+    ['the session’s end', () => exits()],
+  ])(
+    'closes a held one settled by %s with its closing reply, never let go',
+    async (_, settling) => {
+      takingElicitations('app');
+      await busySession();
+      const { id, held } = elicitedForTheApp('el-1');
+
+      await settling();
+
+      expect(told).toEqual([expect.objectContaining({ id })]);
+      expect(held.replies).toEqual([STUB_CANCEL]);
+      expect(held.releases).toBe(0);
+    },
+  );
+
+  it('settles a held one `cancelled` at the marker of an Esc in the terminal, closing it with its closing reply', async () => {
+    takingElicitations('app');
+    await busySession();
+    const { id, held } = elicitedForTheApp('el-1');
+
+    recordInterruption();
+    await settle();
+
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+    expect(held.replies).toEqual([STUB_CANCEL]);
+  });
+
+  it('settles a held one `cancelled` when the agent closes its hook (its server gave up): nothing written; the app’s later answer `already-settled`', async () => {
+    takingElicitations('app');
+    await busySession();
+    const { id, held } = elicitedForTheApp('el-1');
+
+    held.closeByAgent();
+
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+    expect(held.replies).toEqual([]);
+    await expect(asks.answer(id, STUB_FORM_ACCEPT)).rejects.toMatchObject({
+      code: 'already-settled',
+      by: 'cancelled',
+    });
+  });
+
+  it('still lets go with `{}` a permission’s hook settled by the turn’s end', async () => {
+    takingElicitations('app');
+    await busySession();
+    const { held } = asked('call-1');
+
+    hook('/turn-ended');
+
+    expect(held.releases).toBe(1);
+    expect(held.replies).toEqual([]);
+  });
+});
+
+describe('an interrupt of a session waiting on an elicitation held for the app', () => {
+  const { appAsk, busy, boundMs } = createStubDriver().interrupting;
+
+  beforeEach(() => {
+    tellTheKeysApart();
+    takingElicitations('app');
+  });
+
+  it('presses the busy plan’s keys once, no reply written; at the marker settled `cancelled`, its hook closed with its closing reply', async () => {
+    await busySession();
+    const { id, held } = elicitedForTheApp('el-1');
+    const result = interrupting();
+    await settle();
+
+    expect(writes()).toEqual([busy.keys.join(' ')]);
+    expect(held.replies).toEqual([]);
+    recordInterruption();
+
+    await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+    expect(held.replies).toEqual([STUB_CANCEL]);
+  });
+
+  it('writes the interrupt reply to an older permission’s hook, and closes the elicitation’s, left open, with its closing reply at the marker', async () => {
+    await busySession();
+    const permission = asked('call-1');
+    const elicitation = elicitedForTheApp('el-1');
+    const result = interrupting();
+    await settle();
+
+    expect(permission.held.replies).toEqual([appAsk.reply]);
+    expect(writes()).toEqual([]);
+    recordInterruption();
+
+    await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
+    expect(elicitation.held.replies).toEqual([STUB_CANCEL]);
+    expect(elicitation.held.releases).toBe(0);
+  });
+
+  it('closes the elicitation’s hook with its closing reply when the interrupt fails unconfirmed', async () => {
+    await busySession();
+    asked('call-1');
+    const elicitation = elicitedForTheApp('el-1');
+    const result = interrupting();
+
+    await vi.advanceTimersByTimeAsync(2 * boundMs);
+
+    await expect(result).rejects.toMatchObject({ code: 'interrupt-unconfirmed' });
+    expect(elicitation.held.replies).toEqual([STUB_CANCEL]);
+    expect(elicitation.held.releases).toBe(0);
+  });
+
+  it('closes the elicitation’s hook with its closing reply as an end the cockpit begins meanwhile signals the agent', async () => {
+    await busySession();
+    asked('call-1');
+    const elicitation = elicitedForTheApp('el-1');
+    interrupting();
+    await settle();
+
+    const ended = sessions.end(KEY, 'app');
+    ended.catch(() => {});
+    await settle();
+
+    expect(signals).toHaveLength(1);
+    expect(elicitation.held.replies).toEqual([STUB_CANCEL]);
+    expect(elicitation.held.releases).toBe(0);
+  });
+});
+
+describe('an interrupt of a session waiting on an elicitation shown in the terminal', () => {
+  const { appAsk, busy, boundMs } = createStubDriver().interrupting;
+  const CLOSE = TERMINAL_ASK_KEYS.join(' ');
+  const STOP = busy.keys.join(' ');
+
+  beforeEach(tellTheKeysApart);
+
+  it('settles every ask of the turn `cancelled`, each told once, before it presses the terminal’s keys once; no busy keys while no word came', async () => {
+    await busySession();
+    const elicitation = elicitedInTerminal('el-1');
+    const permission = askedInTerminal('call-2');
+    const writesAtSettling: number[] = [];
+    asks.on('settled', () => void writesAtSettling.push(writes().length));
+
+    interrupting();
+    await settle();
+
+    expect(told).toEqual(
+      [elicitation, permission].map((id) => ({ id, key: KEY, by: 'cancelled' })),
+    );
+    expect(writesAtSettling).toEqual([0, 0]);
+    expect(writes()).toEqual([CLOSE]);
+    await vi.advanceTimersByTimeAsync(boundMs - 1);
+    expect(writes()).toEqual([CLOSE]);
+  });
+
+  it('presses the busy keys once the driver tells the form closed, which settles nothing again; `interrupted` at the marker', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    const result = interrupting();
+    await settle();
+
+    hook(askSettledPath('el-1', 'cancelled-in-terminal'));
+    await settle();
+
+    expect(told).toHaveLength(1);
+    expect(told[0]?.by).toBe('cancelled');
+    expect(writes()).toEqual([CLOSE, STOP]);
+    recordInterruption();
+    await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
+    expect(writes()).toEqual([CLOSE, STOP]);
+  });
+
+  it('takes the end of the call the form is tied to as the word that it closed', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    interrupting();
+    await settle();
+
+    hook(`${CALL_FINISHED_PATH}el-1`);
+    await settle();
+
+    expect(writes()).toEqual([CLOSE, STOP]);
+  });
+
+  it('presses the busy keys once its bound passed with no word, not before', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    interrupting();
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(boundMs - 1);
+    expect(writes()).toEqual([CLOSE]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(writes()).toEqual([CLOSE, STOP]);
+  });
+
+  it('fails `interrupt-unconfirmed` when no marker comes within the bound after the busy keys, with no third press', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    const result = interrupting();
+    await settle();
+    hook(askSettledPath('el-1', 'cancelled-in-terminal'));
+
+    await vi.advanceTimersByTimeAsync(2 * boundMs);
+
+    await expect(result).rejects.toMatchObject({ code: 'interrupt-unconfirmed', key: KEY });
+    expect(writes()).toEqual([CLOSE, STOP]);
+  });
+
+  it('presses no busy keys when the agent exits during the wait: the asks settled once, `nothing-to-interrupt`', async () => {
+    await busySession();
+    const id = elicitedInTerminal('el-1');
+    const result = interrupting();
+    await settle();
+
+    await exits();
+
+    await expect(result).resolves.toEqual({ action: 'nothing-to-interrupt', state: 'ended' });
+    await vi.advanceTimersByTimeAsync(boundMs);
+    expect(writes()).toEqual([CLOSE]);
+    expect(told).toEqual([{ id, key: KEY, by: 'cancelled' }]);
+  });
+
+  it('presses no busy keys of its own when the cockpit began ending the session during the wait', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    interrupting();
+    await settle();
+    const ended = sessions.end(KEY, 'app');
+    ended.catch(() => {});
+
+    await vi.advanceTimersByTimeAsync(boundMs);
+
+    expect(writes()).toEqual([CLOSE]);
+  });
+
+  it('changes nothing on a word about the form after the interrupt resolved', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    const result = interrupting();
+    await settle();
+    hook(askSettledPath('el-1', 'cancelled-in-terminal'));
+    recordInterruption();
+    await result;
+
+    expect(() => hook(askSettledPath('el-1', 'cancelled-in-terminal'))).not.toThrow();
+    await settle();
+
+    expect(told).toHaveLength(1);
+    expect(writes()).toEqual([CLOSE, STOP]);
+  });
+
+  it('presses the terminal’s keys once and waits for no word when the oldest terminal ask is a permission, a form after it', async () => {
+    await busySession();
+    askedInTerminal('call-1');
+    elicitedInTerminal('el-2');
+    const result = interrupting();
+    await settle();
+
+    expect(writes()).toEqual([CLOSE]);
+    recordInterruption();
+    await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
+    expect(writes()).toEqual([CLOSE]);
+  });
+
+  it('closes the form first, then stops the turn, when the form is the oldest terminal ask, a permission after it', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    askedInTerminal('call-2');
+    interrupting();
+    await settle();
+
+    hook(askSettledPath('el-1', 'cancelled-in-terminal'));
+    await settle();
+
+    expect(writes()).toEqual([CLOSE, STOP]);
+  });
+
+  it('writes the reply to a held permission and presses no key, a form shown in the terminal beside it', async () => {
+    await busySession();
+    const { held } = asked('call-1');
+    elicitedInTerminal('el-2');
+    interrupting();
+    await settle();
+
+    expect(held.replies).toEqual([appAsk.reply]);
+    expect(writes()).toEqual([]);
+  });
+
+  it('ends a session the same way: the terminal’s keys, the word, the busy keys, then the signal once the marker came; no ask pending once `ended`', async () => {
+    await busySession();
+    elicitedInTerminal('el-1');
+    const result = ending();
+    await settle();
+
+    expect(writes()).toEqual([CLOSE]);
+    hook(askSettledPath('el-1', 'cancelled-in-terminal'));
+    await settle();
+    expect(writes()).toEqual([CLOSE, STOP]);
+    expect(signals).toEqual([]);
+    recordInterruption();
+    await settle();
+
+    expect(signals).toEqual([`${host.pidOf(KEY)} SIGTERM`]);
+    await exits();
+    await expect(result).resolves.toMatchObject({ action: 'ended' });
     expect(asks.pending('*')).toEqual([]);
   });
 });

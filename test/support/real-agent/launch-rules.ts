@@ -380,16 +380,92 @@ const PLUGIN_COMMAND = /^commands\/[^/]+\.md$/;
 /** A plugin's hooks. */
 const PLUGIN_HOOKS = 'hooks/hooks.json';
 
+/** A plugin's MCP servers. */
+const PLUGIN_MCP_SERVERS = '.mcp.json';
+
+/** The one program a plugin's MCP server may be run by. */
+const PLUGIN_SERVER_COMMAND = 'node';
+
+/** How a plugin's server names a program of the plugin: a plain file at its top. */
+const PLUGIN_PROGRAM = /^\$\{CLAUDE_PLUGIN_ROOT\}\/([^/]+)$/;
+
 /**
- * A plugin of commands only, the run's own: a real folder inside the root
- * holding its manifest, which names it and nothing more, and a folder of
- * commands, each a Markdown file the agent reads as a prompt. A plugin's
- * hooks, MCP servers, agents or anything else have no rule.
+ * A plugin of commands and MCP servers, the run's own: a real folder inside
+ * the root holding its manifest, which names it and nothing more, a folder
+ * of commands, each a Markdown file the agent reads as a prompt, and a
+ * `.mcp.json` whose servers are each a program of the plugin run by
+ * `node` with at least one argument, each `${CLAUDE_PLUGIN_ROOT}/<file>`, a regular file at
+ * the plugin's top, no link. A plugin's hooks, agents, skills, a server by
+ * address, or any file no server names have no rule.
  */
-const aPluginOfCommands: Check<string> = (value, root) =>
-  aRealFolderInsideTheRoot(value, root) ??
-  pluginStraysProblem(value, (entry) => PLUGIN_COMMAND.test(entry), 'only commands') ??
-  pluginManifestProblem(value);
+const aPluginOfCommandsAndMcpServers: Check<string> = (value, root) => {
+  const problem = aRealFolderInsideTheRoot(value, root) ?? pluginServersProblem(value, root);
+  if (problem !== undefined) return problem;
+  const programs = pluginProgramsOf(value);
+  return (
+    pluginStraysProblem(
+      value,
+      (entry) =>
+        PLUGIN_COMMAND.test(entry) || entry === PLUGIN_MCP_SERVERS || programs.includes(entry),
+      'only commands and the MCP servers that are its programs',
+    ) ?? pluginManifestProblem(value)
+  );
+};
+
+/** Tells why a plugin's `.mcp.json` is refused, or nothing when it has none or each server is a program of the plugin. */
+function pluginServersProblem(folder: string, root: string): string | undefined {
+  const file = join(folder, PLUGIN_MCP_SERVERS);
+  if (lstatSync(file, { throwIfNoEntry: false }) === undefined) return undefined;
+  const problem =
+    mcpServerFileProblem(file, root) ??
+    Object.entries(pluginServersOf(folder)).reduce<string | undefined>(
+      (found, [name, server]) => found ?? pluginServerProblem(folder, name, server),
+      undefined,
+    );
+  return problem === undefined ? undefined : `a plugin whose .mcp.json is refused: ${problem}`;
+}
+
+function pluginServerProblem(
+  folder: string,
+  name: string,
+  server: Record<string, unknown>,
+): string | undefined {
+  if (server.command !== PLUGIN_SERVER_COMMAND) {
+    return `the MCP server ${JSON.stringify(name)}, run by ${JSON.stringify(server.command)}: only ${PLUGIN_SERVER_COMMAND} has a rule`;
+  }
+  const args = (server.args ?? []) as string[];
+  // Run with no file, node would run what reaches it on its input: no program of the plugin.
+  if (args.length === 0) {
+    return `the MCP server ${JSON.stringify(name)}, which names no program of the plugin`;
+  }
+  const stray = args.find((argument) => pluginProgramOf(folder, argument) === undefined);
+  return stray === undefined
+    ? undefined
+    : `the MCP server ${JSON.stringify(name)}, whose argument ${stray} is no program at the plugin's top`;
+}
+
+/** The plugin's servers, as its `.mcp.json` gives them once checked; none without one. */
+function pluginServersOf(folder: string): Record<string, Record<string, unknown>> {
+  const content = readJson(join(folder, PLUGIN_MCP_SERVERS));
+  if (!isRecord(content) || !isRecord(content.mcpServers)) return {};
+  return content.mcpServers as Record<string, Record<string, unknown>>;
+}
+
+/** The files of the plugin its servers name as their programs. */
+function pluginProgramsOf(folder: string): string[] {
+  return Object.values(pluginServersOf(folder)).flatMap((server) =>
+    ((server.args ?? []) as string[]).flatMap(
+      (argument) => pluginProgramOf(folder, argument) ?? [],
+    ),
+  );
+}
+
+/** The file at the plugin's top an argument names, when it is a regular file there (no link). */
+function pluginProgramOf(folder: string, argument: string): string | undefined {
+  const file = PLUGIN_PROGRAM.exec(argument)?.[1];
+  if (file === undefined || file === '..' || file === '.') return undefined;
+  return lstatSync(join(folder, file), { throwIfNoEntry: false })?.isFile() ? file : undefined;
+}
 
 /**
  * A plugin the person installed, the run's own: as a plugin of commands,
@@ -460,7 +536,7 @@ export const OPTION_RULES: Readonly<Record<string, Check<string>>> = {
   '--permission-mode': allowedAsIs,
   '--model': allowedAsIs,
   '--mcp-config': notNeededYet('it would give the agent servers to call'),
-  '--plugin-dir': aPluginOfCommands,
+  '--plugin-dir': aPluginOfCommandsAndMcpServers,
   '--setting-sources': someSettingSources,
 };
 

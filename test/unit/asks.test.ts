@@ -28,6 +28,17 @@ const QUESTION: AskContent = {
   questions: [{ text: 'Which fruit?', options: [{ label: 'Durian' }], multiple: false }],
 };
 
+const ROOF: AskContent = {
+  kind: 'input',
+  server: 'elicit',
+  message: 'Which roof?',
+  form: {
+    type: 'object',
+    properties: { roof: { type: 'string', enum: ['flat', 'pitched'] } },
+    required: ['roof'],
+  },
+};
+
 /** A registry on a fixed clock, keeping what its handlers threw, with the cockpit's own rules when given. */
 function registry(answerIssues?: AnswerIssues) {
   const thrown: unknown[] = [];
@@ -385,6 +396,49 @@ describe('settling an ask from the core', () => {
     expect(asks.settle(ask.id, 'cancelled')).toBe(false);
     expect(asks.settle('nobody', 'cancelled')).toBe(false);
     expect(settled.seen).toEqual([{ id: ask.id, key: 'k1', by: 'terminal' }]);
+  });
+
+  it("keeps a person's answer in the terminal with the settlement, told and remembered", () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', ROOF, TERMINAL_ONLY);
+    const settled = collector<AskSettled>();
+    asks.on('settled', settled.handler);
+    const answer = { action: 'accept', values: { roof: 'flat' } } as const;
+
+    asks.settle(ask.id, 'terminal', answer);
+
+    const expected = { id: ask.id, key: 'k1', by: 'terminal', answer };
+    expect(settled.seen).toEqual([expected]);
+    expect(asks.settled('k1')).toEqual([expected]);
+  });
+
+  it('tells no answer key at all on a settlement with no answer, by the core or by the app', async () => {
+    const { asks } = registry();
+    const cancelled = asks.open('k1', ROOF, TERMINAL_ONLY);
+    const answered = asks.open('k1', LIST, connection().answering);
+    const settled = collector<AskSettled>();
+    asks.on('settled', settled.handler);
+
+    asks.settle(cancelled.id, 'cancelled');
+    await asks.answer(answered.id, { allow: true });
+
+    expect(settled.seen.map((each) => Object.keys(each))).toEqual([
+      ['id', 'key', 'by'],
+      ['id', 'key', 'by'],
+    ]);
+  });
+
+  it("refuses an answer already-settled by the terminal after a settlement that carried the person's answer", async () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', ROOF, TERMINAL_ONLY);
+    asks.settle(ask.id, 'terminal', { action: 'cancel' });
+
+    expect(
+      await refusal(asks.answer(ask.id, { action: 'accept', values: { roof: 'flat' } })),
+    ).toMatchObject({
+      code: 'already-settled',
+      by: 'terminal',
+    });
   });
 });
 

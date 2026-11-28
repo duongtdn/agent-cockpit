@@ -25,7 +25,13 @@
  * unconfirmed (a Yes in the terminal had left that hook unread) or when
  * the oldest held ask it found takes no reply (a request no reply
  * interrupts, which keys stop); and no interrupt's reply written to a
- * hook whose ask takes none.
+ * hook whose ask takes none. An MCP server's input requests: held under
+ * `elicitations: 'app'` and never under `'terminal'`; no hook of an ask
+ * with a closing reply let go with `{}`, each replied to once at most; an
+ * interrupt over a form shown in the terminal presses the terminal's keys
+ * once, then the busy keys at most once, and those only after a word that
+ * the form closed or its bound; and a settlement carries an answer only
+ * when a person answered in the terminal.
  *
  * A failure prints its seed, its path and the shrunk sequence with its
  * `replayPath`; run it again with `INTERLEAVINGS_SEED`, `INTERLEAVINGS_PATH`
@@ -56,10 +62,12 @@ import type { Ask } from '../../src/shared/ask.ts';
 import { CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
+import { PATIENCE } from '../support/patience.ts';
 import {
   ASK_BY_KEYS_PATH,
   ASK_PATH,
   ASKED_IN_TERMINAL_PATH,
+  askSettledPath,
   CALL_FINISHED_PATH,
   createFakeHolds,
   createFakeHost,
@@ -67,12 +75,14 @@ import {
   createRecordingHookAccess,
   createStubDriver,
   createTestAsks,
+  ELICITED_PATH,
   type FakeHeldHook,
   type FakeHolds,
   type FakeHost,
   type MemoryRecords,
   PROMPT_PATH,
   type StubDriver,
+  type StubSettling,
   stubFolders,
   stubScreen,
   TOOL_RAN_PATH,
@@ -109,6 +119,18 @@ const LAUNCH_FAILS_AFTER_MS = 200;
 /** The stub driver's interrupt keys, as a write of them reads. */
 const INTERRUPT_KEYS = DRIVER_DEFAULTS.interrupting.busy.keys.join(' ');
 
+/** The keys the world's driver presses for an ask answerable in the terminal only: told apart from the busy keys. */
+const TERMINAL_ASK_KEYS = ['C-['];
+
+/** The start of the path of the driver's word on how an ask ended. */
+const ASK_SETTLED_PREFIX = askSettledPath('', 'cancelled').split(':')[0] ?? '';
+
+/** The terminal's keys, as a write of them reads. */
+const TERMINAL_KEYS = TERMINAL_ASK_KEYS.join(' ');
+
+/** How long an interrupt waits for a word that a form shown in the terminal closed. */
+const INTERRUPT_BOUND_MS = DRIVER_DEFAULTS.interrupting.boundMs;
+
 /** The stub driver's reply that stops a turn holding an ask the app can answer. */
 const INTERRUPT_REPLY = DRIVER_DEFAULTS.interrupting.appAsk.reply;
 
@@ -135,6 +157,8 @@ interface Setting {
   readonly exitOnSignal: boolean;
   readonly escWithdraws: boolean;
   readonly slowness: Slowness;
+  /** Whether an MCP server's input requests are held for the app or let go to the terminal. */
+  readonly elicitations: 'terminal' | 'app';
 }
 
 /** How long a call to a double takes, in milliseconds of the fake clock. */
@@ -173,8 +197,17 @@ const ANSWERS: Readonly<Record<Exclude<AnswerGiven, 'unknown-id'>, unknown>> = {
   invalid: { allow: 'yes' },
 };
 
+/** The answers an app gives an input request, of the same kinds. */
+const INPUT_ANSWERS: Readonly<Record<Exclude<AnswerGiven, 'unknown-id'>, unknown>> = {
+  allow: { action: 'accept', values: { roof: 'flat' } },
+  remember: { action: 'accept', values: { roof: 'pitched' } },
+  deny: { action: 'decline' },
+  invalid: { action: 'accept', values: { roof: 'domed' } },
+};
+
 /** The call a stub ask is about, as its content names it. */
 function refOf(ask: Ask): string {
+  if (ask.kind === 'input') return ask.message.replace(/^Which roof, for (.*)\?$/, '$1');
   const command = ask.kind === 'permission' ? ask.input.command : undefined;
   return String(command).replace(/^touch /, '');
 }
@@ -195,6 +228,17 @@ class World {
   readonly repliesToAsksByKeys: string[] = [];
   /** The calls whose asks are held on a request no reply interrupts. */
   readonly #callsByKeys = new Set<string>();
+  /** The references of each key's MCP elicitations, in order. */
+  readonly #elicitations = new Map<string, string[]>();
+  /** The held hooks of asks that have a closing reply. */
+  readonly #closingHooks: FakeHeldHook[] = [];
+  /** When each key's running interrupt pressed the terminal's keys. */
+  readonly #terminalPressedAt = new Map<string, number>();
+  /** When a word last came on each key that an ask's form or call ended. */
+  readonly #wordAt = new Map<string, number>();
+  /** Each press of the busy keys after the terminal's, before a word or the bound: `<key>`. */
+  readonly busyKeysTooEarly: string[] = [];
+  readonly #elicitationsOption: 'terminal' | 'app';
   /** The id of each ask opened, by the call it is about. */
   readonly #askOfCall = new Map<string, string>();
   /** How many times each ask opened was told settled. */
@@ -269,9 +313,13 @@ class World {
 
   readonly #idleTimeoutMs: number | undefined;
 
-  constructor({ exitOnSignal, escWithdraws, slowness, idleTimeoutMs }: Setting) {
+  constructor({ exitOnSignal, escWithdraws, slowness, idleTimeoutMs, elicitations }: Setting) {
     this.#idleTimeoutMs = idleTimeoutMs;
+    this.#elicitationsOption = elicitations;
     const driver = this.#driver;
+    Object.assign(driver, {
+      interrupting: { ...driver.interrupting, terminalAsk: { keys: TERMINAL_ASK_KEYS } },
+    });
     driver.promptFitsLaunch = (prompt) => prompt.length <= COMMAND_LINE_LIMIT;
     const canResume = driver.canResume.bind(driver);
     driver.canResume = async (conversation) => {
@@ -302,6 +350,7 @@ class World {
         this.#ending.add(key);
         if (exitOnSignal) this.host.exit(key);
       },
+      elicitations,
     });
     this.sessions.follow((list) => {
       this.#seeEnds(list);
@@ -447,19 +496,64 @@ class World {
    * interrupt's reply stops or on one only keys stop, or in its terminal
    * only.
    */
-  ask(key: string, way: 'held' | 'held-by-keys' | 'in-terminal'): void {
+  ask(key: string, way: 'held' | 'held-by-keys' | 'in-terminal' | 'elicited'): void {
     const call = `call-${[...this.#calls.values()].flat().length + 1}`;
     this.#calls.set(key, [...(this.#calls.get(key) ?? []), call]);
-    if (way === 'held-by-keys') this.#callsByKeys.add(call);
+    // A held elicitation takes no reply: keys stop its turn.
+    if (way === 'held-by-keys' || way === 'elicited') this.#callsByKeys.add(call);
+    if (way === 'elicited') this.#elicitations.set(key, [...this.#elicitationsOf(key), call]);
     const held = this.holds.held.length;
+    const opened = this.asks.pending(key).length;
     const path = {
       held: ASK_PATH,
       'held-by-keys': ASK_BY_KEYS_PATH,
       'in-terminal': ASKED_IN_TERMINAL_PATH,
+      elicited: ELICITED_PATH,
     };
     this.receive(key, `${path[way]}${call}`);
     const hook = this.holds.held[held];
     if (hook !== undefined) this.#callOfHeld.set(hook, call);
+    if (way === 'elicited') this.#checkTheHold(call, hook, this.asks.pending(key).length > opened);
+  }
+
+  #elicitationsOf(key: string): string[] {
+    return this.#elicitations.get(key) ?? [];
+  }
+
+  /** An elicitation that opened an ask is held under `'app'` and never under `'terminal'`. */
+  #checkTheHold(call: string, hook: FakeHeldHook | undefined, opened: boolean): void {
+    if (hook !== undefined) this.#closingHooks.push(hook);
+    if (this.#elicitationsOption === 'terminal' && hook !== undefined) {
+      this.askBreaches.push(`elicitation ${call} held for the terminal`);
+    }
+    if (this.#elicitationsOption === 'app' && opened && hook === undefined) {
+      this.askBreaches.push(`elicitation ${call} let go for the app`);
+    }
+  }
+
+  /**
+   * The driver tells how one of the key's elicitations ended: a person's
+   * answer in the terminal, or nobody's; the one picked among every one the
+   * key's agent asked, settled or not.
+   */
+  formEnded(key: string, pick: number, how: StubSettling): void {
+    const refs = this.#elicitationsOf(key);
+    const ref = refs[pick % Math.max(refs.length, 1)];
+    if (ref === undefined) return;
+    this.receive(key, askSettledPath(ref, how));
+    if (how !== 'cancelled') return;
+    // A server that gives up on a held request: the agent closes its hook too.
+    for (const [hook, call] of this.#callOfHeld) if (call === ref) hook.closeByAgent();
+  }
+
+  /** Checks, once every agent exited, that no hook of an ask with a closing reply was let go or replied to twice. */
+  checkTheClosingReplies(): void {
+    for (const hook of this.#closingHooks) {
+      const call = this.#callOfHeld.get(hook);
+      if (hook.releases > 0) this.askBreaches.push(`let go ${call} with {}`);
+      if (hook.replies.length > 1)
+        this.askBreaches.push(`replied ${hook.replies.length} times ${call}`);
+    }
   }
 
   /**
@@ -490,7 +584,9 @@ class World {
       given === 'unknown-id'
         ? 'no-such-ask'
         : (this.asks.pending(key)[0]?.id ?? opened.at(-1) ?? 'no-such-ask');
-    const answer = given === 'unknown-id' ? ANSWERS.allow : ANSWERS[given];
+    const kind = this.asks.pending(key).find((ask) => ask.id === id)?.kind;
+    const answers = kind === 'input' ? INPUT_ANSWERS : ANSWERS;
+    const answer = given === 'unknown-id' ? ANSWERS.allow : answers[given];
     const remembered = this.asks.settled(key).some((settled) => settled.id === id);
     const settledBy = remembered ? this.#settledBy.get(id) : undefined;
     this.asks.answer(id, answer).then(
@@ -510,6 +606,11 @@ class World {
 
   /** Sends a hook of a key's agent, held when the core holds it. */
   receive(key: string, path: string): void {
+    if (
+      [ASK_SETTLED_PREFIX, CALL_FINISHED_PATH, TOOL_RAN_PATH].some((each) => path.startsWith(each))
+    ) {
+      this.#wordAt.set(key, Date.now());
+    }
     this.sessions.receive({ key, path, body: {} }, (onClosed) =>
       this.#seeingTheInterruptReply(key, this.holds.hold(onClosed)),
     );
@@ -588,7 +689,9 @@ class World {
 
   #watchTheAsks(): void {
     this.asks.follow('*', (ask) => void this.#askOfCall.set(refOf(ask), ask.id));
-    this.asks.on('settled', ({ id, key, by }) => {
+    this.asks.on('settled', ({ id, key, by, answer }) => {
+      if (answer !== undefined && by !== 'terminal')
+        this.askBreaches.push(`answer told ${by} ${id}`);
       const told = (this.#settledTold.get(id) ?? 0) + 1;
       this.#settledTold.set(id, told);
       this.#settledBy.set(id, by);
@@ -768,6 +871,7 @@ class World {
         this.#interrupting.delete(key);
         this.#settledByTheReply.delete(key);
         this.#stoppedByTheReply.delete(key);
+        this.#terminalPressedAt.delete(key);
       }
     }
   }
@@ -777,17 +881,31 @@ class World {
     const fallbackAfterTheReply = firstPress && this.#stoppedByTheReply.has(key);
     const forAnAskByKeys =
       firstPress && !this.#stoppedByTheReply.has(key) && this.#oldestHeldByKeys(key);
+    // The second step of an interrupt over a form shown in the terminal: the turn's asks it settled first.
+    const afterTheForm = firstPress && this.#terminalPressedAt.has(key);
+    if (afterTheForm) this.#checkTheWait(key);
+    if (write === TERMINAL_KEYS && this.#interrupting.has(key)) {
+      if (this.#terminalPressedAt.has(key)) this.keysPressedAgain.push(`${key} ${write}`);
+      this.#terminalPressedAt.set(key, Date.now());
+    }
     if (write === INTERRUPT_KEYS) this.#pressedToInterrupt(key, write);
     // A write to a session gone is refused by the host: nothing reaches an agent.
     if (this.host.pidOf(key) === undefined) return;
-    const allowedPress = fallbackAfterTheReply || forAnAskByKeys;
+    const allowedPress = fallbackAfterTheReply || forAnAskByKeys || afterTheForm;
     if (!allowedPress && this.asks.pending(key).some((ask) => ask.answerable === 'app')) {
       this.writesWhileAsked.push(`${key} ${write}`);
     }
     if (this.#ending.has(key)) this.writesAfterEnd.push(`${key} ${write}`);
-    else if (this.#endsAsked.has(key) && write !== INTERRUPT_KEYS) {
+    else if (this.#endsAsked.has(key) && write !== INTERRUPT_KEYS && write !== TERMINAL_KEYS) {
       this.writesAfterEndAsked.push(`${key} ${write}`);
     }
+  }
+
+  /** The busy keys after the terminal's come only once a word came since, or the bound passed. */
+  #checkTheWait(key: string): void {
+    const pressedAt = this.#terminalPressedAt.get(key) ?? 0;
+    const word = (this.#wordAt.get(key) ?? Number.NEGATIVE_INFINITY) >= pressedAt;
+    if (!word && Date.now() - pressedAt < INTERRUPT_BOUND_MS) this.busyKeysTooEarly.push(key);
   }
 
   /** Whether the oldest ask of the key the app can answer is held on a request only keys stop. */
@@ -1000,6 +1118,8 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           'asked-by-keys',
           'asked-in-terminal',
           'asked-of-concurrent-calls',
+          'elicited',
+          'elicited-beside-permission',
           'yes',
           'yes-failing',
           'plain-no',
@@ -1013,10 +1133,15 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           else if (act === 'asked-by-keys') world.ask(key, 'held-by-keys');
           else if (act === 'asked-in-terminal') world.ask(key, 'in-terminal');
           else if (act === 'asked-of-concurrent-calls') {
-            // Concurrent calls of one batch: held by either way, one in the terminal only.
+            // Concurrent calls of one batch: held by either way, one in the terminal only, a form.
             world.ask(key, 'held');
             world.ask(key, 'held-by-keys');
             world.ask(key, 'in-terminal');
+            world.ask(key, 'elicited');
+          } else if (act === 'elicited') world.ask(key, 'elicited');
+          else if (act === 'elicited-beside-permission') {
+            world.ask(key, 'held');
+            world.ask(key, 'elicited');
           }
           // A tool that ran tells the turn works too (`PostToolUse`); one that failed only its end (`PostToolUseFailure`).
           else if (act === 'yes') world.finishCall(key, TOOL_RAN_PATH);
@@ -1024,6 +1149,18 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           else if (act === 'plain-no') world.closeHeld(key);
           else world.receive(key, '/batch-ended');
         }),
+      ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc
+      .tuple(
+        file,
+        fc.nat({ max: 7 }),
+        fc.constantFrom<StubSettling>('accepted', 'cancelled-in-terminal', 'cancelled'),
+      )
+      .map(([file, pick, how]) =>
+        command(`form ${file} ${pick} ${how}`, (world) => world.formEnded(keyOf(file), pick, how)),
       ),
   },
   {
@@ -1086,6 +1223,7 @@ const setting: fc.Arbitrary<Setting> = fc.record({
   exitOnSignal: fc.boolean(),
   escWithdraws: fc.boolean(),
   slowness: fc.record({ kill: delay, count: delay, resume: delay }),
+  elicitations: fc.constantFrom('terminal' as const, 'app' as const),
 });
 
 /** How many sequences a run of the suite tries: a fraction of a second on a laptop. */
@@ -1113,49 +1251,56 @@ afterEach(() => {
 });
 
 describe('the sessions, whatever the order of what happens to them', () => {
-  it('leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask', async () => {
-    const { parameters, replayPath } = replay();
-    await fc.assert(
-      fc.asyncProperty(
-        setting,
-        fc.commands([fc.oneof(...COMMANDS)], {
-          size: 'medium',
-          ...(replayPath === undefined ? {} : { replayPath }),
-        }),
-        async (setting, commands) => {
-          vi.useFakeTimers({ now: T0 });
-          const world = new World(setting);
-          try {
-            await world.open(setting);
-            await fc.asyncModelRun(() => ({ model: {}, real: world }), commands);
-            await world.drain();
+  it(
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement',
+    async () => {
+      const { parameters, replayPath } = replay();
+      await fc.assert(
+        fc.asyncProperty(
+          setting,
+          fc.commands([fc.oneof(...COMMANDS)], {
+            size: 'medium',
+            ...(replayPath === undefined ? {} : { replayPath }),
+          }),
+          async (setting, commands) => {
+            vi.useFakeTimers({ now: T0 });
+            const world = new World(setting);
+            try {
+              await world.open(setting);
+              await fc.asyncModelRun(() => ({ model: {}, real: world }), commands);
+              await world.drain();
 
-            expect(world.unsettled()).toEqual([]);
-            expect(world.faults()).toEqual([]);
-            expect(world.endsToldTwice).toEqual([]);
-            expect(world.writesAfterEnd).toEqual([]);
-            expect(world.writesAfterEndAsked).toEqual([]);
-            expect(world.keysPressedAgain).toEqual([]);
-            expect(world.interruptedNotIdle).toEqual([]);
-            expect(world.removedButKnown()).toEqual([]);
-            expect(world.removedConversationsKept()).toEqual([]);
-            expect(world.idleEndsOfHeld).toEqual([]);
-            if (!world.closed) world.checkEveryAskSettled();
-            expect(world.askBreaches).toEqual([]);
-            expect(world.writesWhileAsked).toEqual([]);
-            expect(world.repliesToAsksByKeys).toEqual([]);
-            if (!world.closed) {
-              expect(world.sessions.liveKeys()).toEqual([]);
-              const notEnded = world.sessions.list().filter((each) => each.state !== 'ended');
-              expect(notEnded).toEqual([]);
+              expect(world.unsettled()).toEqual([]);
+              expect(world.faults()).toEqual([]);
+              expect(world.endsToldTwice).toEqual([]);
+              expect(world.writesAfterEnd).toEqual([]);
+              expect(world.writesAfterEndAsked).toEqual([]);
+              expect(world.keysPressedAgain).toEqual([]);
+              expect(world.interruptedNotIdle).toEqual([]);
+              expect(world.removedButKnown()).toEqual([]);
+              expect(world.removedConversationsKept()).toEqual([]);
+              expect(world.idleEndsOfHeld).toEqual([]);
+              if (!world.closed) world.checkEveryAskSettled();
+              if (!world.closed) world.checkTheClosingReplies();
+              expect(world.busyKeysTooEarly).toEqual([]);
+              expect(world.askBreaches).toEqual([]);
+              expect(world.writesWhileAsked).toEqual([]);
+              expect(world.repliesToAsksByKeys).toEqual([]);
+              if (!world.closed) {
+                expect(world.sessions.liveKeys()).toEqual([]);
+                const notEnded = world.sessions.list().filter((each) => each.state !== 'ended');
+                expect(notEnded).toEqual([]);
+              }
+            } finally {
+              if (!world.closed) world.close();
+              vi.useRealTimers();
             }
-          } finally {
-            if (!world.closed) world.close();
-            vi.useRealTimers();
-          }
-        },
-      ),
-      parameters,
-    );
-  });
+          },
+        ),
+        parameters,
+      );
+      // Its many sequences take a few seconds alone, more beside the other files under coverage.
+    },
+    PATIENCE.integrationTest,
+  );
 });

@@ -4,6 +4,7 @@ import type { AskContent, AskOfCall, JsonValue } from '../server/driver.js';
 import type {
   Ask,
   AskAnswer,
+  InputAnswer,
   PermissionAnswer,
   PlanAnswer,
   QuestionAnswer,
@@ -64,6 +65,13 @@ const PATH_FIELDS = ['file_path', 'notebook_path', 'path', 'local_path'] as cons
  */
 export const INTERRUPT_REPLY = decisionReply({ behavior: 'deny', interrupt: true });
 
+/**
+ * The reply that closes an MCP server's input request with nobody's
+ * answer: the server is told it was cancelled. An empty reply would let
+ * the agent show the form, even for a call already gone.
+ */
+export const ELICITATION_CANCEL = elicitationReply({ action: 'cancel' });
+
 /** An ask's content of one kind. */
 type ContentOf<Kind extends Ask['kind']> = Extract<AskContent, { kind: Kind }>;
 
@@ -80,6 +88,7 @@ const REPLIES: {
   question: ({ content, held }, answer) =>
     questionReply(content as ContentOf<'question'>, held as HeldRequest, answer as QuestionAnswer),
   plan: ({ held }, answer) => planReply(held as HeldRequest, answer as PlanAnswer),
+  input: (_ask, answer) => inputReply(answer as InputAnswer),
 };
 
 /**
@@ -166,6 +175,21 @@ function planReply(held: HeldRequest, answer: PlanAnswer): JsonValue {
     updatedInput,
     updatedPermissions: [{ type: 'setMode', mode: answer.mode, destination: 'session' }],
   });
+}
+
+/**
+ * An input request's reply: the answer's action, and an accept's values
+ * as the content the server gets (none for a URL).
+ */
+function inputReply(answer: InputAnswer): JsonValue {
+  if (answer.action !== 'accept' || answer.values === undefined) {
+    return elicitationReply({ action: answer.action });
+  }
+  return elicitationReply({ action: 'accept', content: answer.values as JsonValue });
+}
+
+function elicitationReply(fields: { readonly [field: string]: JsonValue }): JsonValue {
+  return { hookSpecificOutput: { hookEventName: 'Elicitation', ...fields } };
 }
 
 /** A `deny`, with a message for the model when one is given. */
