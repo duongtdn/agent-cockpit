@@ -83,6 +83,10 @@ asks on a page with no terminal: each permission the agent asks, with its
 tool, input and description, answered Allow, Allow for the session or Deny
 with a message; one only the terminal can answer, shown as such; and every
 ask settled, with what settled it.
+[examples/house-design](examples/house-design/DEMO.md) shows the channel:
+a model the agent publishes, drawn on the page; a review the agent waits
+for, answered there; and a review asked for later, which the app's own
+route sends as a prompt that resumes the session.
 
 ## Documents
 

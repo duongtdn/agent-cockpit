@@ -32,6 +32,7 @@ test/
                 receiver, for both agents, and the recording of the real
                 agent's payloads), recorded-hooks.ts (their reader),
                 scripted-agent.ts (the examples' default agent, below)
+                and scripted-house.ts, its design of a house
   fixtures/     screens/ and input-box/ (the real agent's screens), hooks/
                 (its recorded hook payloads), transcripts/
 examples/       example apps: the demos and the end-to-end fixtures
@@ -340,7 +341,20 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   detached after; 165 `interrupt` beside a task's ask held (one Esc,
   `waiting`), shown (refused `wrong-state`, no key), alone
   (`nothing-to-interrupt`), and `end` with one shown; 166 a task's form
-  under `elicitations: 'app'` held, under `'terminal'` shown at once).
+  under `elicitations: 'app'` held, under `'terminal'` shown at once),
+  `channel` (the agent's half of the app's channel, through
+  `startContractAgent`: 167 SIGTERM while a call blocks, its connection
+  closed with no cancellation, the call sent once more, the agent gone;
+  168 Esc while a call blocks, `notifications/cancelled`, the connection
+  left open; 169 the person's ask rule on the channel, in `default` and in
+  `plan`; 170 what hides the channel; 171 a background task's call and its
+  `agent_id`), `channel-sessions` (the cockpit's half, 172–179: 172 a
+  notice told with the session's key; 173 a request answered, an answer
+  that does not fit refused; 174 a request outliving the agent's tool
+  timeout; 175 interrupt over a request; 176 end while a call blocks; 177 a
+  denied channel reported with its source; 178 a background task's
+  request; 179 a call in the first reply, held until the channel is
+  listed, then delivered).
 - **A behavior that does not hold is a finding**: the test keeps stating the
   behavior and fails; it is never bent to pass.
 - **A test is written with `test/contract/harness.ts`**:

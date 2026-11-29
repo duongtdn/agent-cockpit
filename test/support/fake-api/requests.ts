@@ -107,3 +107,48 @@ export function messageText(message: RequestMessage | undefined): string {
     .map((block) => (typeof block.text === 'string' ? block.text : ''))
     .join('\n');
 }
+
+/** A tool's result, as a message's block gives it: its text, whether it is a refusal or a failure, and its call's id. */
+export type ToolResult = {
+  readonly text: string;
+  readonly isError: boolean;
+  readonly callId: unknown;
+};
+
+/**
+ * The tool's result a message holds, its first: what a scripted answer to
+ * a tool's result reads.
+ *
+ * @param message - A message of a request; none holds no result.
+ * @returns The result; `undefined` when the message holds none.
+ */
+export function toolResultIn(message: RequestMessage | undefined): ToolResult | undefined {
+  if (message === undefined || typeof message.content === 'string') return undefined;
+  const block = message.content.find(({ type }) => type === 'tool_result');
+  if (block === undefined) return undefined;
+  const { content } = block;
+  const text =
+    typeof content === 'string' || Array.isArray(content)
+      ? messageText({ role: 'user', content })
+      : '';
+  return { text, isError: block.is_error === true, callId: block.tool_use_id };
+}
+
+/**
+ * The call of a conversation's a result answers: its `tool_use` block.
+ *
+ * @param messages - The conversation's messages.
+ * @param callId - The call's id, as its result names it.
+ * @returns The block (its `name`, its `input`); `undefined` when no message holds it.
+ */
+export function toolCallIn(
+  messages: readonly RequestMessage[],
+  callId: unknown,
+): Readonly<Record<string, unknown>> | undefined {
+  for (const { content } of messages) {
+    if (typeof content === 'string') continue;
+    const call = content.find(({ type, id }) => type === 'tool_use' && id === callId);
+    if (call !== undefined) return call;
+  }
+  return undefined;
+}

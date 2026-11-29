@@ -561,6 +561,11 @@ Nothing is published yet.
   `ChannelDenial`; from `./channel`: `ChannelShape`. `Cockpit`,
   `CockpitOptions`, `CockpitClient` and `CockpitClientOptions` are generic
   over the declaration; `cockpitFastify` takes a cockpit of any.
+- `examples/house-design`: the channel in an app. The agent publishes a
+  house's model, drawn as a plan on the page, and waits for the person's
+  review there, or asks for it later and ends its turn; a review given
+  later goes through the app's own route, which sends it as a prompt,
+  resuming an ended session. The guide's "The channel" is taught from it.
 
 ### Not yet: refused or missing in this version
 

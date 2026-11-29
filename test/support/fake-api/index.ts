@@ -10,6 +10,7 @@ export type {
   RequestKind,
   RequestMessage,
   SideRequestRule,
+  ToolResult,
 } from './requests.ts';
-export { messageText, offersNoTools } from './requests.ts';
+export { messageText, offersNoTools, toolCallIn, toolResultIn } from './requests.ts';
 export * from './script.ts';

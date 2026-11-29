@@ -10,7 +10,8 @@ on live sessions, the idle timeout, a launcher form from the jobs'
 descriptions and choices), the sessions followed live, a
 session's terminal in the page, access (the app's own API routes, opening
 beyond loopback, and renewing the token), the agent's asks (permissions,
-questions and plans to approve), followed and answered on a page, and the
+questions and plans to approve), followed and answered on a page, the
+app's channel (notices and requests between the agent and the app), and the
 Claude Code driver: its
 options, a job's driver part, the sandbox and the agent's version. The sections after "Getting started" are
 written as the parts they describe are built; until then they only say what
@@ -19,7 +20,8 @@ a whole app that does what this guide shows;
 [examples/translate-and-access](../examples/translate-and-access/DEMO.md)
 shows access;
 [examples/asks-on-page](../examples/asks-on-page/DEMO.md) shows the agent's
-asks answered on a page.
+asks answered on a page;
+[examples/house-design](../examples/house-design/DEMO.md) shows the channel.
 
 ## Getting started
 
@@ -827,57 +829,176 @@ answer and refusal.
 
 The typed messages an app declares between its pages and the agent:
 notices, which the agent sends and goes on, and requests, on which it waits
-in its turn until the app answers. The app declares them once, in a file its
-server and its pages both import, and gives the declaration to
-`createCockpit` and to `createCockpitClient`:
+in its turn until the app answers. [examples/house-design](../examples/house-design/DEMO.md)
+is the app this section is taken from: the agent publishes a house's model
+(a notice), drawn as a plan on the page, then waits for the person's review
+(a request), or asks for it later and ends its turn.
 
-```ts
-// channel.ts: imported by the server and by the page
-import { defineChannel, notice, request } from '@duongtdn/agent-cockpit/channel';
-import { z } from 'zod';
+### The declaration, shared
 
+The app declares the messages once, in a file its server and its pages both
+import, and gives the declaration to `createCockpit` and to
+`createCockpitClient`. Each message has a description, which the agent
+reads, and zod schemas: a notice's input; a request's input and output.
+
+From [examples/house-design/channel.js](../examples/house-design/channel.js):
+
+```js
 export const channel = defineChannel({
   publishModel: notice({
-    description: 'Publish the house model for the page to show.',
-    input: z.object({ rooms: z.array(z.object({ name: z.string() })) }),
+    description:
+      'Publish the house model for the person to see, drawn as a plan. Call it after every version, before asking for a review.',
+    input: houseModel,
   }),
   awaitReview: request({
-    description: 'Wait for the person to review the model.',
-    input: z.object({ summary: z.string() }),
-    output: z.object({ approved: z.boolean(), note: z.string().default('') }),
+    description:
+      'Wait for the person’s review of a version you published. Returns { approved, comments }: when not approved, each comment names a room’s id and what to change.',
+    input: reviewAsked,
+    output: review,
+  }),
+  reviewRequested: notice({
+    description:
+      'Ask for a review of a version you published, to come later, then end your turn: the review arrives as a message.',
+    input: reviewAsked,
   }),
 });
 ```
 
-```ts
-// the server
-const cockpit = await createCockpit({ name: 'house-design', directory, driver, jobs, channel });
-cockpit.channel.on('publishModel', (call) => keepModel(call.session?.key, call.input));
-```
+`review`, the request's output, is exported too: the app checks a review
+given later with the same schema, so that both ways take the same answer.
+The page imports the declaration, so zod loads in the page. A bundler does
+it; with none, the page's import map names `zod` and
+`@duongtdn/agent-cockpit/channel`, and the server serves zod's ES modules
+and the package's built `channel/` beside `client/` and `shared/`, as the
+example's `server.js` does.
 
-```ts
-// the page
-const client = createCockpitClient({ baseUrl: '/cockpit', channel });
-client.channel.follow(
-  'awaitReview',
-  (request) => showReview(request.id, request.input.summary),
-  (settled) => closeReview(settled.id),
-);
-// once the person decided:
-await client.channel.respond(reviewId, { approved: true });
-```
+### What the agent is told
 
 The agent sees each message as a tool, `mcp__<app's name>__<message>`
-(with a channel, the app's name is letters, digits, `_` and `-`). A request
-makes its session `waiting`, listed beside the asks; the page's panel for it
-closes on `settled`, whatever settled it: the app's answer, an interrupt, or
-the session's end. The cockpit keeps no notice: the server is told each as
-it comes and keeps what its pages need; a page that was not connected when
-a notice came does not get it, while a request that came meanwhile is given
-to it once it reconnects. When the person's settings hide the channel from
-the agent, the session says so in `channelDenied`, with the file and the
-rule to change. The [API reference](api.md#channel) has every member, field
-and refusal; these snippets are illustrative, not run.
+(with a channel, the app's name is letters, digits, `_` and `-`):
+`mcp__house-design__publishModel` here. The tools' descriptions come from
+the declaration; the prompt says which to call, and when.
+
+From [examples/house-design/jobs.js](../examples/house-design/jobs.js):
+
+```js
+  if (review === 'now') {
+    return `Design the house ${house}. Publish its model with the channel's tool publishModel, then wait for my review with awaitReview. When I ask for changes, revise the model, publish it again and wait for my review again, until I approve it.`;
+  }
+```
+
+A skill can hold the same instructions, and runs unchanged in the real
+agent; the example keeps them in its job, so that one file of the app holds
+the prompt that answers later too. The agent connects to the channel as its
+session starts: a call in its first reply waits until the channel is
+connected, then goes through. The driver allows the channel's tools, so
+they run unasked unless the person's own settings say to ask.
+
+### The server keeps the notices
+
+The cockpit keeps no notice. The server is told each as it comes, with the
+session it came from, and keeps what its pages need.
+
+From [examples/house-design/server.js](../examples/house-design/server.js):
+
+```js
+cockpit.channel.on('publishModel', (call) => {
+  if (call.session) houses.published(call.session.key, call.input);
+});
+cockpit.channel.on('reviewRequested', (call) => {
+  if (call.session) houses.reviewAsked(call.session.key, call.input, call.since);
+});
+```
+
+A notice and the page's read of the server's store may cross, so what is
+kept follows rules, one module that the server's store and the page both
+import: only a newer model is kept, and a newer model drops a review
+awaited of an older one.
+
+From [examples/house-design/house-rules.js](../examples/house-design/house-rules.js):
+
+```js
+export function withModel(entry, model) {
+  if (entry.model !== undefined && model.version <= entry.model.version) return entry;
+  const { awaited, ...rest } = entry;
+  if (awaited !== undefined && awaited.version < model.version) return { ...rest, model };
+  return { ...entry, model };
+}
+```
+
+### The page
+
+A page takes the notices live with `on`. It does not get one that came
+while it was closed or its socket was down, so it also reads the server's
+store back, at each delivery of `client.sessions.follow` (a turn that
+published ends with a change of its session), and the server's view wins.
+It follows a request with `follow`: the pending requests first, so a
+reloaded page finds its panels, then each new one, and each settlement.
+
+From [examples/house-design/page/page.js](../examples/house-design/page/page.js):
+
+```js
+client.channel.on('publishModel', (call) => {
+  if (call.session) update(call.session.key, (entry) => withModel(entry, call.input));
+});
+// …
+client.channel.follow('awaitReview', reviews.requested, reviews.settled);
+```
+
+`respond` answers a request; the panel closes when its settlement comes,
+whatever settled it: the app's answer (`by: 'app'`), or the agent no longer
+waiting (`cancelled`: an interrupt, the session's end). An answer that does
+not fit the output schema is refused `invalid-answer`, with its issues; one
+already settled, by another page, `already-settled`.
+
+From [examples/house-design/page/reviews-view.js](../examples/house-design/page/reviews-view.js):
+
+```js
+    try {
+      await actions.respond(id, review);
+    } catch (error) {
+      // Settled already, by another page or by the agent: its settlement closes the panel.
+      if (error.code === 'already-settled') return;
+```
+
+A request makes its session `waiting`, listed beside the asks, on "the
+app"; _Stop_ (`interrupt`) or _End_ settles it `cancelled`.
+
+### Answering later
+
+A request always blocks the agent's turn. When the person will answer
+later, perhaps after the session has ended, the agent sends a notice
+instead (`reviewRequested`) and ends its turn; the session is `idle`. The
+app keeps what it awaits, and when the person answers, its own route checks
+the answer, writes the prompt that carries it (as the design prompt told the
+agent it comes) and sends it: a send resumes an `ended` session with it. A
+send while the session is `busy` or `waiting` is refused `wrong-state`; the
+app keeps the answer awaited, to be sent at `idle`: the example's page says
+so under the panel, and the person sends it again.
+
+From [examples/house-design/server.js](../examples/house-design/server.js):
+
+```js
+    const parsed = review.safeParse(request.body?.review);
+// …
+    // Taken out before the send, so that two posts of one review cannot both send it.
+    const claimed = houses.claim(key, version);
+// …
+    try {
+      return await cockpit.send(key, reviewPrompt(key, version, parsed.data));
+    } catch (error) {
+      houses.restore(key, claimed);
+```
+
+The route is guarded as every app route is (`cockpit.verify`, above), and,
+since it sends a prompt into a session as the cockpit's own send does, it
+refuses a page of another origin.
+
+### A denied channel
+
+When the person's settings hide the channel from the agent, the session
+says so in `channelDenied`, with the file and the rule to change. The
+[API reference](api.md#channel) has every member, field and refusal.
 
 ## The activity stream
 

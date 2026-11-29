@@ -417,3 +417,32 @@ it(
   },
   PATIENCE.longContractTest,
 );
+
+it(
+  "179 — A channel call in the first reply to a run's prompt: the first request names none of the channel's tools; the call is held until the channel is listed, then told to channel.on with the session's key, the model given `Delivered to the app.`",
+  async () => {
+    const channel = await channelCockpit();
+    const { cockpit } = channel;
+    const publish = channel.tool('publishModel');
+    cockpit.api.script(turn(toolUse(publish, { rooms: [{ name: 'Hall' }] })), turn('Published.'));
+
+    await cockpit.say('publish now');
+    await turnEnded(cockpit, 'Published.');
+
+    const [first, ...later] = cockpit.api
+      .requests()
+      .filter((request) => request.kind === 'conversation');
+    expect(JSON.stringify(first?.body)).not.toContain(publish);
+    expect(channel.calls).toEqual([
+      expect.objectContaining({
+        message: 'publishModel',
+        kind: 'notice',
+        input: { rooms: [{ name: 'Hall' }], floors: 1 },
+        session: { key: SAID_KEY },
+      }),
+    ]);
+    expect(toolResultTexts(cockpit)).toContain('Delivered to the app.');
+    expect(later.some((request) => JSON.stringify(request.body).includes(publish))).toBe(true);
+  },
+  PATIENCE.longContractTest,
+);

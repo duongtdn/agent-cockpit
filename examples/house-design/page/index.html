@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>House design</title>
+    <link rel="stylesheet" href="/page.css" />
+    <!--
+      The browser loads the package's client and the channel's declaration
+      as they are built: the import map gives their bare names the paths the
+      app serves them at. The declaration's schemas are zod's, so zod's ES
+      modules are served too. No bundler, and no terminal.
+    -->
+    <script type="importmap">
+      {
+        "imports": {
+          "@duongtdn/agent-cockpit/client": "/modules/agent-cockpit/client/index.js",
+          "@duongtdn/agent-cockpit/channel": "/modules/agent-cockpit/channel/index.js",
+          "zod": "/modules/zod/index.js"
+        }
+      }
+    </script>
+    <script type="module" src="/page.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>House design</h1>
+      <p id="connection" role="status">Connecting…</p>
+    </header>
+    <main>
+      <section aria-labelledby="run-heading">
+        <h2 id="run-heading">Design a house</h2>
+        <form id="run-form">
+          <label>House <input name="house" required value="cottage" autocomplete="off" /></label>
+          <fieldset>
+            <legend>Review</legend>
+            <label><input type="radio" name="review" value="now" checked />now</label>
+            <label><input type="radio" name="review" value="later" />later</label>
+          </fieldset>
+          <button type="submit">Design</button>
+        </form>
+        <p id="run-result" class="result" role="status"></p>
+      </section>
+      <section aria-labelledby="sessions-heading">
+        <h2 id="sessions-heading">Sessions</h2>
+        <p id="no-sessions">No sessions yet: design a house.</p>
+        <table id="sessions" hidden>
+          <thead>
+            <tr>
+              <th scope="col">Session</th>
+              <th scope="col">State</th>
+              <th scope="col">Waits for</th>
+              <th scope="col">Last answer</th>
+              <th scope="col"></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </section>
+      <section aria-labelledby="houses-heading">
+        <h2 id="houses-heading">Houses</h2>
+        <p id="no-houses">No houses yet.</p>
+        <ul id="houses" class="cards"></ul>
+      </section>
+      <section aria-labelledby="reviews-heading">
+        <h2 id="reviews-heading">Reviews</h2>
+        <p id="no-reviews">No review waits.</p>
+        <ul id="reviews" class="cards"></ul>
+      </section>
+      <section aria-labelledby="settled-heading">
+        <h2 id="settled-heading">Settled reviews</h2>
+        <p id="no-settled">None settled since the page opened.</p>
+        <ul id="settled"></ul>
+      </section>
+    </main>
+  </body>
+</html>
