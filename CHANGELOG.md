@@ -11,7 +11,12 @@ Nothing is published yet.
 ### Added
 
 - The package's six entry points: `.`, `./fastify`, `./claude-code`,
-  `./channel`, `./client`, `./terminal`. `./channel` exports nothing yet.
+  `./channel`, `./client`, `./terminal`.
+- `notice`, `request` and `defineChannel` from `./channel`, with the types
+  `Notice`, `Request`, `ChannelMessage` and `Channel`: the channel
+  declaration an app's server and pages share. They check nothing; the
+  cockpit is to check a declaration when it starts (`invalid-options`), once
+  it takes the `channel` option.
 - `createCockpit({ name, directory, driver, jobs, hiddenEnv?, stateDirectory?,
   agentPort?, authorize?, origins?, terminal?, port? })` from `.`, with the types `Cockpit`, `CockpitOptions`,
   `Job`, `RunResult`, `Session` and `EndReason`: checks its options

@@ -3,7 +3,7 @@ import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import type { Ask, AskSettled } from '../../shared/ask.js';
-import { CockpitError, isCockpitError } from '../../shared/cockpit-error.js';
+import { CockpitError, isCockpitError, issuesOf } from '../../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../../shared/job.js';
 import type {
   EndResult,
@@ -36,7 +36,6 @@ import {
 } from '../../shared/wire.js';
 import type { CockpitOptions } from '../cockpit-options.js';
 import type { FailureSite } from '../failures.js';
-import { issuesOf } from '../jobs.js';
 import { readBodyWithin } from './body.js';
 import { type BridgedSessions, bridgeTerminal } from './pty-bridge.js';
 import {

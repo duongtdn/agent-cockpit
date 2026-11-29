@@ -2,10 +2,10 @@ import { stat } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { CockpitError, type Issue } from '../shared/cockpit-error.js';
+import { CockpitError, type Issue, issuesOf } from '../shared/cockpit-error.js';
 import type { Driver, SessionNetwork } from './driver.js';
 import { jobDefinitionIssues } from './job-definitions.js';
-import { issuesOf, type Job } from './jobs.js';
+import type { Job } from './jobs.js';
 import { MAX_TIMER_DELAY_MS } from './sessions/idle-timeout.js';
 import type { UnitsOfWorkOptions } from './sessions/units-of-work.js';
 

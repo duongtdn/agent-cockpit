@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { CockpitError, type Issue } from '../shared/cockpit-error.js';
+import { CockpitError, type Issue, issuesOf } from '../shared/cockpit-error.js';
 import type { Choice } from '../shared/job.js';
-import { checkedArguments, type FieldOptions, issuesOf, type Job, objectSchemaOf } from './jobs.js';
+import { checkedArguments, type FieldOptions, type Job, objectSchemaOf } from './jobs.js';
 
 /** The arguments a source sees: the others than its field's, as the schema gave them. */
 type ArgsSoFar = Readonly<Record<string, unknown>>;

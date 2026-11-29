@@ -7,8 +7,7 @@ import type {
   QuestionAnswer,
   QuestionAsk,
 } from '../../shared/ask.js';
-import type { Issue } from '../../shared/cockpit-error.js';
-import { issuesOf } from '../jobs.js';
+import { type Issue, issuesOf } from '../../shared/cockpit-error.js';
 import { lengthOverPromptBound, MAX_PROMPT_LENGTH } from '../prompt-length.js';
 import { formIssues } from './input-form.js';
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Ask, AskAnswer, AskSettled, InputAnswer } from '../../shared/ask.js';
 import { CockpitError, type Issue } from '../../shared/cockpit-error.js';
+import { deepFrozen } from '../../shared/deep-frozen.js';
 import type { AskContent } from '../driver.js';
 import { checkAnswer } from './answers.js';
 
@@ -365,11 +366,4 @@ function alreadySettled(id: string, by: AskSettled['by']): CockpitError<'already
     id,
     by,
   });
-}
-
-/** Freezes a value and every object or array it holds, in place, and gives it. */
-function deepFrozen<T>(value: T): T {
-  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
-  for (const field of Object.values(value)) deepFrozen(field);
-  return Object.freeze(value);
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -45,5 +45,21 @@ describe('what npm pack would ship', () => {
     expect(files.filter((file) => /\.test\.|\.ts$/.test(file) && !file.endsWith('.d.ts'))).toEqual(
       [],
     );
+  });
+
+  it("builds the channel's entry to import nothing but its own files", () => {
+    // A page bundles the declaration: a checker or zod imported here would enter it.
+    const folder = new URL('dist/channel/', root);
+    const specifiers = readdirSync(folder)
+      .filter((file) => file.endsWith('.js'))
+      .flatMap((file) =>
+        [
+          ...readFileSync(new URL(file, folder), 'utf8').matchAll(
+            /\b(?:import|export)\b[^'"]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(?\s*['"]([^'"]+)['"]/g,
+          ),
+        ].map((found) => found[1] ?? found[2] ?? ''),
+      );
+
+    expect(specifiers.filter((specifier) => !/^\.\/[^/]+$/.test(specifier))).toEqual([]);
   });
 });

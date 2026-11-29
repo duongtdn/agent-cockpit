@@ -1,0 +1,65 @@
+import type { Issue } from '../shared/cockpit-error.js';
+
+/**
+ * A call of the agent's whose input fits its message: a notice delivered,
+ * or a request opened. Frozen to its deepest field before any sink sees it.
+ */
+export interface ChannelCall {
+  /** Its id, a random UUID: a request's is the id `respond` takes. */
+  readonly id: string;
+  /** The connection it came on, as `authenticate` gave it. */
+  readonly connection: string;
+  /** The message's name in the declaration: the tool called. */
+  readonly message: string;
+  readonly kind: 'notice' | 'request';
+  /** The input as the message's schema gives it: defaults filled, transforms applied. */
+  readonly input: unknown;
+  /** When its input was found to fit, ISO 8601. */
+  readonly since: string;
+  /** The call's `_meta` as received (the agent's own id of the call among it); `{}` when none. */
+  readonly meta: Readonly<Record<string, unknown>>;
+}
+
+/** A call of a declared message whose input does not fit: answered as a tool error. */
+export interface ChannelRefusal {
+  readonly connection: string;
+  readonly message: string;
+  readonly kind: 'notice' | 'request';
+  /** The arguments as received, frozen. */
+  readonly input: unknown;
+  /** Each way they do not fit. */
+  readonly issues: readonly Issue[];
+  /** When it was refused, ISO 8601. */
+  readonly at: string;
+  readonly meta: Readonly<Record<string, unknown>>;
+}
+
+/** A request that left the open ones: answered by the app, or cancelled. */
+export interface ChannelSettlement {
+  readonly id: string;
+  readonly connection: string;
+  readonly message: string;
+  /**
+   * `app` when answered; `cancelled` when the agent cancelled it, its
+   * connection closed, or an answer found the connection gone.
+   */
+  readonly by: 'app' | 'cancelled';
+  /** When it was settled, ISO 8601. */
+  readonly at: string;
+}
+
+/**
+ * What the runtime tells of what it learns, each fact once, synchronously,
+ * in the step that makes it. What a sink throws goes to `reportFailure` and
+ * changes nothing the agent reads.
+ */
+export interface ChannelSinks {
+  /** A notice delivered. */
+  notice(call: ChannelCall): void;
+  /** A request opened: pending until settled. */
+  requestOpened(call: ChannelCall): void;
+  /** A request settled; always after its `requestOpened`. */
+  requestSettled(settlement: ChannelSettlement): void;
+  /** A call refused for an input that does not fit. */
+  callRefused(refusal: ChannelRefusal): void;
+}

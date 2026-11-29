@@ -7,4 +7,15 @@
  * @packageDocumentation
  */
 
-export {};
+export {
+  type ChannelServer,
+  type ChannelServerOptions,
+  createChannelServer,
+} from './channel-server.js';
+export { ChannelClosedError } from './open-requests.js';
+export type {
+  ChannelCall,
+  ChannelRefusal,
+  ChannelSettlement,
+  ChannelSinks,
+} from './records.js';

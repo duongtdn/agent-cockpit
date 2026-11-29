@@ -1,0 +1,54 @@
+import type { ServerResponse } from 'node:http';
+
+/**
+ * A call's answer as an event stream (server-sent events), each event one
+ * JSON-RPC message. Begun at once, so that the agent's limit on the first
+ * byte never applies however long the call takes.
+ */
+export interface EventStream {
+  /** Writes one message as an event; nothing once the connection is gone. */
+  send(message: unknown): void;
+  /** Ends the stream. */
+  end(): void;
+  /**
+   * Whether the stream can no longer carry an event: ended, its response
+   * destroyed or closed, or its socket no longer writable though Node has
+   * not yet told its close.
+   */
+  readonly gone: boolean;
+  /** Calls a listener once when the connection closes, ended or broken. */
+  onClose(listener: () => void): void;
+}
+
+/**
+ * Begins an event stream on a response: its headers sent at once.
+ *
+ * @param response - The response, nothing written yet.
+ * @returns The stream.
+ */
+export function openEventStream(response: ServerResponse): EventStream {
+  let closed = false;
+  response.on('close', () => {
+    closed = true;
+  });
+  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  response.flushHeaders();
+  const stream: EventStream = {
+    send(message) {
+      if (stream.gone) return;
+      response.write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+    },
+    end() {
+      if (!response.writableEnded) response.end();
+    },
+    get gone() {
+      if (closed || response.writableEnded || response.destroyed) return true;
+      return response.socket !== null && !response.socket.writable;
+    },
+    onClose(listener) {
+      if (closed) return;
+      response.once('close', listener);
+    },
+  };
+  return stream;
+}

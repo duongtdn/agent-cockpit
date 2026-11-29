@@ -9,6 +9,22 @@ export interface Issue {
 }
 
 /**
+ * The issues of a schema library (zod's) as the cockpit's: a path of names
+ * and indexes, a symbol written as its description, and the message.
+ *
+ * @param issues - The library's issues, each with a `path` and a `message`.
+ * @returns The issues, as {@link Issue}s.
+ */
+export function issuesOf<
+  LibraryIssue extends { readonly path: readonly PropertyKey[]; readonly message: string },
+>(issues: readonly LibraryIssue[]): Issue[] {
+  return issues.map(({ path, message }) => ({
+    path: path.map((part) => (typeof part === 'symbol' ? String(part.description) : part)),
+    message,
+  }));
+}
+
+/**
  * The fields each {@link CockpitError} code carries, by code. The keys of this
  * interface are every code the cockpit throws or rejects with.
  */

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import { jobDefinitionIssues } from '../../src/server/job-definitions.ts';
-import { issuesOf, type Job, jobOf, launchOfJob } from '../../src/server/jobs.ts';
+import { type Job, jobOf, launchOfJob } from '../../src/server/jobs.ts';
+import { issuesOf } from '../../src/shared/cockpit-error.ts';
 
 const chapterArgs = z.object({
   book: z.string().meta({ label: 'Book' }),

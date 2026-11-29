@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { CockpitError, type Issue } from '../shared/cockpit-error.js';
+import { CockpitError, issuesOf } from '../shared/cockpit-error.js';
 import type { Choice } from '../shared/job.js';
 import { isSessionKey, SESSION_KEY_MAX_LENGTH } from '../shared/session.js';
 import type { DriverPart } from './driver.js';
@@ -199,15 +199,4 @@ export function objectSchemaOf(args: z.ZodType): z.ZodObject | undefined {
   // copy of the library than the cockpit's.
   const kind: unknown = (args as { def?: { type?: unknown } }).def?.type;
   return kind === 'object' ? (args as unknown as z.ZodObject) : undefined;
-}
-
-/**
- * The issues of zod as the cockpit's: a path of names and indexes (a symbol
- * written as its description) and the message.
- */
-export function issuesOf(issues: readonly z.core.$ZodIssue[]): Issue[] {
-  return issues.map(({ path, message }) => ({
-    path: path.map((part) => (typeof part === 'symbol' ? String(part.description) : part)),
-    message,
-  }));
 }

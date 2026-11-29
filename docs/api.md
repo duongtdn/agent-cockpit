@@ -104,8 +104,32 @@ Runs in Node, in the app's server: the Claude Code driver.
 
 ### `@duongtdn/agent-cockpit/channel`
 
-Runs on both sides: the channel declaration and its types. It exports nothing
-yet.
+Runs on both sides: the channel declaration and its types. The app declares
+its channel once, in a file its server and its pages both import: the
+messages an agent and the app exchange, each by the name of the tool the
+agent calls. These functions check nothing: the cockpit checks the whole
+declaration when it starts, so that a page importing it never throws over
+it, and the page's bundle holds no checker. Their code imports nothing; their
+types name zod 4's. The `channel` option of `createCockpit` that serves a
+declaration is not taken yet (see the changelog's "Not yet").
+
+| Export           | Kind     | What it is                                                                                                                                                                                                                                                       |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `notice`         | function | `notice({ description, input })` declares a notice: the agent tells the app and goes on at once. `input` is a zod object schema of what it sends. Returns the `Notice`, frozen, holding the very schema given.                                                   |
+| `request`        | function | `request({ description, input, output })` declares a request: the agent asks the app and waits in its turn for the answer. `input` is a zod object schema, `output` any zod schema of the app's answer. Returns the `Request`, frozen, holding the very schemas. |
+| `defineChannel`  | function | `defineChannel({ name: notice(…) \| request(…), … })` declares a channel: a frozen copy of the messages given, each name the tool the agent calls. Its type keeps each message's own schemas.                                                                    |
+| `Notice`         | type     | `{ kind: 'notice', description, input }`: a notice, as `notice` builds it.                                                                                                                                                                                       |
+| `Request`        | type     | `{ kind: 'request', description, input, output }`: a request, as `request` builds it.                                                                                                                                                                            |
+| `ChannelMessage` | type     | `Notice \| Request`.                                                                                                                                                                                                                                             |
+| `Channel`        | type     | A channel's messages by name, read-only, as `defineChannel` gives them.                                                                                                                                                                                          |
+
+When the cockpit serves a declaration, it refuses it with `invalid-options`,
+every issue at once, each path starting at the message's name, unless: it is
+an object of one message or more; each name is 1 to 64 letters, digits, `_`
+or `-`; each message was built by `notice` or `request`; each has a
+non-empty description; each input is a zod object schema that zod's JSON
+Schema export can describe as the input it takes (no date, bigint or bare
+transform); each request's output is a zod schema.
 
 ### `@duongtdn/agent-cockpit/client`
 
