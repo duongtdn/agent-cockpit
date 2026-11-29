@@ -25,6 +25,11 @@ export interface ReceivedHook {
   isOpen(): boolean;
   /** Answers a held hook. */
   answer(output: unknown): void;
+  /**
+   * Closes a held hook's connection with no answer, as a receiver that went
+   * away does; {@link closedBySender} then never comes.
+   */
+  drop(): void;
 }
 
 /** An HTTP server that receives a session's hooks, for a test to read and answer. */
@@ -162,9 +167,10 @@ async function readHook(request: IncomingMessage, response: ServerResponse): Pro
   const [via, event] = (request.url ?? '').split('/').slice(1) as ['http' | 'command', string];
   let body = '';
   for await (const chunk of request.setEncoding('utf8')) body += chunk;
+  let dropped = false;
   const closedBySender = new Promise<void>((resolve) => {
     response.on('close', () => {
-      if (!response.writableEnded) resolve();
+      if (!response.writableEnded && !dropped) resolve();
     });
   });
   return {
@@ -176,6 +182,10 @@ async function readHook(request: IncomingMessage, response: ServerResponse): Pro
     isOpen: () => !response.writableEnded && !response.destroyed,
     answer: (output) =>
       void response.setHeader('content-type', 'application/json').end(JSON.stringify(output)),
+    drop: () => {
+      dropped = true;
+      response.destroy();
+    },
   };
 }
 

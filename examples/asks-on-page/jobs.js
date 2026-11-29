@@ -3,8 +3,11 @@
 // in the agent's default mode, where the cockpit offers the ask to the
 // page; the second in plan mode, where the agent asks in its terminal
 // alone, and the page can only show where to answer. Two more have it ask
-// the person questions, and ask for its plan to be approved. The last has
-// it call the app's MCP server, which asks the person to fill a form.
+// the person questions, and ask for its plan to be approved. One has it
+// call the app's MCP server, which asks the person to fill a form. One has
+// it ask several things in one reply, all on the page at once. The last
+// has it start a background task, which asks on its own once the
+// session's turn is over.
 
 import { claudeCode } from '@duongtdn/agent-cockpit/claude-code';
 import { z } from 'zod';
@@ -33,6 +36,13 @@ const PLAN_A_CHANGE =
 /** What the job "Describe the house" says: the scripted agent calls the app's MCP tool. */
 const DESCRIBE_THE_HOUSE =
   'Describe the house: call the tool describe_house of the MCP server house, nothing else.';
+
+/** What the job "Read and ask" says: the scripted agent reads two files outside its folder and asks two questions, in one reply. */
+const READ_AND_ASK =
+  'Read /etc/hosts and /etc/shells, and ask me which fruit and which colors the demo should use, all at once.';
+
+/** What the job "A background task" says: the scripted agent starts a subagent in the background, which asks to create its file. */
+const BACKGROUND_TASK = 'Start a background task that creates the file task-file.txt.';
 
 /** The prompt of the file jobs: the scripted agent calls exactly this command. */
 const prompt = ({ file }) => `Create the empty file ${file}: run \`touch ${file}\`, nothing else.`;
@@ -90,6 +100,24 @@ export function jobsOf() {
       prompt: () => DESCRIBE_THE_HOUSE,
       // The plugin's tools run unasked: the form comes with no permission ask before it.
       driver: claudeCode.job({ permissions: { allow: ['mcp__plugin_forms_house'] } }),
+    },
+    {
+      id: 'several',
+      title: 'Read and ask',
+      description:
+        'The agent reads two files outside its folder and asks two questions in one reply: three asks at once, answered in any order.',
+      args: noArgs,
+      key: () => 'several',
+      prompt: () => READ_AND_ASK,
+    },
+    {
+      id: 'task',
+      title: 'A background task',
+      description:
+        'The agent starts a background task and ends its turn; the task asks to create its file. With no terminal attached the page answers it.',
+      args: noArgs,
+      key: () => 'task',
+      prompt: () => BACKGROUND_TASK,
     },
   ];
 }

@@ -15,6 +15,7 @@ import type {
 import { type Cockpit, createCockpit, type Job } from '../../src/server/index.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import type { Session, SessionState } from '../../src/shared/session.ts';
+import { terminalPath } from '../../src/shared/wire.ts';
 import { type AgentSession, sessionOf } from '../support/agent-session.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type FakeApi, startFakeApi } from '../support/fake-api/index.ts';
@@ -29,6 +30,7 @@ import {
 } from '../support/real-agent/shim.ts';
 import { runAll } from '../support/run-all.ts';
 import { noteHook, noteState } from '../support/timeline.ts';
+import { openedSocket } from '../support/wire-client.ts';
 import { assertNoUnexpectedPath, inputBoxText } from './harness.ts';
 import { type KeyLog, startKeyLog } from './key-log.ts';
 
@@ -121,6 +123,16 @@ export interface ContractCockpit {
    */
   end(key: string): ReturnType<Cockpit['end']>;
   /**
+   * Attaches a terminal to a session of a key through the cockpit, as the
+   * page's mounted terminal does: a WebSocket of the app's server, with
+   * the app's token, at the size a session is launched at.
+   *
+   * @returns Once the session's host counts the terminal: its detach,
+   *   which closes the socket and resolves once the host no longer counts it.
+   * @throws Error when the host does not count it within the bound.
+   */
+  attachTerminal(key: string): Promise<() => Promise<void>>;
+  /**
    * Gives the conversation a session of a key was last launched with.
    *
    * @throws Error when no session of the key was launched.
@@ -204,6 +216,30 @@ export const SAY = {
 } satisfies Job<typeof sayArgs>;
 
 const ENTER_PRESSES = 3;
+
+/** The size a terminal is attached at: a session's own until one attaches, so that its screen keeps its rows. */
+const ATTACHED_SIZE = { columns: 120, rows: 40 } as const;
+
+/** The token the cockpit's link carries now: the app's, which the page is given. */
+function tokenOf(cockpit: Cockpit): string {
+  return new URL(cockpit.link('http://127.0.0.1/')).hash.replace('#cockpit=', '');
+}
+
+/** Waits until the terminals a session's host counts attached pass a test. */
+function attachedCount(
+  host: ReturnType<typeof createTmuxSessionHost>,
+  key: string,
+  passes: (count: number) => boolean,
+): Promise<void> {
+  return eventually(
+    async () => {
+      const count = await host.countAttached(key);
+      if (!passes(count)) throw new Error(`The host counts ${count} terminals attached to ${key}.`);
+    },
+    undefined,
+    PATIENCE.condition,
+  );
+}
 
 /** The run's folders, for a test that builds its options from them. */
 export type CockpitFolders = Pick<RealAgentShim, 'root' | 'home' | 'configFolder' | 'workFolder'>;
@@ -399,6 +435,19 @@ export async function startContractCockpit(
     send: (key, prompt) => launching(key, cockpit.send(key, prompt)),
     open: (key, openOptions) => launching(key, cockpit.open(key, openOptions)),
     keysSent: () => keyLog.writes(),
+    async attachTerminal(key) {
+      const terminalSocket = await openedSocket(
+        `${app.base.replace(/^http/u, 'ws')}${terminalPath(key)}`,
+        { token: tokenOf(cockpit) },
+      );
+      terminalSocket.socket.send(JSON.stringify({ type: 'resize', ...ATTACHED_SIZE }));
+      await attachedCount(host, key, (count) => count > 0);
+      return async () => {
+        terminalSocket.socket.close();
+        await terminalSocket.closed;
+        await attachedCount(host, key, (count) => count === 0);
+      };
+    },
     interrupt: (key) => cockpit.interrupt(key),
     end: (key) => cockpit.end(key),
     conversationOf,

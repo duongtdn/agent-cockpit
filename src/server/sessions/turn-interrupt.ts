@@ -47,9 +47,24 @@ export function interruptionOf(session: Session | undefined): Interruption {
 export interface InterruptedSession {
   /** The session's key: its name on the host, and what an error names. */
   readonly key: string;
-  /** The session as it is now: `undefined` when there is none. */
+  /** The session as it is now, as it is listed: `undefined` when there is none. */
   session(): Session | undefined;
-  /** Called with the session at each change: the interrupt adds itself while it waits. */
+  /**
+   * The session as its own turn has it now: a background task's pending
+   * asks set aside (one waiting on those alone is what its own turn left,
+   * `busy` or `idle`). What the interrupt stops, and waits to see over.
+   */
+  ownTurn(): Session | undefined;
+  /**
+   * Whether a background task's ask answerable in the terminal only is
+   * pending in the session: a key pressed now would land on its dialog,
+   * answering it in the person's place, and not stop the own turn.
+   */
+  waitsOnATaskInTheTerminal(): boolean;
+  /**
+   * Called at each change with the session as its own turn has it then:
+   * the interrupt adds itself while it waits.
+   */
   readonly changeListeners: Set<(session: Session) => void>;
   /** Tells whether the session is `idle` since the screen showed the turn's prompt withdrawn. */
   readonly withdrawal: Pick<WithdrawnWatch, 'isIdleSinceWithdrawn'>;
@@ -151,7 +166,15 @@ export interface InterruptOptions {
  * | else waits on an ask answerable in the terminal only | The driver's keys for it. |
  * | else | The driver's keys for a `busy` turn. |
  *
- * The session then has the driver's bound to be `idle`:
+ * A background task's ask is never the turn's: the reply goes to the
+ * oldest held ask of the session's own, and every ask settled is of its
+ * own. While a task's ask shows in the terminal no key is pressed — it
+ * would answer that ask, not stop the own turn — so an interrupt that
+ * needs keys is refused `wrong-state`, before anything is settled or
+ * pressed; one stopped by the reply makes no fallback press and clears no
+ * withdrawn prompt then.
+ *
+ * The session's own turn then has the driver's bound to be over (`idle`):
  * the turn ended, the transcript recorded the interruption, or the screen
  * showed the prompt withdrawn, which is then cleared from the input box,
  * since the app asked to stop, when the target can clear it (an end's
@@ -165,10 +188,13 @@ export interface InterruptOptions {
  *
  * @param target - The session.
  * @param options - See {@link InterruptOptions}.
- * @returns `interrupted` once the session is `idle`; `nothing-to-interrupt`
- * with the session's state (none for no session) when no turn runs, or
- * once the session ended.
- * @throws `CockpitError` `wrong-state` on a `starting` session;
+ * @returns `interrupted` once the session's own turn is over, with the
+ * state then listed: `idle`, or `waiting` on a background task's ask;
+ * `nothing-to-interrupt` with the session's state (none for no session)
+ * when no turn of its own runs, or once the session ended.
+ * @throws `CockpitError` `wrong-state` on a `starting` session, and with
+ * the pending asks on one whose turn only keys could stop while a
+ * background task's ask shows in the terminal;
  * `interrupt-unconfirmed` with the key and the last state when the session
  * was not `idle` within the bound (or the second one, after the reply): it
  * is left as it is. What the host fails
@@ -179,7 +205,7 @@ export async function interruptTurn(
   options: InterruptOptions,
 ): Promise<InterruptResult> {
   const session = target.session();
-  const interruption = interruptionOf(session);
+  const interruption = interruptionOf(target.ownTurn());
   if (session === undefined || interruption === 'nothing') return nothingToInterrupt(session);
   if (interruption === 'refused') throw wrongState(session);
   return stopTheTurn(target, options);
@@ -197,11 +223,13 @@ async function stopTheTurn(
     const settled = await restedWithin(target, rest.reached, stoppedBy, options);
     if (closing.aborted) throw refusal();
     if (settled === undefined) throw unconfirmed(target);
-    if (settled.state === 'ended') return nothingToInterrupt(settled);
-    if (target.withdrawal.isIdleSinceWithdrawn()) await clearWithdrawnPrompt(target);
+    if (settled.own.state === 'ended') return nothingToInterrupt(settled.own);
+    if (target.withdrawal.isIdleSinceWithdrawn() && !target.waitsOnATaskInTheTerminal()) {
+      await clearWithdrawnPrompt(target);
+    }
     // The clearing waits on the host: the core may have closed meanwhile.
     if (closing.aborted) throw refusal();
-    return { action: 'interrupted', state: 'idle' };
+    return { action: 'interrupted', state: settled.listed };
   } finally {
     rest.stop();
     // Also when the turn could not be stopped: the host failed, the core closed.
@@ -223,14 +251,18 @@ type StoppedBy = 'reply' | 'keys';
  */
 async function restedWithin(
   target: InterruptedSession,
-  reached: Promise<Session>,
+  reached: Promise<Rested>,
   stoppedBy: StoppedBy,
   { interrupting, closing }: InterruptOptions,
-): Promise<Session | undefined> {
+): Promise<Rested | undefined> {
   const settled = await fulfilledWithin(reached, interrupting.boundMs, closing);
   // Confirmed or not, the agent reads no reply on them from now on.
   target.releaseHooksLeftOpen();
   if (settled !== undefined || stoppedBy === 'keys' || closing.aborted) return settled;
+  // A task's ask in the terminal would take the keys: the reply alone may still be read.
+  if (target.waitsOnATaskInTheTerminal()) {
+    return fulfilledWithin(reached, interrupting.boundMs, closing);
+  }
   const pressed = await pressKeys(target, interrupting.busy.keys);
   // Not pressed, the session is being ended or was found gone: no wait, only what it came to.
   return fulfilledWithin(reached, pressed ? interrupting.boundMs : 0, closing);
@@ -244,6 +276,8 @@ async function restedWithin(
 async function stopNow(target: InterruptedSession, options: InterruptOptions): Promise<StoppedBy> {
   const { interrupting } = options;
   if (target.stopByReply(interrupting.appAsk.reply)) return 'reply';
+  const listed = target.session();
+  if (target.waitsOnATaskInTheTerminal() && listed !== undefined) throw wrongState(listed);
   const terminal = target.oldestTerminalAsk();
   if (terminal?.interrupt === 'close') await closeThenStop(target, terminal.ref, options);
   else
@@ -259,7 +293,8 @@ async function stopNow(target: InterruptedSession, options: InterruptOptions): P
  * waits within the driver's bound for the agent to tell it closed, then
  * presses the busy plan's keys once — never two presses in a row on the
  * agent's input box. Neither press is made into a session being ended or
- * found gone.
+ * found gone. No background task's ask reaches the terminal between the
+ * two: the core holds them back while an interrupt is under way.
  */
 async function closeThenStop(
   target: InterruptedSession,
@@ -305,15 +340,25 @@ async function clearWithdrawnPrompt(target: InterruptedSession): Promise<void> {
   }
 }
 
-/** The next `idle` or `ended` session, as the target tells its changes. */
+/**
+ * The session's own turn come to rest, and the state the session was
+ * listed in then: `waiting` on a background task's ask, else `idle`.
+ */
+interface Rested {
+  readonly own: Session;
+  readonly listed: 'idle' | 'waiting';
+}
+
+/** The session's own turn once next over (`idle`) or ended, read at each change the target tells. */
 function restingState(target: InterruptedSession): {
-  readonly reached: Promise<Session>;
+  readonly reached: Promise<Rested>;
   stop(): void;
 } {
-  let listener: (session: Session) => void = () => {};
-  const reached = new Promise<Session>((resolve) => {
-    listener = (session) => {
-      if (session.state === 'idle' || session.state === 'ended') resolve(session);
+  let listener: (own: Session) => void = () => {};
+  const reached = new Promise<Rested>((resolve) => {
+    listener = (own) => {
+      if (own.state !== 'idle' && own.state !== 'ended') return;
+      resolve({ own, listed: target.session()?.state === 'waiting' ? 'waiting' : 'idle' });
     };
   });
   target.changeListeners.add(listener);

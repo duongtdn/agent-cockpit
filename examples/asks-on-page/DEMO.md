@@ -2,7 +2,9 @@
 
 A small app on Fastify that mounts the cockpit under `/cockpit`, offers
 jobs whose agent asks a permission, asks questions, asks to have its
-plan approved, or calls the app's MCP server, which asks for a form, and
+plan approved, calls the app's MCP server, which asks for a form, asks
+several things in one reply, or starts a background task that asks on
+its own, and
 serves a page that shows every ask of the agent's and answers it, with no
 terminal in the page: Allow, Allow for the session, or Deny with a
 message; the questions' choices or free answers; Approve, or Reject with
@@ -46,6 +48,14 @@ or neither (`cancelled`).
     tool, allowed by the job's own rules (so no permission ask comes
     first); its server asks for the form, which the cockpit offers as an
     ask of kind `input`.
+  - **Read and ask** (key `several`): in one reply the agent reads two
+    files outside its folder (`/etc/hosts`, `/etc/shells`) and asks the
+    two questions: three asks at once, each answered on its own.
+  - **A background task** (key `task`): the agent starts a subagent in the
+    background, whose prompt asks it to create `task-file.txt` with
+    `touch`, and ends its turn. The task asks on its own: the page mounts
+    no terminal, so the cockpit holds the task's ask for the app (with a
+    terminal attached, the task's dialog would be the terminal's).
 - `page/` — the page: plain HTML and JavaScript. `page.js` runs the jobs,
   follows the sessions (`sessions-table.js`) and the asks of every session
   (`client.asks.follow('*', …)`, `client.asks.on('settled', …)`).
@@ -68,13 +78,17 @@ or neither (`cancelled`).
   change" gets a `Write` of a short plan to the plan file plan mode names,
   then `ExitPlanMode`, then whether the plan was approved; the prompt of
   "Describe the house" gets a call of the plugin's tool, then "The form came
-  back:" and what the server got. It copies the plugin into its own folder,
+  back:" and what the server got; the prompt of "Read and ask" gets the
+  two `Read`s and the questions in one reply, then a line once every call
+  was answered; the prompt of "A background task" gets the `Agent` call
+  that starts it, then "The task is running.", and the subagent's own
+  prompt gets its `touch`. It copies the plugin into its own folder,
   where its checks of every launch take it. It is
   development support, not part of the package: an app runs the person's
   own `claude`.
 
 The end-to-end test (`test/e2e/asks-on-page.test.ts`) follows steps 2, 4,
-9, 10, 11 and 12 in a browser, with its own keys in the session's terminal;
+9, 10, 11, 12, 13 and 14 in a browser, with its own keys in the session's terminal;
 `test/e2e/examples-end.test.ts` checks that it leaves nothing behind however
 it ends.
 
@@ -195,7 +209,25 @@ Open http://127.0.0.1:4330/#cockpit=…
     the form does not take (6 floors, say, typed past the field's bounds)
     is refused under the ask with `invalid-answer`; the ask stays.
     _Decline_ and _Cancel_ tell the server so.
-13. **Stop the server** with Ctrl+C (or close its terminal). It prints
+13. **Several asks at once**: press _Read and ask_. A session `several`
+    shows `waiting` on three asks at once: `several — Permission to run
+    Read` for `/etc/hosts`, the same for `/etc/shells`, and `several — A
+    question: Fruit` with both questions. Answer them in any order — the
+    questions first, then `/etc/shells`, then `/etc/hosts`, say: each moves
+    to _Settled asks_, `settled by app`, as it is answered, and the session
+    goes `idle` once the last one is.
+14. **A background task**: press _A background task_. A session `task`
+    starts; its turn ends with "The task is running." while the task it
+    started asks, on its own: `task — Permission to run Bash`, "from a
+    background task (general-purpose)", for `touch task-file.txt`. The
+    session is `waiting` on it, whether its own turn ended before the task
+    asked (it then shows `idle` for a moment) or ends while the ask is
+    pending. Press _Allow_: settled by
+    `app`, the session `idle` again, and `task-file.txt` is in the work
+    folder. Were a terminal attached to `task` (the printed command), the
+    ask would show there instead, and the page would show where to answer
+    it.
+15. **Stop the server** with Ctrl+C (or close its terminal). It prints
     "Stopped.", ends the sessions and their tmux server, stops the fake API
     and removes its folder. The page says the server cannot be reached and
     keeps trying.

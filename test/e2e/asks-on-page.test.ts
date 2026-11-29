@@ -26,6 +26,12 @@ const QUESTION = 'question';
 const PLAN = 'plan-approval';
 /** The session of the job "Describe the house". */
 const HOUSE = 'house';
+/** The session of the job "Read and ask". */
+const SEVERAL = 'several';
+/** The session of the job "A background task". */
+const TASK = 'task';
+/** The file the job "A background task"'s task creates in the work folder. */
+const TASK_FILE = 'task-file.txt';
 /** What the agent's permission dialog says, in its terminal. */
 const PERMISSION_DIALOG = 'Do you want to proceed?';
 /** What the scripted agent answers once its command ran. */
@@ -292,5 +298,60 @@ describe('asks on the page, against the scripted API', () => {
     ]) {
       expect(answer).toContain(value);
     }
+  });
+
+  it('shows several asks of one reply at once, two reads and a question; answered in another order than asked, each settles by app and the turn ends', async () => {
+    await runJob('Read and ask');
+
+    await expect.poll(() => pendingAsk(SEVERAL).count(), { timeout: WAIT_MS }).toBe(3);
+    await inState(SEVERAL, 'waiting');
+    const question = pendingAsk(SEVERAL).filter({ has: page.locator('fieldset.question') });
+    const readOf = (file: string) =>
+      pendingAsk(SEVERAL).filter({ has: page.locator('.input', { hasText: file }) });
+    const ids = [
+      await idOf(question),
+      await idOf(readOf('/etc/shells')),
+      await idOf(readOf('/etc/hosts')),
+    ];
+
+    const [fruit, colors] = await question.locator('fieldset.question').all();
+    if (fruit === undefined || colors === undefined) throw new Error('Two questions expected.');
+    await fruit.getByRole('radio', { name: /^Mango/u }).check();
+    await colors.getByRole('checkbox').first().check();
+    await question.getByRole('button', { name: 'Submit', exact: true }).click();
+    await settledAsk(ids[0] as string).waitFor();
+    await readOf('/etc/shells').getByRole('button', { name: 'Allow', exact: true }).click();
+    await settledAsk(ids[1] as string).waitFor();
+    await readOf('/etc/hosts').getByRole('button', { name: 'Allow', exact: true }).click();
+    await settledAsk(ids[2] as string).waitFor();
+
+    for (const id of ids) {
+      expect(await settledAsk(id).locator('.by').textContent()).toBe('app');
+    }
+    await inState(SEVERAL, 'idle');
+    expect(await pendingAsk(SEVERAL).count()).toBe(0);
+  });
+
+  it('shows a background task’s ask, labelled from its task; Allow: settled by app, the session idle again, the task’s file made', async () => {
+    await runJob('A background task');
+
+    // The task may ask before or after the session's own turn ends (the agent orders neither): the page shows its ask either way.
+    const ask = pendingAsk(TASK);
+    await ask.waitFor();
+    await inState(TASK, 'waiting');
+    expect(await ask.getAttribute('data-answerable')).toBe('app');
+    expect(await ask.textContent()).toContain('from a background task (general-purpose)');
+    const id = await idOf(ask);
+
+    await ask.getByRole('button', { name: 'Allow', exact: true }).click();
+
+    await settledAsk(id).waitFor();
+    expect(await settledAsk(id).locator('.by').textContent()).toBe('app');
+    await inState(TASK, 'idle');
+    await eventually(
+      () => expect(existsSync(join(temporaryRoot(), 'work', TASK_FILE))).toBe(true),
+      undefined,
+      WAIT_MS,
+    );
   });
 });

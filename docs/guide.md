@@ -649,8 +649,8 @@ asks whether it may run a tool: `Bash` with a command, `Write` on a file),
 the **question** (a few questions, each with its options and room for a
 free answer), the **plan** to approve before the agent leaves plan
 mode, and an MCP server's **input request** (a form to fill, or a URL to
-open). A background task's asks come later; until then the agent's
-terminal shows them as before, the session `busy`.
+open). Several may be pending at once, of mixed kinds; a background task
+asks too.
 
 **Both sides may answer; the first answer wins.** When Claude Code asks a
 permission, a question or a plan's approval, its terminal shows the dialog
@@ -786,6 +786,36 @@ on the input box. If the reply is not confirmed in time
 (the person had just answered Yes in the terminal, and the agent no
 longer reads the hook while the tool runs), the cockpit presses one Esc,
 then waits again. End stops the turn so before it ends the session.
+
+**Several asks at once.** One reply of the agent may hold several calls
+that ask: two `Read`s outside its folder and a question, say. Each is its
+own ask, offered at once, listed in the order they opened; the page
+answers them in any order, a person may answer some in the terminal, and
+each settles on its own. Stop settles every ask of the turn at once.
+
+**A background task's asks.** A task the session's turn started in the
+background asks on its own, even once the session's turn is over: the
+ask carries `task: { id, type }` (the id the session's `backgroundTasks`
+names), and the session is `waiting` on it, then back to what its own
+turn left (`idle` with its last message, often) once it is answered. For
+Claude Code a task asks permissions and MCP forms. Where it goes depends
+on whether a terminal is attached to the session:
+
+- no terminal: the cockpit holds it for the app, as a session's own
+  permission (a task's form follows `elicitations` first: under
+  `'terminal'` it goes to the terminal at once);
+- a terminal attached: the agent shows it there, and the app gets it
+  `answerable: 'terminal'`; one that attaches while the ask is held takes
+  it then (at once for the page's own terminal, within a second for a
+  person's `tmux attach`), and `asks.follow` gives the ask again under its
+  id, `answerable: 'terminal'`. Detaching never brings it back.
+
+A page that mounts a terminal redraws the ask as answerable there. Stop
+stops the session's own turn and leaves a task's ask as it is; while a
+task's ask shows in the terminal Stop is refused (`wrong-state`, listing
+it) unless a held ask of the session's own lets the cockpit stop the
+turn by its reply: any key would answer the task's dialog in the
+person's place. End ends the session all the same, the task with it.
 
 **Closing the server** settles nothing and tells nobody: the agent keeps
 its dialog in the terminal, where a person may still answer it.

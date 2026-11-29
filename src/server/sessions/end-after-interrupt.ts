@@ -6,7 +6,10 @@ import { interruptionOf } from './turn-interrupt.js';
 
 /** What the interrupt an end asks first works with: the session, as the sessions core keeps it. */
 export interface InterruptedBeforeEnd {
-  /** The session as it is now: `undefined` when there is none. */
+  /**
+   * The session as its own turn has it now, a background task's pending
+   * asks set aside: `undefined` when there is none.
+   */
   session(): Session | undefined;
   /**
    * Whether an end is under way already: the cockpit ending the session,
@@ -29,14 +32,15 @@ export interface EndingSession extends InterruptedBeforeEnd {
 }
 
 /**
- * Ends a session as an app asks, by what it is:
+ * Ends a session as an app asks, by what its own turn is (a background
+ * task's pending asks set aside: they end with it):
  *
  * | Session | End |
  * |---|---|
  * | none, `ended` | Nothing to end. |
  * | `starting` | Refused. |
  * | `idle`, `waiting` in the terminal only | Ended at once: no turn runs, and no key is pressed into a dialog the cockpit never answers. |
- * | `busy`, `waiting` on anything else | Its turn interrupted first, then ended, whether or not the interrupt was confirmed: the person asked to end it. |
+ * | `busy`, `waiting` on anything else | Its turn interrupted first, then ended, whether or not the interrupt was confirmed, or refused while a background task's ask shows in the terminal: the person asked to end it. |
  * | being ended already | That end joined; one that left the session live, its kill failed, is followed by this end, by the session's state then, as above. |
  *
  * @param target - The session.
@@ -79,12 +83,20 @@ export async function interruptBeforeEnd(target: InterruptedBeforeEnd): Promise<
   if (interruption === 'stop-the-turn') await interruptAnyway(target);
 }
 
-/** Interrupts the session's turn; an interrupt that cannot be confirmed does not keep the end from going on. */
+/**
+ * Interrupts the session's turn; an interrupt that cannot be confirmed, or
+ * that is refused for a background task's ask shown in the terminal (its
+ * only refusal past a session `starting`), does not keep the end from
+ * going on.
+ */
 async function interruptAnyway(target: InterruptedBeforeEnd): Promise<void> {
   try {
     await target.interrupt();
   } catch (error) {
-    if (isCockpitError(error, 'interrupt-unconfirmed') || error instanceof SessionHostError) return;
-    throw error;
+    const goesOn =
+      isCockpitError(error, 'interrupt-unconfirmed') ||
+      isCockpitError(error, 'wrong-state') ||
+      error instanceof SessionHostError;
+    if (!goesOn) throw error;
   }
 }

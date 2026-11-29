@@ -326,12 +326,18 @@ export type DriverEvent =
     }
   | {
       /**
-       * The batch of tool calls of the session's own turn is over: an ask
-       * of it still pending was answered in the terminal (a denial with a
-       * text of the person's), and the core settles it `terminal`. No ask
-       * of a later batch is open yet.
+       * A batch of tool calls is over: an ask of it still pending was
+       * answered in the terminal (a denial with a text of the person's),
+       * and the core settles it `terminal`. No ask of a later batch is
+       * open yet.
        */
       readonly type: 'batch-ended';
+      /**
+       * The background task whose own batch it is, by its id: only that
+       * task's asks are settled. Absent: the session's own batch, whose
+       * asks of its own are settled.
+       */
+      readonly task?: string;
     }
   | {
       /**
@@ -391,16 +397,19 @@ export interface AskOfCall {
    * `'keys'` when the terminal's keys stop the turn, `'close'` when they
    * only close what the terminal shows, the busy plan's keys then stopping
    * the turn once the driver told it closed (an `ask-settled` or a
-   * `call-finished` of its reference) or its bound passed.
+   * `call-finished` of its reference) or its bound passed. Not read for
+   * a background task's ask (one whose content names its `task`): no
+   * interrupt of the session stops a task.
    */
   readonly interrupt: 'reply' | 'keys' | 'close';
   /**
    * Set when the agent shows this ask in its terminal only once its
    * request is let go (answered with no decision): the core holds the
    * request or lets it go by its own rule (an MCP server's input request
-   * by the `elicitations` option); once let go, the ask is answerable in
-   * the terminal only and its turn is stopped the way `interrupt` names.
-   * Absent: the core holds the request whenever it can.
+   * by the `elicitations` option, a background task's by whether a
+   * terminal is attached); once let go, the ask is answerable in the
+   * terminal only and its turn is stopped the way `interrupt` names (not
+   * read for a task's). Absent: the core holds the request whenever it can.
    */
   readonly letGo?: { readonly interrupt: 'keys' | 'close' };
   /**
@@ -423,7 +432,8 @@ export interface AskOfCall {
 export interface HookOutcome {
   /**
    * What the request tells the core, in order: none for a hook that changes
-   * nothing, such as one of a background task's.
+   * nothing. A background task's hooks tell only what settles or opens its
+   * asks.
    */
   readonly events: readonly DriverEvent[];
   /**

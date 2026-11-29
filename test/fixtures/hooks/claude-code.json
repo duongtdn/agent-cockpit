@@ -425,6 +425,33 @@
         }
       },
       {
+        "shape": "tool_calls=denied +agent_id +agent_type",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "580f5eaf-f326-41f1-8475-2c9a9c2aa403",
+          "permission_mode": "default",
+          "agent_id": "a51157a11dc02ad17",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolBatch",
+          "tool_calls": [
+            {
+              "tool_name": "Bash",
+              "tool_input": {
+                "command": "touch inner.txt",
+                "description": "Make inner"
+              },
+              "tool_use_id": "toolu_fake_2_0",
+              "tool_response": "Permission denied by hook"
+            }
+          ]
+        }
+      },
+      {
         "shape": "tool_calls=ran",
         "payload": {
           "session_id": "{{session_id}}",
@@ -755,6 +782,36 @@
           },
           "tool_use_id": "toolu_fake_1_0",
           "duration_ms": 2
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__choose_roof +agent_id +agent_type +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "67ab3a8a-db8b-43b5-a54d-159399ee1d39",
+          "permission_mode": "default",
+          "agent_id": "a231a5e7baf9808c6",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__elicit__choose_roof",
+          "tool_input": {},
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"flat\"}}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_2_0",
+          "duration_ms": 11129,
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
         }
       },
       {
@@ -1181,6 +1238,29 @@
             "planFilePath": "{{root}}/config/plans/hi-majestic-owl.md"
           },
           "tool_use_id": "toolu_fake_3_0"
+        }
+      },
+      {
+        "shape": "tool_name=mcp__elicit__choose_roof +agent_id +agent_type +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "67ab3a8a-db8b-43b5-a54d-159399ee1d39",
+          "permission_mode": "default",
+          "agent_id": "a231a5e7baf9808c6",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__elicit__choose_roof",
+          "tool_input": {},
+          "tool_use_id": "toolu_fake_2_0",
+          "mcp_server": {
+            "name": "elicit",
+            "source": "user"
+          }
         }
       },
       {

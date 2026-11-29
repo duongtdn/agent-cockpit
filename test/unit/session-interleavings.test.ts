@@ -33,6 +33,29 @@
  * the form closed or its bound; and a settlement carries an answer only
  * when a person answered in the terminal.
  *
+ * A background task's asks, routed by the terminals attached and handed to
+ * one that attaches: (I1) none settled by the session's own turn's end,
+ * batch end or interrupt; (I2) no task's hook written an interrupt's
+ * reply; (I3) no key pressed into a session while a task's ask answerable
+ * in the terminal only is pending in it; (I4) a hook handed to the
+ * terminal released `{}` once and never written a reply; (I5) an ask's
+ * `answerable` changed at most once, only from `app` to `terminal`, only
+ * for a task's ask, never while an interrupt of its session is under way;
+ * (I6) a session `waiting` exactly while it lists a pending ask, and,
+ * once a task's ask settled, never `busy` when its own turn was over (its
+ * hooks told it ended or interrupted, or it was listed `idle` as the task
+ * asked) and has not moved since; (I7) an interrupt resolved
+ * `interrupted` only in a state its session was listed in while it ran
+ * (`idle`, or `waiting` on tasks' asks alone), and `waiting` only once its
+ * own turn was seen over beneath (its hooks, its prompt withdrawn, or
+ * listed `idle`); (I8) a session counted for its terminals by the attach
+ * watch only while it holds a task's ask for the app; (I9) no task's ask
+ * answerable in the terminal (opened so, or handed over) while a key of
+ * its session is being pressed. The rule "no key
+ * while an ask the app can answer is pending" holds for the session's own
+ * asks, and "no hook with a closing reply let go" but for a hand-over to
+ * the terminal.
+ *
  * A failure prints its seed, its path and the shrunk sequence with its
  * `replayPath`; run it again with `INTERLEAVINGS_SEED`, `INTERLEAVINGS_PATH`
  * and `INTERLEAVINGS_REPLAY_PATH` set to them.
@@ -45,6 +68,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HeldHook } from '../../src/server/agent-listener/agent-listener.ts';
 import type { Asks } from '../../src/server/asks/asks.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
+import { ATTACH_INTERVAL_MS } from '../../src/server/sessions/attach-watch.ts';
 import type { JobRuns } from '../../src/server/sessions/job-runs.ts';
 import {
   createSessions,
@@ -87,6 +111,9 @@ import {
   stubScreen,
   TOOL_RAN_PATH,
   TYPING_PATIENCE_MS,
+  taskAskPath,
+  taskBatchEndedPath,
+  taskElicitedPath,
   withdrawnScreen,
 } from '../support/sessions-doubles.ts';
 
@@ -112,6 +139,13 @@ const PAST_EVERY_BOUND_MS =
 const DRAIN_MS = 3 * PAST_EVERY_BOUND_MS;
 /** How often the drain makes every agent exit: within the liveness watch's interval. */
 const DRAIN_STEP_MS = LIVENESS_INTERVAL_MS / 2;
+
+/** The background tasks whose asks the world's agents raise: `a1` is the one the stub's turn ends list. */
+const TASKS = ['a1', 'b2'] as const;
+type Task = (typeof TASKS)[number];
+
+/** The own turn's events that settle no background task's ask, as hook paths. */
+const OWN_TURN_ENDS: readonly string[] = ['/turn-ended', '/batch-ended', '/turn-failed'];
 
 /** How long a start that fails takes before it fails: one of the commands' ticks. */
 const LAUNCH_FAILS_AFTER_MS = 200;
@@ -257,6 +291,38 @@ class World {
   #repliedToInterrupt: string | undefined;
   /** The calls each key's agent asked about, in order. */
   readonly #calls = new Map<string, string[]>();
+  /** The calls each key's background tasks asked about, in order. */
+  readonly #taskCalls = new Map<string, string[]>();
+  /** The background task each task's call is of. */
+  readonly #taskOfCall = new Map<string, Task>();
+  /** The ids of the asks of background tasks. */
+  readonly #taskAsks = new Set<string>();
+  /** Who could answer each ask, as it was last given. */
+  readonly #answerable = new Map<string, Ask['answerable']>();
+  /** How many times each ask's `answerable` changed. */
+  readonly #answerableChanges = new Map<string, number>();
+  /** The held hooks of the asks handed to the terminal. */
+  readonly #handedOver = new Set<FakeHeldHook>();
+  /** The hook path being heard, synchronously, or `marker` while an interruption is reported. */
+  #hearing: string | undefined;
+  /** The keys a background task's ask settled on since their own turn last moved. */
+  readonly #taskAskSettledSince = new Set<string>();
+  /** The keys listed `idle` as a background task asked, their own turn not moved since. */
+  readonly #idleBeneath = new Set<string>();
+  /** The keys whose own turn ended or was interrupted, as their hooks told, since its last prompt or call. */
+  readonly #ownTurnOver = new Set<string>();
+  /** How many background tasks' asks opened on each key. */
+  readonly #taskAsksOpened = new Map<string, number>();
+  /** How many times each key's terminals were counted, as the host was asked. */
+  readonly #countsAsked = new Map<string, number>();
+  /** How many of those counts the units of work asked, to tell whether a session is endable. */
+  readonly #endabilityCounts = new Map<string, number>();
+  /** How many key presses into each key's session are out: written, not yet done. */
+  readonly #keysOut = new Map<string, number>();
+  /** How many counts of each key's terminals are out. */
+  readonly #countsOut = new Map<string, number>();
+  /** Each breach of the background tasks' asks' properties: `I<n> <what>`. */
+  readonly taskBreaches: string[] = [];
   /** The call each held hook is about. */
   readonly #callOfHeld = new Map<FakeHeldHook, string>();
   readonly sessions: Sessions;
@@ -277,8 +343,6 @@ class World {
    * already, or that no interrupt pressed: `<key> <keys>`.
    */
   readonly keysPressedAgain: string[] = [];
-  /** Each key of an interrupt that resolved `interrupted` though no change made its session `idle` while it ran. */
-  readonly interruptedNotIdle: string[] = [];
   /**
    * Each end for idleness begun on a session that was not `idle` since the
    * timeout or longer, or had a terminal attached or a background task
@@ -300,8 +364,18 @@ class World {
   readonly #endsAsked = new Map<string, number>();
   /** The keys whose interrupt runs in the core, with how many times it pressed the interrupt's keys. */
   readonly #interrupting = new Map<string, number>();
-  /** The keys whose interrupt runs in the core and saw a change of its session to `idle`. */
+  /** The keys an interrupt asked of the core (no end's) runs on: the mark of an interrupt under way. */
+  readonly #interruptsRunning = new Set<string>();
+  /** The keys whose interrupt runs in the core and saw its session listed `idle`. */
   readonly #idleSeen = new Set<string>();
+  /**
+   * The keys whose own turn was seen to rest since their interrupt began:
+   * a turn's end or the marker heard (also while ending), or the prompt
+   * drawn back into the box by the interrupt's keys, read on screen.
+   */
+  readonly #restSeenInTheInterrupt = new Set<string>();
+  /** The keys whose interrupt runs in the core and saw its session listed waiting on background tasks' asks alone. */
+  readonly #tasksAloneSeen = new Set<string>();
   /**
    * Each key whose last run or remove asked was a remove, with whether it
    * resolved, `removed` or with nothing to remove: no run asked before it
@@ -357,6 +431,7 @@ class World {
       this.#seeIdles(list);
     });
     this.#watchTheAsks();
+    this.#watchTheEndabilityCounts();
     this.#watchTheInterrupts();
     this.#watchTheIdleEnds();
     this.#watchTheEndsAsked();
@@ -409,7 +484,13 @@ class World {
     const following = this.#driver.follows.findLast(
       (each) => !each.stopped && each.conversation.conversationId === conversationId,
     );
-    following?.report([{ type: 'interrupted' }]);
+    this.#hearing = 'marker';
+    try {
+      following?.report([{ type: 'interrupted' }]);
+    } finally {
+      this.#hearing = undefined;
+    }
+    this.#ownTurnMoved(key, true);
   }
 
   /** Makes a call, kept to see whether it settles. */
@@ -516,6 +597,145 @@ class World {
     if (way === 'elicited') this.#checkTheHold(call, hook, this.asks.pending(key).length > opened);
   }
 
+  /**
+   * A background task asks about a new call, a permission or a form, with
+   * this many terminals attached, or the count failing.
+   */
+  taskAsk(key: string, task: Task, kind: 'permission' | 'form', count: 0 | 1 | 'failing'): void {
+    // A task runs only once the session's own turn launched it: never in a session still starting.
+    if (this.sessions.session(key)?.state === 'starting') return;
+    const call = `task-call-${[...this.#taskCalls.values()].flat().length + 1}`;
+    this.#taskCalls.set(key, [...(this.#taskCalls.get(key) ?? []), call]);
+    this.#taskOfCall.set(call, task);
+    if (count === 'failing')
+      this.host.failNextCount(new SessionHostError('host-failed', 'tmux failed.'));
+    else this.attach(key, count);
+    if (kind === 'form') this.#elicitations.set(key, [...this.#elicitationsOf(key), call]);
+    if (this.sessions.session(key)?.state === 'idle') this.#idleBeneath.add(key);
+    const held = this.holds.held.length;
+    this.receive(key, kind === 'form' ? taskElicitedPath(task, call) : taskAskPath(task, call));
+    const hook = this.holds.held[held];
+    if (hook === undefined) return;
+    this.#callOfHeld.set(hook, call);
+    if (kind !== 'form') return;
+    this.#closingHooks.push(hook);
+    // Held back while an interrupt of its session runs (I9), let go once it is over.
+    if (this.#elicitationsOption === 'terminal' && !this.#interrupting.has(key)) {
+      this.taskBreaches.push(`form ${call} held under elicitations: terminal`);
+    }
+  }
+
+  /** A person answers Yes on a task's ask in the terminal: its call, picked among every one the key's tasks asked, finishes. */
+  taskYes(key: string, pick: number): void {
+    const calls = this.#taskCalls.get(key) ?? [];
+    const call = calls[pick % Math.max(calls.length, 1)];
+    if (call !== undefined) this.receive(key, `${CALL_FINISHED_PATH}${call}`);
+  }
+
+  /** The agent closes a task's held hook (the task stopped, or its server gave up): one picked among those still open. */
+  taskHookClosed(key: string, pick: number): void {
+    const calls = new Set(this.#taskCalls.get(key));
+    const open = this.holds.held.filter(
+      (each) => each.end === 'open' && calls.has(this.#callOfHeld.get(each) ?? ''),
+    );
+    const hook = open[pick % Math.max(open.length, 1)];
+    if (hook === undefined) return;
+    this.#hearing = 'closed';
+    try {
+      hook.closeByAgent();
+    } finally {
+      this.#hearing = undefined;
+    }
+  }
+
+  /** A page attaches its terminal to the key's session through the cockpit. */
+  pageAttach(key: string): void {
+    this.attach(key, 1);
+    this.call(`attach ${key}`, this.sessions.attach(key, { columns: 80, rows: 24 }));
+  }
+
+  /**
+   * An interrupt whose first key press waits in the host, while a terminal
+   * attaches (and the watch ticks) or a task asks with one attached; then
+   * the press goes in.
+   */
+  async interruptWithKeysHeld(
+    key: string,
+    meanwhile: 'attach' | 'task-asked' | 'task-form',
+  ): Promise<void> {
+    const pressed = this.host.holdNextSendKeys();
+    this.call(`interrupt ${key}`, this.unitsOfWork.interrupt(key));
+    await vi.advanceTimersByTimeAsync(0);
+    if (meanwhile === 'attach') {
+      this.attach(key, 1);
+      await vi.advanceTimersByTimeAsync(ATTACH_INTERVAL_MS);
+    } else if (meanwhile === 'task-asked') this.taskAsk(key, 'a1', 'permission', 1);
+    // Under `elicitations: terminal` a task's form is the terminal's whatever the terminals.
+    else this.taskAsk(key, 'a1', 'form', 0);
+    pressed.open();
+  }
+
+  /**
+   * Checks, at a tick of the attach watch's interval, that no busy or
+   * waiting session holding no task's ask for the app was counted.
+   */
+  async tickTheWatch(): Promise<void> {
+    const unheld = KEYS.filter(
+      (key) => this.#countedOnlyWhileHeld(key) && (this.#countsOut.get(key) ?? 0) === 0,
+    );
+    const before = new Map(
+      unheld.map((key) => [key, [this.#coresCounts(key), this.#taskAsksOpened.get(key) ?? 0]]),
+    );
+    await vi.advanceTimersByTimeAsync(ATTACH_INTERVAL_MS);
+    for (const [key, [counts, opened]] of before) {
+      // An ask opened and handed over within the tick was held, and counted, meanwhile.
+      if ((this.#taskAsksOpened.get(key) ?? 0) > (opened ?? 0)) continue;
+      if (this.#countedOnlyWhileHeld(key) && this.#coresCounts(key) > (counts ?? 0)) {
+        this.taskBreaches.push(`I8 ${key} counted holding no task's ask`);
+      }
+    }
+  }
+
+  /** Whether the key's session is one the idle timeout never counts, and holds no task's ask for the app. */
+  #countedOnlyWhileHeld(key: string): boolean {
+    const state = this.sessions.session(key)?.state;
+    if (state !== 'busy' && state !== 'waiting') return false;
+    return !this.asks
+      .pending(key)
+      .some((ask) => ask.answerable === 'app' && this.#taskAsks.has(ask.id));
+  }
+
+  /** Checks, once every agent exited, that each hook handed to the terminal was released once and written nothing. */
+  checkTheHandOvers(): void {
+    for (const hook of this.#handedOver) {
+      const call = this.#callOfHeld.get(hook);
+      if (hook.releases !== 1) this.taskBreaches.push(`I4 ${call} released ${hook.releases} times`);
+      if (hook.replies.length > 0) this.taskBreaches.push(`I4 ${call} written a reply`);
+    }
+  }
+
+  /** Whether a pending ask is a background task's let go to the terminal. */
+  #isTasksInTheTerminal(ask: Ask): boolean {
+    return ask.answerable === 'terminal' && this.#taskAsks.has(ask.id);
+  }
+
+  /** Keeps whether the key's own turn is over: a turn's end or interruption, or a prompt or call of its. */
+  #ownTurnMoved(key: string, over: boolean): void {
+    if (over) this.#restSeenInTheInterrupt.add(key);
+    // Being ended, the session may hear its hooks or not (killed): nothing is sure of its turn.
+    if (this.#ending.has(key)) {
+      this.#idleBeneath.delete(key);
+      this.#ownTurnOver.delete(key);
+      return;
+    }
+    this.#taskAskSettledSince.delete(key);
+    if (over) this.#ownTurnOver.add(key);
+    else {
+      this.#idleBeneath.delete(key);
+      this.#ownTurnOver.delete(key);
+    }
+  }
+
   #elicitationsOf(key: string): string[] {
     return this.#elicitations.get(key) ?? [];
   }
@@ -550,7 +770,8 @@ class World {
   checkTheClosingReplies(): void {
     for (const hook of this.#closingHooks) {
       const call = this.#callOfHeld.get(hook);
-      if (hook.releases > 0) this.askBreaches.push(`let go ${call} with {}`);
+      if (hook.releases > 0 && !this.#handedOver.has(hook))
+        this.askBreaches.push(`let go ${call} with {}`);
       if (hook.replies.length > 1)
         this.askBreaches.push(`replied ${hook.replies.length} times ${call}`);
     }
@@ -611,9 +832,16 @@ class World {
     ) {
       this.#wordAt.set(key, Date.now());
     }
-    this.sessions.receive({ key, path, body: {} }, (onClosed) =>
-      this.#seeingTheInterruptReply(key, this.holds.hold(onClosed)),
-    );
+    const ownTurn = ownTurnMove(path);
+    this.#hearing = path;
+    try {
+      this.sessions.receive({ key, path, body: {} }, (onClosed) =>
+        this.#seeingTheInterruptReply(key, this.holds.hold(onClosed)),
+      );
+    } finally {
+      this.#hearing = undefined;
+    }
+    if (ownTurn !== undefined) this.#ownTurnMoved(key, ownTurn);
   }
 
   /**
@@ -632,15 +860,33 @@ class World {
       if (listed.join() !== pending.join()) {
         this.askBreaches.push(`${key} lists [${listed}] with [${pending}] pending`);
       }
+      const restedBeneath =
+        (this.#idleBeneath.has(key) || this.#ownTurnOver.has(key)) &&
+        this.#taskAskSettledSince.has(key);
+      if (session?.state === 'busy' && restedBeneath) {
+        this.taskBreaches.push(`I6 ${key} busy once a task's ask settled, its own turn over`);
+      }
     }
     const pending = new Set(this.asks.pending('*').map((ask) => ask.id));
     for (const [hook, call] of this.#callOfHeld) {
-      if (hook.end !== 'open') continue;
+      if (hook.end !== 'open' || this.#heldBeforeItsAsk(call)) continue;
       const id = this.#askOfCall.get(call) ?? call;
       if (!pending.has(id) && !this.#settledInARunningInterrupt(id)) {
         this.askBreaches.push(`held after settled ${id}`);
       }
     }
+  }
+
+  /**
+   * Whether a task's call is held, its ask not opened yet, while its key's
+   * terminals are counted, or while an interrupt of its session runs (a
+   * form held back from the terminal).
+   */
+  #heldBeforeItsAsk(call: string): boolean {
+    if (!this.#taskOfCall.has(call) || this.#askOfCall.has(call)) return false;
+    const key = [...this.#taskCalls].find(([, calls]) => calls.includes(call))?.[0];
+    if (key === undefined) return false;
+    return (this.#countsOut.get(key) ?? 0) > 0 || this.#interrupting.has(key);
   }
 
   /**
@@ -665,6 +911,9 @@ class World {
         if (isDeepStrictEqual(body, INTERRUPT_REPLY) && this.#callsByKeys.has(call)) {
           this.repliesToAsksByKeys.push(`${key} ${call}`);
         }
+        if (isDeepStrictEqual(body, INTERRUPT_REPLY) && this.#taskOfCall.has(call)) {
+          this.taskBreaches.push(`I2 ${key} ${call} written the interrupt's reply`);
+        }
         if (outcome === 'written' && isDeepStrictEqual(body, INTERRUPT_REPLY)) {
           this.#repliedToInterrupt = key;
           if (this.#interrupting.has(key)) this.#stoppedByTheReply.add(key);
@@ -688,7 +937,16 @@ class World {
   }
 
   #watchTheAsks(): void {
-    this.asks.follow('*', (ask) => void this.#askOfCall.set(refOf(ask), ask.id));
+    this.asks.follow('*', (ask) => {
+      const call = refOf(ask);
+      this.#askOfCall.set(call, ask.id);
+      if (this.#taskOfCall.has(call) && !this.#taskAsks.has(ask.id)) {
+        this.#taskAsks.add(ask.id);
+        this.#taskAsksOpened.set(ask.key, (this.#taskAsksOpened.get(ask.key) ?? 0) + 1);
+      }
+      this.#seeAnswerable(ask, call);
+    });
+    this.asks.on('settled', ({ id, key, by }) => this.#seeTaskAskSettled(id, key, by));
     this.asks.on('settled', ({ id, key, by, answer }) => {
       if (answer !== undefined && by !== 'terminal')
         this.askBreaches.push(`answer told ${by} ${id}`);
@@ -700,6 +958,69 @@ class World {
         this.#settledByTheReply.get(key)?.add(id);
       }
     });
+  }
+
+  /** A change of who can answer an ask: once, from `app` to `terminal`, a task's, no interrupt of its session under way. */
+  #seeAnswerable(ask: Ask, call: string): void {
+    const before = this.#answerable.get(ask.id);
+    this.#answerable.set(ask.id, ask.answerable);
+    const toTheTerminal = before !== 'terminal' && ask.answerable === 'terminal';
+    if (toTheTerminal && this.#taskAsks.has(ask.id) && (this.#keysOut.get(ask.key) ?? 0) > 0) {
+      this.taskBreaches.push(`I9 ${ask.key} ${ask.id} in the terminal while a key is pressed`);
+    }
+    // A task's ask let go as it opened: its held hook was let go with `{}` too.
+    if (before === undefined && ask.answerable === 'terminal') this.#handOver(call);
+    if (before === undefined || before === ask.answerable) return;
+    const changes = (this.#answerableChanges.get(ask.id) ?? 0) + 1;
+    this.#answerableChanges.set(ask.id, changes);
+    const what = `${ask.key} ${call} ${before} to ${ask.answerable}`;
+    if (changes > 1) this.taskBreaches.push(`I5 changed again ${what}`);
+    if (before !== 'app' || ask.answerable !== 'terminal') this.taskBreaches.push(`I5 ${what}`);
+    if (!this.#taskAsks.has(ask.id)) this.taskBreaches.push(`I5 not a task's ${what}`);
+    if (this.#interruptsRunning.has(ask.key))
+      this.taskBreaches.push(`I5 while interrupting ${what}`);
+    this.#handOver(call);
+  }
+
+  /** Marks the held hook of a call's ask as handed to the terminal. */
+  #handOver(call: string): void {
+    for (const [hook, of] of this.#callOfHeld) if (of === call) this.#handedOver.add(hook);
+  }
+
+  /**
+   * A task's ask is never settled by the own turn's end, batch end or
+   * interruption: not as such a hook is heard, nor by an interrupt that
+   * runs while nothing is heard and its session is not ending.
+   */
+  #seeTaskAskSettled(id: string, key: string, by: string): void {
+    if (!this.#taskAsks.has(id)) return;
+    this.#taskAskSettledSince.add(key);
+    const hearing = this.#hearing;
+    if (hearing === 'marker' || (hearing !== undefined && OWN_TURN_ENDS.includes(hearing))) {
+      this.taskBreaches.push(`I1 ${key} ${id} settled ${by} by ${hearing}`);
+    }
+    const byTheInterrupt =
+      hearing === undefined &&
+      by === 'cancelled' &&
+      this.#interrupting.has(key) &&
+      !this.#endsAsked.has(key) &&
+      !this.#ending.has(key) &&
+      this.host.pidOf(key) !== undefined;
+    if (byTheInterrupt) this.taskBreaches.push(`I1 ${key} ${id} settled by the interrupt`);
+  }
+
+  /** Tells the counts the units of work ask apart from the attach watch's. */
+  #watchTheEndabilityCounts(): void {
+    const terminalsAttached = this.sessions.terminalsAttached.bind(this.sessions);
+    this.sessions.terminalsAttached = (key) => {
+      this.#endabilityCounts.set(key, (this.#endabilityCounts.get(key) ?? 0) + 1);
+      return terminalsAttached(key);
+    };
+  }
+
+  /** The counts of a key's terminals but the units of work's: the core's own. */
+  #coresCounts(key: string): number {
+    return (this.#countsAsked.get(key) ?? 0) - (this.#endabilityCounts.get(key) ?? 0);
   }
 
   /** Keeps the conversations of each record as it is removed. */
@@ -723,6 +1044,8 @@ class World {
     const start = host.start.bind(host);
     host.start = async (options) => {
       this.#ending.delete(options.name);
+      this.#ownTurnMoved(options.name, false);
+      this.#idleBeneath.delete(options.name);
       if (this.failNextStart) {
         this.failNextStart = false;
         await elapsed(LAUNCH_FAILS_AFTER_MS);
@@ -738,8 +1061,14 @@ class World {
     };
     const countAttached = host.countAttached.bind(host);
     host.countAttached = async (name) => {
-      await elapsed(slowness.count);
-      return countAttached(name);
+      this.#countsAsked.set(name, (this.#countsAsked.get(name) ?? 0) + 1);
+      this.#countsOut.set(name, (this.#countsOut.get(name) ?? 0) + 1);
+      try {
+        await elapsed(slowness.count);
+        return await countAttached(name);
+      } finally {
+        this.#countsOut.set(name, (this.#countsOut.get(name) ?? 1) - 1);
+      }
     };
     const sendText = host.sendText.bind(host);
     host.sendText = async (name, text, pacing) => {
@@ -750,8 +1079,16 @@ class World {
     host.sendKeys = async (name, keys) => {
       const write = keys.join(' ');
       this.#write(name, write);
-      await sendKeys(name, keys);
-      if (escWithdraws && write === INTERRUPT_KEYS) this.show(name, 'withdrawn');
+      this.#keysOut.set(name, (this.#keysOut.get(name) ?? 0) + 1);
+      try {
+        await sendKeys(name, keys);
+      } finally {
+        this.#keysOut.set(name, (this.#keysOut.get(name) ?? 1) - 1);
+      }
+      if (escWithdraws && write === INTERRUPT_KEYS) {
+        this.show(name, 'withdrawn');
+        this.#restSeenInTheInterrupt.add(name);
+      }
     };
   }
 
@@ -777,12 +1114,45 @@ class World {
     this.sessions.interrupt = (key) =>
       this.#whileInterrupting(key, async () => {
         this.#idleSeen.delete(key);
-        const result = await interrupt(key);
-        if (result.action === 'interrupted' && !this.#idleSeen.has(key)) {
-          this.interruptedNotIdle.push(key);
+        this.#tasksAloneSeen.delete(key);
+        this.#restSeenInTheInterrupt.delete(key);
+        if (this.#waitsOnTasksAlone(this.sessions.session(key))) this.#tasksAloneSeen.add(key);
+        this.#interruptsRunning.add(key);
+        try {
+          const result = await interrupt(key);
+          if (result.action === 'interrupted') this.#checkTheInterrupted(key, result.state);
+          return result;
+        } finally {
+          this.#interruptsRunning.delete(key);
         }
-        return result;
       });
+  }
+
+  /**
+   * An interrupt resolved `interrupted` only in a state its session was
+   * listed in while it ran (or, waiting, as it began): `idle`, or waiting
+   * on background tasks' asks alone; `waiting` only once the own turn
+   * beneath those asks, which is not listed, was seen over.
+   */
+  #checkTheInterrupted(key: string, state: string): void {
+    const seen = state === 'waiting' ? this.#tasksAloneSeen : this.#idleSeen;
+    if (!seen.has(key)) this.taskBreaches.push(`I7 ${key} interrupted ${state}, never listed so`);
+    // Beneath a task's ask the own turn is not listed: its hooks, or its prompt withdrawn, tell it over.
+    const ownTurnSeenOver =
+      this.#ownTurnOver.has(key) ||
+      this.#idleSeen.has(key) ||
+      this.#restSeenInTheInterrupt.has(key);
+    if (state === 'waiting' && !ownTurnSeenOver) {
+      this.taskBreaches.push(`I7 ${key} interrupted waiting, its own turn not seen over`);
+    }
+  }
+
+  /** Whether a session waits on background tasks' asks alone. */
+  #waitsOnTasksAlone(session: Session | undefined): boolean {
+    return (
+      session?.state === 'waiting' &&
+      session.pending.every((each) => each.id !== undefined && this.#taskAsks.has(each.id))
+    );
   }
 
   /** Marks each end for idleness begun on a session that something held, or too soon, as the end begins. */
@@ -892,8 +1262,12 @@ class World {
     // A write to a session gone is refused by the host: nothing reaches an agent.
     if (this.host.pidOf(key) === undefined) return;
     const allowedPress = fallbackAfterTheReply || forAnAskByKeys || afterTheForm;
-    if (!allowedPress && this.asks.pending(key).some((ask) => ask.answerable === 'app')) {
+    const ownAsks = this.asks.pending(key).filter((ask) => !this.#taskAsks.has(ask.id));
+    if (!allowedPress && ownAsks.some((ask) => ask.answerable === 'app')) {
       this.writesWhileAsked.push(`${key} ${write}`);
+    }
+    if (this.asks.pending(key).some((ask) => this.#isTasksInTheTerminal(ask))) {
+      this.taskBreaches.push(`I3 ${key} ${write} pressed over a task's ask in the terminal`);
     }
     if (this.#ending.has(key)) this.writesAfterEnd.push(`${key} ${write}`);
     else if (this.#endsAsked.has(key) && write !== INTERRUPT_KEYS && write !== TERMINAL_KEYS) {
@@ -910,7 +1284,9 @@ class World {
 
   /** Whether the oldest ask of the key the app can answer is held on a request only keys stop. */
   #oldestHeldByKeys(key: string): boolean {
-    const oldest = this.asks.pending(key).find((ask) => ask.answerable === 'app');
+    const oldest = this.asks
+      .pending(key)
+      .find((ask) => ask.answerable === 'app' && !this.#taskAsks.has(ask.id));
     if (oldest === undefined) return false;
     return [...this.#callsByKeys].some((call) => this.#askOfCall.get(call) === oldest.id);
   }
@@ -922,8 +1298,10 @@ class World {
   }
 
   #seeIdles(list: readonly Session[]): void {
-    for (const { key, state } of list) {
-      if (state === 'idle' && this.#interrupting.has(key)) this.#idleSeen.add(key);
+    for (const session of list) {
+      if (!this.#interrupting.has(session.key)) continue;
+      if (session.state === 'idle') this.#idleSeen.add(session.key);
+      if (this.#waitsOnTasksAlone(session)) this.#tasksAloneSeen.add(session.key);
     }
   }
 
@@ -945,6 +1323,25 @@ function conversationsOf(record: UnitRecord): string[] {
     ...record.earlierConversations,
     ...record.history.map((entry) => entry.conversationId),
   ];
+}
+
+/**
+ * How a hook moves the session's own turn: over at its end, going on at a
+ * prompt, a call or an ask of its own; nothing for any other (a task's).
+ */
+function ownTurnMove(path: string): boolean | undefined {
+  if (path.startsWith('/turn-ended')) return true;
+  const goesOn = [
+    PROMPT_PATH,
+    '/start-and-take',
+    '/working',
+    ASK_PATH,
+    ASK_BY_KEYS_PATH,
+    ASKED_IN_TERMINAL_PATH,
+    ELICITED_PATH,
+    TOOL_RAN_PATH,
+  ];
+  return goesOn.some((start) => path.startsWith(start)) ? false : undefined;
 }
 
 /** Whether an answer's refusal says the ask was settled before, by what settled it. */
@@ -1096,6 +1493,7 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           'working',
           'turn-ended',
           'turn-ended-with-a-task',
+          'turn-ended-with-no-task',
           'task-finished',
         ),
       )
@@ -1175,6 +1573,63 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
       ),
   },
   {
+    weight: 4,
+    arbitrary: fc
+      .tuple(
+        file,
+        fc.constantFrom(...TASKS),
+        fc.constantFrom('permission' as const, 'form' as const),
+        fc.constantFrom(0 as const, 1 as const, 'failing' as const),
+      )
+      .map(([file, task, kind, count]) =>
+        command(`task-asked ${file} ${task} ${kind} ${count}`, (world) =>
+          world.taskAsk(keyOf(file), task, kind, count),
+        ),
+      ),
+  },
+  {
+    weight: 3,
+    arbitrary: fc
+      .tuple(
+        file,
+        fc.oneof(
+          fc.nat({ max: 7 }).map((pick) => ({ act: 'yes' as const, pick })),
+          fc.constantFrom(...TASKS).map((task) => ({ act: 'no' as const, task })),
+          fc.nat({ max: 7 }).map((pick) => ({ act: 'hook-closed' as const, pick })),
+        ),
+      )
+      .map(([file, told]) =>
+        command(`task ${file} ${JSON.stringify(told)}`, (world) => {
+          const key = keyOf(file);
+          if (told.act === 'yes') world.taskYes(key, told.pick);
+          else if (told.act === 'no') world.receive(key, taskBatchEndedPath(told.task));
+          else world.taskHookClosed(key, told.pick);
+        }),
+      ),
+  },
+  {
+    weight: 2,
+    arbitrary: file.map((file) =>
+      command(`page-attach ${file}`, (world) => world.pageAttach(keyOf(file))),
+    ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc
+      .tuple(file, fc.constantFrom('attach' as const, 'task-asked' as const, 'task-form' as const))
+      .map(([file, meanwhile]) =>
+        command(`interrupt-with-keys-held ${file} ${meanwhile}`, (world) =>
+          world.interruptWithKeysHeld(keyOf(file), meanwhile),
+        ),
+      ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.constant(
+      command(`tick ${ATTACH_INTERVAL_MS} (the attach watch)`, (world) => world.tickTheWatch()),
+    ),
+  },
+  {
     weight: 2,
     arbitrary: fc
       .tuple(file, fc.constantFrom('input-box', 'dialog', 'withdrawn', 'blank'))
@@ -1252,7 +1707,7 @@ afterEach(() => {
 
 describe('the sessions, whatever the order of what happens to them', () => {
   it(
-    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement',
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed',
     async () => {
       const { parameters, replayPath } = replay();
       await fc.assert(
@@ -1276,12 +1731,13 @@ describe('the sessions, whatever the order of what happens to them', () => {
               expect(world.writesAfterEnd).toEqual([]);
               expect(world.writesAfterEndAsked).toEqual([]);
               expect(world.keysPressedAgain).toEqual([]);
-              expect(world.interruptedNotIdle).toEqual([]);
               expect(world.removedButKnown()).toEqual([]);
               expect(world.removedConversationsKept()).toEqual([]);
               expect(world.idleEndsOfHeld).toEqual([]);
               if (!world.closed) world.checkEveryAskSettled();
               if (!world.closed) world.checkTheClosingReplies();
+              if (!world.closed) world.checkTheHandOvers();
+              expect(world.taskBreaches).toEqual([]);
               expect(world.busyKeysTooEarly).toEqual([]);
               expect(world.askBreaches).toEqual([]);
               expect(world.writesWhileAsked).toEqual([]);

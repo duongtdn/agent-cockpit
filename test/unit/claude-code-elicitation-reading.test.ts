@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ELICITATION_CANCEL } from '../../src/claude-code/ask-replies.ts';
 import { createHookReader } from '../../src/claude-code/hook-payloads.ts';
 import { readInputForm } from '../../src/server/asks/input-form.ts';
 import { type AskOfCall, type DriverEvent, HOOKS_PATH } from '../../src/server/driver.ts';
@@ -47,9 +48,14 @@ const answered = (action: string, fields: Payload = {}): Payload => ({
   ...fields,
 });
 
+/** Picks a recorded call's hook of the session's own (no task's), of the tool. */
+function ofTheSession(tool: string) {
+  return (each: Readonly<Payload>) => each.tool_name === tool && !('agent_id' in each);
+}
+
 /** The `PreToolUse` of a call of a server's tool. */
 function started(callId: string, server = 'elicit', tool = ROOF_TOOL): Payload {
-  const pre = recordedPayload('PreToolUse', { tool_name: ROOF_TOOL });
+  const pre = recordedPayload('PreToolUse', ofTheSession(ROOF_TOOL));
   return {
     ...pre,
     tool_name: tool,
@@ -63,7 +69,7 @@ function finished(call: Payload, event: 'PostToolUse' | 'PostToolUseFailure' = '
   const { tool_name, tool_input, prompt_id, tool_use_id, mcp_server } = call;
   const post =
     event === 'PostToolUse'
-      ? recordedPayload('PostToolUse', { tool_name: ROOF_TOOL })
+      ? recordedPayload('PostToolUse', ofTheSession(ROOF_TOOL))
       : recordedPayload('PostToolUseFailure', (each) => !('agent_id' in each));
   return { ...post, tool_name, tool_input, prompt_id, tool_use_id, mcp_server };
 }
@@ -142,10 +148,6 @@ describe('which Elicitations open an ask', () => {
       expect(read(urlAsked({ url }))).toEqual({ events: [] });
     },
   );
-
-  it("opens none for a background task's", () => {
-    expect(read(formAsked({ agent_id: 'a1b2c3' }))).toEqual({ events: [] });
-  });
 
   it('opens its ask though no call of its server is open', () => {
     expect(askOf(formAsked()).content.kind).toBe('input');
@@ -300,5 +302,123 @@ describe("a person's answer in the terminal (ElicitationResult)", () => {
         events: [],
       });
     }
+  });
+});
+
+const TASK = 'a1b2c3';
+
+/** The `PreToolUse` of a background task's call of a server's tool: it carries the task's `agent_id`. */
+function tasksStarted(callId: string, task = TASK): Payload {
+  const pre = recordedPayload(
+    'PreToolUse',
+    (each) => each.tool_name === ROOF_TOOL && 'agent_id' in each,
+  );
+  return { ...pre, tool_use_id: callId, agent_id: task, agent_type: 'general-purpose' };
+}
+
+/** The hook that tells a background task's call of a server's tool ran. */
+function tasksFinished(call: Payload): Payload {
+  const post = recordedPayload(
+    'PostToolUse',
+    (each) => each.tool_name === ROOF_TOOL && 'agent_id' in each,
+  );
+  const { tool_input, prompt_id, tool_use_id, mcp_server, agent_id, agent_type } = call;
+  return { ...post, tool_input, prompt_id, tool_use_id, mcp_server, agent_id, agent_type };
+}
+
+/** A background task's `PostToolBatch`, of the task named. */
+function tasksBatchEnded(task = TASK): Payload {
+  const batch = recordedPayload('PostToolBatch', (each) => 'agent_id' in each);
+  return { ...batch, agent_id: task };
+}
+
+describe("a background task's elicitation, told by its call", () => {
+  it("an Elicitation of the server a task's unfinished call is of opens an input request naming the task: the Elicitation names none", () => {
+    read(tasksStarted('toolu_t'));
+
+    expect(askOf(formAsked()).content).toEqual({
+      kind: 'input',
+      server: 'elicit',
+      message: formAsked().message,
+      form: readInputForm(formAsked().requested_schema),
+      task: { id: TASK, type: 'general-purpose' },
+    });
+  });
+
+  it("keeps an elicitation's ways: held for the keys, let go for the form, closed by a cancel", () => {
+    read(tasksStarted('toolu_t'));
+
+    expect(askOf(formAsked())).toMatchObject({
+      interrupt: 'keys',
+      letGo: { interrupt: 'close' },
+      closingReply: ELICITATION_CANCEL,
+    });
+  });
+
+  it("is tied to the earliest-arrived untied call of its server across the session's and the tasks' turns: own first, then the task's", () => {
+    read(started('toolu_own'));
+    read(tasksStarted('toolu_t'));
+
+    const first = askOf(formAsked()).content;
+    const second = askOf(formAsked()).content;
+
+    expect('task' in first).toBe(false);
+    expect(second.task).toEqual({ id: TASK, type: 'general-purpose' });
+  });
+
+  it("the task's call first, the session's second: the first elicitation is the task's", () => {
+    read(tasksStarted('toolu_t'));
+    read(started('toolu_own'));
+
+    expect(askOf(formAsked()).content.task).toEqual({ id: TASK, type: 'general-purpose' });
+  });
+
+  it("the task's call finished with its elicitation open settles it cancelled: its server gave up", () => {
+    const call = tasksStarted('toolu_t');
+    read(call);
+    const { ref } = askOf(formAsked());
+
+    expect(askEvents(tasksFinished(call))).toEqual([settled(ref, 'cancelled')]);
+  });
+
+  it('an ElicitationResult settles the earliest open elicitation of its server among every turn', () => {
+    read(tasksStarted('toolu_t'));
+    read(started('toolu_own'));
+    const tasks = askOf(formAsked());
+    askOf(formAsked());
+
+    expect(askEvents(answered('accept'))).toEqual([
+      settled(tasks.ref, 'terminal', { action: 'accept', values: answered('accept').content }),
+    ]);
+  });
+
+  it("a task's form the cockpit cannot read opens no ask", () => {
+    read(tasksStarted('toolu_t'));
+    const unreadable = {
+      type: 'object',
+      properties: { roof: { type: 'string', pattern: '^f' } },
+    };
+
+    expect(read(formAsked({ requested_schema: unreadable }))).toEqual({ events: [] });
+  });
+
+  it("an elicitation with no untied call of its server is the session's own", () => {
+    const call = tasksStarted('toolu_t');
+    read(call);
+    askOf(formAsked());
+
+    expect('task' in askOf(formAsked()).content).toBe(false);
+  });
+
+  it("a task's PostToolBatch forgets the task's turn: its elicitation's answer settles nothing after it", () => {
+    read(tasksStarted('toolu_t'));
+    const first = askOf(formAsked()).content;
+
+    read(tasksBatchEnded());
+
+    expect(askEvents(answered('accept'))).toEqual([]);
+    readHook = createHookReader();
+    read(tasksStarted('toolu_t'));
+    expect(askOf(formAsked()).content).toEqual(first);
   });
 });

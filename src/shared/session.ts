@@ -288,18 +288,21 @@ export type OpenResult =
  * confirmed `idle` (`interrupted`); or no turn to stop
  * (`nothing-to-interrupt`: the session is `idle` or `ended`, it waits in
  * the terminal for a dialog, a panel or a screen the driver cannot read,
- * where no key is sent, or the key has no record). Background tasks go on
- * either way.
+ * where no key is sent, it waits on a background task's asks alone
+ * (`waiting`), or the key has no record). Background tasks go on either
+ * way, and a background task's pending ask is left as it is.
  */
 export type InterruptResult =
   | {
-      /** The turn was stopped, and the session seen `idle`. */
+      /** The session's own turn was stopped, and seen over. */
       readonly action: 'interrupted';
       /**
-       * The `idle` the interrupt confirmed. A turn may have begun since:
-       * the sessions' list tells the state now.
+       * The state the interrupt confirmed: `idle`, or `waiting` when the
+       * session's own turn was confirmed stopped while a background task's
+       * ask was still pending. A turn may have begun since: the sessions'
+       * list tells the state now.
        */
-      readonly state: 'idle';
+      readonly state: 'idle' | 'waiting';
     }
   | {
       /** No turn ran: there was nothing to interrupt. */

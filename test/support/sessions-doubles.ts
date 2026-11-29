@@ -211,6 +211,12 @@ export interface FakeHost extends SessionHost {
   failNextAttach(error: unknown): void;
   /** Makes the next count of attached terminals wait until the test opens the gate it returns. */
   holdNextCount(): Gate;
+  /** Makes the next count of attached terminals fail with the error. */
+  failNextCount(error: unknown): void;
+  /** How many times the terminals attached to the session were counted. */
+  countsOf(name: string): number;
+  /** Makes the next keys pressed into a session wait until the test opens the gate it returns: they are written then. */
+  holdNextSendKeys(): Gate;
 }
 
 export function createFakeHost(): FakeHost {
@@ -236,6 +242,9 @@ export function createFakeHost(): FakeHost {
   let isLiveFails = false;
   let nextAttachError: unknown;
   let nextCount: Gate | undefined;
+  let nextCountError: unknown;
+  const counts = new Map<string, number>();
+  let nextSendKeys: Gate | undefined;
   const unused = () => Promise.reject(new Error('The sessions core does not use this.'));
 
   return {
@@ -288,6 +297,14 @@ export function createFakeHost(): FakeHost {
       nextCount = gate();
       return nextCount;
     },
+    failNextCount(error) {
+      nextCountError = error;
+    },
+    countsOf: (name) => counts.get(name) ?? 0,
+    holdNextSendKeys() {
+      nextSendKeys = gate();
+      return nextSendKeys;
+    },
     checkMachine: unused,
     async start(options) {
       const { error, gate: held } = nextStart;
@@ -324,6 +341,9 @@ export function createFakeHost(): FakeHost {
     },
     async sendKeys(name, keys) {
       refuseWriteUnlessLive(name);
+      const held = nextSendKeys;
+      nextSendKeys = undefined;
+      if (held) await held.promise;
       writes.push(`${name} ${keys.join(' ')}`);
     },
     sendBytes: unused,
@@ -346,9 +366,13 @@ export function createFakeHost(): FakeHost {
       return attachment;
     },
     async countAttached(name) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
       const held = nextCount;
       nextCount = undefined;
+      const error = nextCountError;
+      nextCountError = undefined;
       if (held) await held.promise;
+      if (error !== undefined) throw error;
       return attached.get(name) ?? 0;
     },
     async kill(name) {
@@ -381,6 +405,10 @@ export const STUB_EVENTS: Readonly<Record<string, readonly DriverEvent[]>> = {
     { type: 'tasks', running: [{ id: 'a1', type: 'general-purpose' }] },
   ],
   '/task-finished': [{ type: 'task-finished', id: 'a1' }],
+  '/turn-ended-with-no-task': [
+    { type: 'turn-ended', lastMessage: 'Done.' },
+    { type: 'tasks', running: [] },
+  ],
   '/compaction-began': [{ type: 'compaction-began' }],
   '/compaction-ended': [{ type: 'compaction-ended' }],
   '/turn-failed': [{ type: 'turn-failed', error: { kind: 'server', message: 'Overloaded.' } }],
@@ -438,11 +466,66 @@ export function stubAsk(ref: string): AskOfCall {
 export const ELICITED_PATH = '/elicited:';
 
 /**
- * The start of the path of a stub hook that asks a permission the agent
- * shows only once let go, as a background task's: the call's reference
+ * The start of the path of a stub hook that asks a permission of the
+ * session's own the agent shows only once let go: the call's reference
  * follows it.
  */
 export const LET_GO_PERMISSION_PATH = '/let-go-permission:';
+
+/** The type a stub driver gives every background task. */
+export const STUB_TASK_TYPE = 'general-purpose';
+
+/** The start of the path of a stub hook by which a background task asks a permission: see {@link taskAskPath}. */
+export const TASK_ASK_PATH = '/task-ask:';
+
+/**
+ * The path of a stub hook by which the background task asks a permission
+ * about a call: shown in the terminal only once let go, as a task's is.
+ */
+export function taskAskPath(task: string, ref: string): string {
+  return `${TASK_ASK_PATH}${task}:${ref}`;
+}
+
+/** The start of the path of a stub hook by which an MCP server asks a background task's form: see {@link taskElicitedPath}. */
+export const TASK_ELICITED_PATH = '/task-elicited:';
+
+/** The path of a stub hook by which an MCP server asks a form for the background task's call. */
+export function taskElicitedPath(task: string, ref: string): string {
+  return `${TASK_ELICITED_PATH}${task}:${ref}`;
+}
+
+/** The start of the path of a stub hook that tells a background task's batch ended: the task's id follows it. */
+export const TASK_BATCH_ENDED_PATH = '/task-batch-ended:';
+
+/** The path of a stub hook that tells the background task's batch ended: its asks left were answered in the terminal. */
+export function taskBatchEndedPath(task: string): string {
+  return `${TASK_BATCH_ENDED_PATH}${task}`;
+}
+
+/** The permission a stub driver reads a background task asked about a call. */
+export function stubTaskAsk(task: string, ref: string): AskOfCall {
+  const ask = stubAsk(ref);
+  return {
+    ...ask,
+    content: { ...ask.content, task: { id: task, type: STUB_TASK_TYPE } },
+    letGo: { interrupt: 'keys' },
+  } as AskOfCall;
+}
+
+/** The input request a stub driver reads an MCP server asked for a background task's call. */
+export function stubTaskElicitation(task: string, ref: string): AskOfCall {
+  const ask = stubElicitation(ref);
+  return {
+    ...ask,
+    content: { ...ask.content, task: { id: task, type: STUB_TASK_TYPE } },
+  } as AskOfCall;
+}
+
+/** The task and the reference a background task's stub path names after its start. */
+function taskAndRef(rest: string): [string, string] {
+  const at = rest.indexOf(':');
+  return [rest.slice(0, at), rest.slice(at + 1)];
+}
 
 /** The start of the path of a stub hook that tells how an open ask ended: see {@link askSettledPath}. */
 export const ASK_SETTLED_PATH = '/ask-settled:';
@@ -502,6 +585,16 @@ function readCallHook(path: string): HookOutcome | undefined {
   if (path.startsWith(LET_GO_PERMISSION_PATH)) {
     const ask = stubAsk(path.slice(LET_GO_PERMISSION_PATH.length));
     return { events: [], ask: { ...ask, letGo: { interrupt: 'keys' } } };
+  }
+  if (path.startsWith(TASK_ASK_PATH)) {
+    return { events: [], ask: stubTaskAsk(...taskAndRef(path.slice(TASK_ASK_PATH.length))) };
+  }
+  if (path.startsWith(TASK_ELICITED_PATH)) {
+    const [task, ref] = taskAndRef(path.slice(TASK_ELICITED_PATH.length));
+    return { events: [], ask: stubTaskElicitation(task, ref) };
+  }
+  if (path.startsWith(TASK_BATCH_ENDED_PATH)) {
+    return { events: [{ type: 'batch-ended', task: path.slice(TASK_BATCH_ENDED_PATH.length) }] };
   }
   if (path.startsWith(ASK_SETTLED_PATH)) {
     return { events: [settlingEvent(path.slice(ASK_SETTLED_PATH.length))] };

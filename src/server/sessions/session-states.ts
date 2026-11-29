@@ -1,5 +1,6 @@
 import type {
   BackgroundTask,
+  BusySession,
   IdleSession,
   Pending,
   Session,
@@ -55,6 +56,16 @@ export interface SessionCourse {
    * no `Stop` gives a list, lists them again.
    */
   readonly tasksDuringTurn?: readonly BackgroundTask[];
+  /**
+   * While the session is `waiting` on its agent's asks: the session its
+   * own turn has it as, which it is once nothing waits — `busy` in a turn,
+   * or `idle` with its last message, error and tasks (a background task's
+   * ask may wait on a session whose own turn is over). The own turn's
+   * events move it, as they would move the session with nothing pending.
+   * Absent for a session waiting in the terminal for a start-up dialog or
+   * a panel, which waited before any turn.
+   */
+  readonly beneath?: IdleSession | BusySession;
 }
 
 /**
@@ -80,6 +91,16 @@ export function courseAfter(
   launchedWithPrompt: boolean,
   now: string,
 ): SessionCourse {
+  return underTheAsks(course, (own) => ownCourseAfter(own, event, launchedWithPrompt, now));
+}
+
+/** The course after an event of a session's own turn, with no ask pending above it. */
+function ownCourseAfter(
+  course: SessionCourse,
+  event: DriverEvent,
+  launchedWithPrompt: boolean,
+  now: string,
+): SessionCourse {
   const after = nextCourse(course, event, launchedWithPrompt, now);
   if (event.type === 'prompt-taken') return withWithdrawablePrompt(after, event.prompt);
   return isOfTheTurn(course, event) ? withoutWithdrawablePrompt(after) : after;
@@ -96,9 +117,29 @@ export function courseAfter(
  * @returns The course, the same object when nothing changes.
  */
 export function courseWithdrawn(course: SessionCourse, now: string): SessionCourse {
-  const { key, state } = course.session;
-  if (state !== 'busy') return course;
-  return withSession(course, withTasks({ key, state: 'idle', since: now }, tasksSetAside(course)));
+  return underTheAsks(course, (own) => {
+    const { key, state } = own.session;
+    if (state !== 'busy') return own;
+    return withSession(own, withTasks({ key, state: 'idle', since: now }, tasksSetAside(own)));
+  });
+}
+
+/**
+ * Moves a session's own turn: beneath its pending asks while it waits on
+ * them (the session listed unchanged), else the session itself.
+ */
+function underTheAsks(
+  course: SessionCourse,
+  move: (own: SessionCourse) => SessionCourse,
+): SessionCourse {
+  const { beneath, ...rest } = course;
+  if (beneath === undefined) return move(course);
+  // A session no longer waiting (a start-up dialog's wait read past) has nothing above its turn.
+  if (course.session.state !== 'waiting') return move(rest);
+  const own = { ...rest, session: beneath };
+  const moved = move(own);
+  if (moved === own) return course;
+  return { ...moved, session: course.session, beneath: moved.session as IdleSession | BusySession };
 }
 
 /**
@@ -110,7 +151,7 @@ export function courseWithdrawn(course: SessionCourse, now: string): SessionCour
  * @returns The tasks, empty when none is known.
  */
 export function tasksKnown(course: SessionCourse): readonly BackgroundTask[] {
-  const { session } = course;
+  const session = course.beneath ?? course.session;
   return session.state === 'idle' ? (session.backgroundTasks ?? []) : tasksSetAside(course);
 }
 
@@ -127,18 +168,98 @@ export function tasksKnown(course: SessionCourse): readonly BackgroundTask[] {
  * @returns The new course.
  */
 export function courseAsked(course: SessionCourse, ask: AskPending, now: string): SessionCourse {
-  const turn = withoutWithdrawablePrompt(
-    course.session.state === 'waiting' ? course : inTurn(course, now),
-  );
-  const { session } = turn;
-  const waited = session.state === 'waiting' ? session : undefined;
+  if (course.session.state === 'waiting') {
+    // Its own turn, beneath a task's ask, enters a turn as an own ask comes.
+    const turn = underTheAsks(course, (own) => inTurn(own, now));
+    return withoutWithdrawablePrompt(listed(turn, course.session, ask));
+  }
+  const turn = withoutWithdrawablePrompt(inTurn(course, now));
+  return waitingOn(turn, turn.session, ask, now);
+}
+
+/**
+ * Gives the course once a background task asks a person: `waiting`, the
+ * ask listed after whatever the session waited for already, its `since`
+ * kept when it waited already. The session's own turn is left as it was,
+ * beneath the ask: an `idle` session stays so, with its last message,
+ * error and tasks, and a turn's prompt may still be withdrawn.
+ *
+ * @param course - The course as it is; its session never `ended`.
+ * @param ask - What the session lists for the ask.
+ * @param now - The time the ask opened, as `since` holds it.
+ * @returns The new course.
+ */
+export function courseTaskAsked(
+  course: SessionCourse,
+  ask: AskPending,
+  now: string,
+): SessionCourse {
+  const { session } = course;
+  if (session.state !== 'waiting') return waitingOn(course, session, ask, now);
+  // Waiting with no turn beneath (a start-up dialog): a task asks, so the agent runs.
+  const beneath = course.beneath ?? busySince(session, now);
+  return { ...listed(course, session, ask), beneath };
+}
+
+/**
+ * Gives the course once an ask the app could answer is handed to the
+ * terminal: listed `terminal` in its place, everything else kept.
+ *
+ * @param course - The course as it is.
+ * @param id - The ask's id.
+ * @returns The course, the same object when the session does not list it for the app.
+ */
+export function courseLetGo(course: SessionCourse, id: string): SessionCourse {
+  const { session } = course;
+  if (session.state !== 'waiting') return course;
+  const at = session.pending.findIndex((each) => each.kind === 'ask' && each.id === id);
+  if (at === -1) return course;
+  const pending = session.pending.with(at, { kind: 'terminal', id });
+  return { ...course, session: { ...session, pending } };
+}
+
+/**
+ * The session as its own turn has it: the asks of background tasks set
+ * aside. Not waiting, the session; waiting on any entry that is no task's
+ * ask, waiting on those; waiting on tasks' asks alone, what is beneath.
+ *
+ * @param course - The course as it is.
+ * @param isTasks - Whether the ask of an id is a background task's.
+ * @returns The session.
+ */
+export function ownTurnOf(course: SessionCourse, isTasks: (id: string) => boolean): Session {
+  const { session } = course;
+  if (session.state !== 'waiting') return session;
+  const own = session.pending.filter((each) => each.id === undefined || !isTasks(each.id));
+  if (own.length === session.pending.length) return session;
+  if (own.length > 0) return { ...session, pending: own };
+  return course.beneath ?? session;
+}
+
+/** The course of a waiting session with the ask listed after what it waits for: `since` and `beneath` kept. */
+function listed(course: SessionCourse, waited: WaitingSession, ask: AskPending): SessionCourse {
+  return { ...course, session: { ...waited, pending: [...waited.pending, ask] } };
+}
+
+/**
+ * The course of a session that now waits on an ask, its own turn beneath:
+ * the session as it was, `busy` from now for one not yet in a turn.
+ */
+function waitingOn(
+  course: SessionCourse,
+  session: Session,
+  ask: AskPending,
+  now: string,
+): SessionCourse {
   const waiting: WaitingSession = {
     key: session.key,
     state: 'waiting',
-    since: waited?.since ?? now,
-    pending: [...(waited?.pending ?? []), ask],
+    since: now,
+    pending: [ask],
   };
-  return { ...turn, session: waiting };
+  const beneath =
+    session.state === 'idle' || session.state === 'busy' ? session : busySince(session, now);
+  return { ...course, session: waiting, beneath };
 }
 
 /**
@@ -162,7 +283,8 @@ export function courseSettled(
   const pending = session.pending.filter((each) => each.id === undefined || !ids.includes(each.id));
   if (pending.length === session.pending.length) return course;
   if (pending.length > 0) return { ...course, session: { ...session, pending } };
-  return { ...course, session: busySince(session, now) };
+  const { beneath, ...rest } = course;
+  return { ...rest, session: { ...(beneath ?? busySince(session, now)), since: now } };
 }
 
 /**
@@ -181,6 +303,7 @@ export function asksSettledBy(
 ): SettledByAgent | undefined {
   switch (event.type) {
     case 'batch-ended':
+      return event.task === undefined ? 'terminal' : undefined;
     case 'turn-ended':
     case 'turn-failed':
       return 'terminal';
@@ -396,7 +519,7 @@ function recordedBefore(recordedAt: string | undefined, moment: string): boolean
   return recordedAt !== undefined && Date.parse(recordedAt) < Date.parse(moment);
 }
 
-function busySince(session: Session, now: string): Session {
+function busySince(session: Session, now: string): BusySession {
   return { key: session.key, state: 'busy', since: now };
 }
 

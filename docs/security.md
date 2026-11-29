@@ -290,6 +290,13 @@ run.
   own "Yes, and use auto mode" moves the session to `auto`, as cycling the
   modes in the terminal does; it is the person's act at their own
   terminal.
+- **A background task's ask is answered as the session's own.** With no
+  terminal attached, the app answers a background task's permissions and
+  forms (`task` names it): the task runs with the session's mode, rules
+  and lines, and an "allow" lets it run the call as the session would.
+  Take the same care, and show which task asks. Once a terminal is
+  attached, the person there answers it; the cockpit never presses a key
+  into a task's dialog, so an interrupt that would need one is refused.
 - **An ask's content is the agent's.** Its `tool`, `input` and
   `description`, a question's texts and labels, and a plan come from the
   agent, and so from the model and from

@@ -4,8 +4,10 @@ import {
   type HookOutcome,
   type HookRequest,
 } from '../server/driver.js';
+import type { AskingTask } from '../shared/ask.js';
 import type { BackgroundTask, TurnError } from '../shared/session.js';
 import { createAskReader } from './ask-reading.js';
+import { CLEARED, endsTheProcess, LAUNCH_SOURCES, startsAProcess } from './process-hooks.js';
 
 /** The events posted to the cockpit as HTTP hooks: every one the driver reads but `SessionStart`. */
 export const HTTP_HOOK_EVENTS: readonly string[] = [
@@ -45,21 +47,8 @@ export const HOOK_TIMEOUTS: Readonly<Record<string, number>> = {
 /** What tells nothing. */
 const NOTHING: HookOutcome = { events: [] };
 
-/**
- * How a session came to take input that is the start of a launch. A
- * `SessionStart` of another source (after `/clear` or a compaction) is the
- * same process going on, in the conversation it names.
- */
-const LAUNCH_SOURCES: readonly unknown[] = ['startup', 'resume'];
-
 /** The `SessionEnd` reason of an agent that exited by itself (`/exit`). */
 const EXIT_BY_ITSELF = 'prompt_input_exit';
-
-/**
- * The `SessionEnd` reason of a `/clear`: the process goes on, under a new
- * conversation, and starts again with `SessionStart` (`source: clear`).
- */
-const CLEARED = 'clear';
 
 /**
  * The kinds of the agent's error types that apps act on apart; any other
@@ -81,10 +70,11 @@ export type HookReader = (request: HookRequest) => HookOutcome;
  * `SubagentStart`, until the session's process ends.
  *
  * A background task's hooks carry its `agent_id`, and never move the
- * session's state: they tell nothing, but the task's `SubagentStop`, which
- * tells that it finished. The session's own `Agent` call that launches a
- * subagent in the background tells that the task started. A compaction's
- * own agent carries one too,
+ * session's state: they are read for the task's asks alone, in a turn of
+ * the task's own (a permission it asks, its call's end, its batch's), and
+ * its `SubagentStop` tells that it finished. The session's own `Agent`
+ * call that launches a subagent in the background tells that the task
+ * started. A compaction's own agent carries one too,
  * and starts with no `SubagentStart`: a `StopFailure` with an `agent_id` no
  * task of the session's has is the compaction's, which failed, and ended.
  *
@@ -95,8 +85,8 @@ export type HookReader = (request: HookRequest) => HookOutcome;
  *
  * @returns The reader: for a request, the events it tells and the ask it
  * opens; no event for a path that is not the hooks', a body that is no
- * payload, a hook the driver does not configure, and a background task's
- * hook, whose `PermissionRequest` opens no ask either.
+ * payload, or a hook the driver does not configure; for a background
+ * task's hook, only what settles or opens its asks.
  */
 export function createHookReader(): HookReader {
   const tasksBySession = new Map<string, Set<string>>();
@@ -110,10 +100,11 @@ export function createHookReader(): HookReader {
       tasksBySession.set(key, tasksOf(key).add(agentId));
       return NOTHING;
     }
-    if (name === 'SubagentStop') return { events: taskFinished(agentId) };
     if (agentId !== undefined) {
       const compactionFailed = name === 'StopFailure' && !tasksOf(key).has(agentId as string);
-      return compactionFailed ? { events: [{ type: 'compaction-ended' }] } : NOTHING;
+      if (compactionFailed) return { events: [{ type: 'compaction-ended' }] };
+      const read = isText(agentId) ? readAsks(key, body, taskOf(agentId, body)) : NOTHING;
+      return name === 'SubagentStop' ? { events: taskFinished(agentId) } : read;
     }
     if (startsAProcess(body) || endsTheProcess(body)) tasksBySession.delete(key);
     const { events, ask } = readAsks(key, body);
@@ -122,14 +113,9 @@ export function createHookReader(): HookReader {
   };
 }
 
-/** Tells a `SessionStart` of a launch: a new process, which runs none of the tasks of one before. */
-function startsAProcess(payload: Record<string, unknown>): boolean {
-  return payload.hook_event_name === 'SessionStart' && LAUNCH_SOURCES.includes(payload.source);
-}
-
-/** Tells a `SessionEnd` of the process: one of a `/clear` is the same process going on. */
-function endsTheProcess(payload: Record<string, unknown>): boolean {
-  return payload.hook_event_name === 'SessionEnd' && payload.reason !== CLEARED;
+/** The background task a hook carrying its `agent_id` is of: its id, and its type, `''` when it names none. */
+function taskOf(id: string, payload: Record<string, unknown>): AskingTask {
+  return { id, type: isText(payload.agent_type) ? payload.agent_type : '' };
 }
 
 function eventsOf(payload: Record<string, unknown>): DriverEvent[] {

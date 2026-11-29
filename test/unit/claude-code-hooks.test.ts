@@ -222,6 +222,36 @@ describe("what Claude Code's hooks tell the core", () => {
     expect(eventsOfPayload(ranInTheForeground)).toEqual([{ type: 'working' }]);
   });
 
+  it("SubagentStop tells only that the task finished, and its turn is forgotten: its asked call's end settles nothing after it", () => {
+    const stop = subagentStop();
+    const asked: Record<string, unknown> = {
+      ...payload('PermissionRequest', ofATask),
+      agent_id: stop.agent_id,
+    };
+    const { tool_name, tool_input, prompt_id } = asked;
+    const call = {
+      ...payload('PreToolUse', ofATask),
+      tool_name,
+      tool_input,
+      prompt_id,
+      agent_id: stop.agent_id,
+      tool_use_id: 'toolu_t',
+    };
+    const ran = {
+      ...payload('PostToolUse', ofATask),
+      tool_name,
+      tool_input,
+      prompt_id,
+      agent_id: stop.agent_id,
+      tool_use_id: 'toolu_t',
+    };
+    eventsOfPayload(call);
+    eventsOfPayload(asked);
+
+    expect(eventsOfPayload(stop)).toEqual([{ type: 'task-finished', id: stop.agent_id }]);
+    expect(eventsOfPayload(ran)).toEqual([]);
+  });
+
   it('SubagentStart, and a SubagentStop that names no task, tell nothing', () => {
     expect(eventsOfPayload(subagentStart())).toEqual([]);
     expect(eventsOfPayload({ ...subagentStop(), agent_id: 7 })).toEqual([]);

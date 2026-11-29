@@ -174,7 +174,9 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   the person's own
   settings, the app's jobs beside `say` (run, sent to and opened
   through the cockpit's `run`, `send` and `open`), and the cockpit's
-  `elicitations`. `startContractAgent({ runner: { mcpServers } })` gives
+  `elicitations`. `attachTerminal(key)` attaches a terminal through the
+  cockpit's own WebSocket, as the page does, once the host counts it, and
+  gives its detach. `startContractAgent({ runner: { mcpServers } })` gives
   the agent's half the same servers, and a launch's `options` add checked
   options before the prompt (`--plugin-dir`, `--strict-mcp-config`). The
   MCP server of these rows is `test/support/elicit-server.mjs`
@@ -308,7 +310,37 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   by default: offered `terminal`, the app refused `terminal-only`, a
   person's accept and Esc settled `terminal` with their answer, a server
   that gives up `cancelled`, `interrupt` and `end` by two Escs, the second
-  after `ElicitationResult`).
+  after `ElicitationResult`), `several-and-task-asks` (the agent's half of
+  several asks and a background task's, through `startContractAgent`: 157
+  a `Read`, a question and a `Read` in one reply, three
+  `PermissionRequest`s held at once in the calls' order, answered out of
+  order by their hooks and in the terminal, each its own call; 158 a
+  task's `PermissionRequest` held: no dialog and no `Notification`; let
+  go, its dialog over the main input box naming the task's type, a
+  `Notification` with no `agent_id`, a Yes its `PostToolUse`; Esc, its
+  `PostToolBatch` with the call denied; the hook's bare deny; its
+  connection closed with no answer showing the dialog; 159 the session's
+  own interrupt reply, one Esc and the person's Esc on its own dialog
+  each leaving a task's held hook open; the reply leaving a task's shown
+  dialog; one Esc on a task's shown dialog answering it, the own turn
+  going on, Ctrl+C nothing; 160 the terminal's queue in the order the
+  dialogs were shown; 161 a task's MCP form, its `Elicitation` and
+  `ElicitationResult` with no `agent_id`, its call's hooks with it, held
+  nothing shown once the own turn is over, let go the form; a subagent's
+  `AskUserQuestion` and `ExitPlanMode` not available; SIGTERM closing a
+  task's held hook; the person stopping the task, held or shown: no hook
+  of the task's, no `SubagentStop`, the next `Stop`'s `background_tasks`
+  without it), `several-asks` (the cockpit's half, 162: three asks of one
+  reply offered at once, answered by the app and in the terminal in
+  either order, and one interrupt reply settling all three), `task-asks`
+  (the cockpit's half, 163–166: 163 a task's ask held for the app with no
+  terminal attached, its `task`, the session `idle` → `waiting` → `idle`,
+  allowed and denied; 164 a terminal attached through the cockpit as it
+  opens, attached while it is held (the ask given again `terminal`), and
+  detached after; 165 `interrupt` beside a task's ask held (one Esc,
+  `waiting`), shown (refused `wrong-state`, no key), alone
+  (`nothing-to-interrupt`), and `end` with one shown; 166 a task's form
+  under `elicitations: 'app'` held, under `'terminal'` shown at once).
 - **A behavior that does not hold is a finding**: the test keeps stating the
   behavior and fails; it is never bent to pass.
 - **A test is written with `test/contract/harness.ts`**:

@@ -602,3 +602,125 @@ describe('the asks once the cockpit closed', () => {
     expect(settled.seen).toEqual([]);
   });
 });
+
+describe('who can answer, changed', () => {
+  it('changes a pending ask to answerable in the terminal only, in place: same id, same place among the pending', () => {
+    const { asks } = registry();
+    const first = asks.open('k1', LIST, connection().answering);
+    const changed = asks.open('k1', WRITE, connection().answering);
+    const last = asks.open('k1', QUESTION, connection().answering);
+
+    expect(asks.changeAnswering(changed.id, TERMINAL_ONLY)).toBe(true);
+
+    const pending = asks.pending('k1');
+    expect(pending.map((ask) => ask.id)).toEqual([first.id, changed.id, last.id]);
+    expect(pending[1]).toEqual({ ...changed, answerable: 'terminal' });
+  });
+
+  it("gives the changed ask again, once, to the followers of its key and of '*'; a follower started after gets it in its snapshot", () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', LIST, connection().answering);
+    const ofKey = collector<Ask>();
+    const ofAll = collector<Ask>();
+    const ofOther = collector<Ask>();
+    asks.follow('k1', ofKey.handler);
+    asks.follow('*', ofAll.handler);
+    asks.follow('k2', ofOther.handler);
+
+    asks.changeAnswering(ask.id, TERMINAL_ONLY);
+    const later = collector<Ask>();
+    asks.follow('k1', later.handler);
+
+    const changed = { ...ask, answerable: 'terminal' };
+    expect(ofKey.seen).toEqual([ask, changed]);
+    expect(ofAll.seen).toEqual([ask, changed]);
+    expect(ofOther.seen).toEqual([]);
+    expect(later.seen).toEqual([changed]);
+  });
+
+  it('freezes the changed ask anew', () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', LIST, connection().answering);
+    const followed = collector<Ask>();
+    asks.follow('k1', followed.handler);
+
+    asks.changeAnswering(ask.id, TERMINAL_ONLY);
+
+    const changed = followed.seen[1] as PermissionAsk;
+    expect(() => {
+      (changed as { answerable: string }).answerable = 'app';
+    }).toThrow(TypeError);
+    expect(Object.isFrozen(changed.input)).toBe(true);
+  });
+
+  it('refuses an answer terminal-only after the change, the old hand-off never called', async () => {
+    const { asks } = registry();
+    const held = connection();
+    const ask = asks.open('k1', LIST, held.answering);
+
+    asks.changeAnswering(ask.id, TERMINAL_ONLY);
+
+    expect(await refusal(asks.answer(ask.id, { allow: true }))).toEqual({
+      name: 'CockpitError',
+      code: 'terminal-only',
+      id: ask.id,
+    });
+    expect(held.handed).toEqual([]);
+  });
+
+  it.each([
+    [
+      'an unknown id',
+      (asks: Asks) => {
+        asks.open('k1', LIST, connection().answering);
+        return 'no-such-id';
+      },
+    ],
+    [
+      'a settled ask',
+      (asks: Asks) => {
+        const ask = asks.open('k1', LIST, connection().answering);
+        asks.settle(ask.id, 'terminal');
+        return ask.id;
+      },
+    ],
+    [
+      'an ask already answerable in the terminal only',
+      (asks: Asks) => asks.open('k1', LIST, TERMINAL_ONLY).id,
+    ],
+  ])('changes nothing and tells nobody for %s', (_case, idOf) => {
+    const { asks } = registry();
+    const id = idOf(asks);
+    const followed = collector<Ask>();
+    asks.follow('*', followed.handler);
+    followed.seen.length = 0;
+
+    expect(asks.changeAnswering(id, TERMINAL_ONLY)).toBe(false);
+    expect(followed.seen).toEqual([]);
+  });
+
+  it('settles the changed ask once, told once', () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', LIST, connection().answering);
+    const settled = collector<AskSettled>();
+    asks.on('settled', settled.handler);
+    asks.changeAnswering(ask.id, TERMINAL_ONLY);
+
+    expect(asks.settle(ask.id, 'terminal')).toBe(true);
+    expect(asks.settle(ask.id, 'terminal')).toBe(false);
+    expect(settled.seen).toEqual([{ id: ask.id, key: 'k1', by: 'terminal' }]);
+  });
+
+  it('tells nobody once the cockpit closed', () => {
+    const { asks } = registry();
+    const ask = asks.open('k1', LIST, connection().answering);
+    const followed = collector<Ask>();
+    asks.follow('*', followed.handler);
+    followed.seen.length = 0;
+
+    asks.close();
+    asks.changeAnswering(ask.id, TERMINAL_ONLY);
+
+    expect(followed.seen).toEqual([]);
+  });
+});

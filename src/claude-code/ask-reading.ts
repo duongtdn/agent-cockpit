@@ -1,11 +1,12 @@
 import type { AskContent, AskOfCall, DriverEvent, HookOutcome } from '../server/driver.js';
-import type { Question, QuestionOption } from '../shared/ask.js';
+import type { AskingTask, Question, QuestionOption } from '../shared/ask.js';
 import {
   elicitationAnswered,
   elicitationAsked,
   elicitationsGivenUp,
   type OpenElicitation,
 } from './elicitation-reading.js';
+import { endsTheProcess, startsAProcess } from './process-hooks.js';
 
 /** The tool by which the agent asks a person questions. */
 const QUESTION_TOOL = 'AskUserQuestion';
@@ -49,11 +50,13 @@ const ASKS_THROUGH_ITS_HOOK = 'default';
 const NOTHING: HookOutcome = { events: [] };
 
 /**
- * A tool call of the session's own, from its `PreToolUse` until its
- * `PostToolUse` or `PostToolUseFailure`.
+ * A tool call of the session's own or of a background task's, from its
+ * `PreToolUse` until its `PostToolUse` or `PostToolUseFailure`.
  */
 interface Call extends ToolCall {
   readonly id: unknown;
+  /** When it came among every call and elicitation of the session: what ties an elicitation to the earliest. */
+  readonly arrival: number;
   readonly promptId: unknown;
   /** Whether the agent may ask about it in its terminal alone, by the mode it was called in. */
   readonly askableInTerminal: boolean;
@@ -73,19 +76,35 @@ interface OpenAsk {
   readonly callId: unknown;
 }
 
-/** A session's unfinished calls, open asks and open elicitations, each in arrival order. */
+/**
+ * The unfinished calls, open asks and open elicitations of a turn, each in
+ * arrival order: the session's own turn, or a background task's, named.
+ */
 interface Turn {
   calls: Call[];
   asks: OpenAsk[];
   elicitations: OpenElicitation[];
+  /** The background task whose turn it is; none for the session's own. */
+  readonly task?: AskingTask;
+}
+
+/** A session's turns: its own, and each background task's, by the task's id. */
+interface SessionTurns {
+  readonly own: Turn;
+  readonly tasks: Map<string, Turn>;
 }
 
 /**
- * Reads a hook of a session's own (no background task's) for its asks:
- * the ask it opens, and the events that settle one or open one in the
- * terminal.
+ * Reads a hook of a session for its asks: the ask it opens, and the events
+ * that settle one or open one in the terminal. A hook of a background
+ * task's (it carries the task's `agent_id`) is read in that task's turn,
+ * the task given; one of the session's own with none.
  */
-export type AskReader = (key: string, payload: Record<string, unknown>) => HookOutcome;
+export type AskReader = (
+  key: string,
+  payload: Record<string, unknown>,
+  task?: AskingTask,
+) => HookOutcome;
 
 /**
  * Makes a reader of a driver's asks, which keeps, for each session, its
@@ -101,72 +120,111 @@ export type AskReader = (key: string, payload: Record<string, unknown>) => HookO
  * it was asked with (the answers added, the plan left out): its id alone
  * tells it.
  *
- * An MCP server's input request (`Elicitation`) is tied to the oldest
- * unfinished call of its server not tied yet, which its hook does not
- * name: a person's answer in the terminal (`ElicitationResult`) settles
- * the oldest open one of its server (in URL mode, the one of its id), its
- * call's end one it is still open on — the server gave up.
+ * An MCP server's input request (`Elicitation`) is tied to the
+ * earliest-arrived unfinished call of its server not tied yet, among the
+ * session's own calls and every background task's, which its hook does not
+ * name (a task's carries no `agent_id`): the ask is that call's turn's, a
+ * task's when the call is. A person's answer in the terminal
+ * (`ElicitationResult`) settles the earliest open one of its server (in
+ * URL mode, the one of its id), its call's end one it is still open on —
+ * the server gave up.
+ *
+ * A background task's hooks are read in a turn of the task's own, until
+ * its batch ends (`PostToolBatch`), it stops (`SubagentStop`), the
+ * session's own `Stop` lists background tasks without it (stopped in the
+ * terminal), or the process ends: its permission opens an ask naming the
+ * task, which its terminal shows only once let go; its call's end settles
+ * it; its batch's end tells the task's batch ended.
  *
  * @returns The reader: for a hook, the ask it opens (a permission, a
- * question or a plan of the session's own, on its `PermissionRequest`; a
- * question in `dontAsk`, on its `PreToolUse`; an input request, on its
+ * question or a plan, on its `PermissionRequest`; a question of the
+ * session's own in `dontAsk`, on its `PreToolUse`; an input request, on its
  * `Elicitation`) and the events it tells (`call-finished`, `batch-ended`,
  * `asked-in-terminal`, `ask-settled`); none for any other hook.
  */
 export function createAskReader(): AskReader {
-  const turns = new Map<string, Turn>();
-  let refsMade = 0;
-  const newRef: RefMaker = () => {
-    refsMade += 1;
-    return `call-${refsMade}`;
+  const sessions = new Map<string, SessionTurns>();
+  let made = 0;
+  const next = () => {
+    made += 1;
+    return made;
   };
+  const numbers: Numbers = { ref: () => `call-${next()}`, arrival: next };
 
-  return (key, payload) => {
-    const turn = turns.get(key) ?? { calls: [], asks: [], elicitations: [] };
-    const outcome = read(turn, payload, newRef);
-    const empty =
-      turn.calls.length === 0 && turn.asks.length === 0 && turn.elicitations.length === 0;
-    if (empty) turns.delete(key);
-    else turns.set(key, turn);
+  return (key, payload, task) => {
+    const turns = sessions.get(key) ?? { own: emptyTurn(), tasks: new Map<string, Turn>() };
+    const outcome =
+      task === undefined
+        ? readOwn(turns, payload, numbers)
+        : readTasks(turns, task, payload, numbers);
+    for (const [id, turn] of turns.tasks) if (isEmpty(turn)) turns.tasks.delete(id);
+    if (isEmpty(turns.own) && turns.tasks.size === 0) sessions.delete(key);
+    else sessions.set(key, turns);
     return outcome;
   };
 }
 
-/** Gives a reference no ask of the reader had. */
-type RefMaker = () => string;
+/** Gives what tells a reader's asks and arrivals apart: a reference no ask had, and the next arrival. */
+interface Numbers {
+  readonly ref: () => string;
+  readonly arrival: () => number;
+}
+
+function emptyTurn(task?: AskingTask): Turn {
+  const turn = { calls: [], asks: [], elicitations: [] };
+  return task === undefined ? turn : { ...turn, task };
+}
+
+function isEmpty(turn: Turn): boolean {
+  return turn.calls.length === 0 && turn.asks.length === 0 && turn.elicitations.length === 0;
+}
+
+/** Every turn of a session, its own first: those an elicitation may be tied to. */
+function everyTurn(turns: SessionTurns): Turn[] {
+  return [turns.own, ...turns.tasks.values()];
+}
 
 /** Opens an ask about a call: its identity and id, and the ask as the driver read it, but its reference. */
 function openAsk(
   turn: Turn,
   call: Pick<Call, 'identity' | 'id'>,
   how: Omit<AskOfCall, 'ref'>,
-  newRef: RefMaker,
+  numbers: Numbers,
 ): AskOfCall {
-  const ref = newRef();
+  const ref = numbers.ref();
   turn.asks.push({ ref, identity: call.identity, callId: call.id });
   return { ref, ...how };
 }
 
-function read(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): HookOutcome {
+/** Reads a hook of the session's own, in its own turn; the turns of a process gone are forgotten. */
+function readOwn(
+  turns: SessionTurns,
+  payload: Record<string, unknown>,
+  numbers: Numbers,
+): HookOutcome {
+  const turn = turns.own;
   switch (payload.hook_event_name) {
     case 'PreToolUse':
-      return callStarted(turn, payload, newRef);
+      return callStarted(turn, payload, numbers);
     case 'PermissionRequest':
-      return permissionAsked(turn, payload, newRef);
+      return permissionAsked(turn, payload, numbers);
     case 'Elicitation':
-      return elicitationAsked(turn, payload, newRef());
+      return elicitationAsked(everyTurn(turns), payload, numbers.ref(), numbers.arrival());
     case 'ElicitationResult':
-      return elicitationAnswered(turn, payload);
+      return elicitationAnswered(everyTurn(turns), payload);
     case 'PostToolUse':
     case 'PostToolUseFailure':
       return callFinished(turn, payload);
     case 'Notification':
-      return notified(turn, payload, newRef);
+      return notified(turn, payload, numbers);
     case 'PostToolBatch':
       // The next batch's calls come only after this hook's reply: whatever is open is this batch's.
       forget(turn);
       return { events: [{ type: 'batch-ended' }] };
     case 'Stop':
+      forgetTasksNotListed(turns, payload.background_tasks);
+      forget(turn);
+      return NOTHING;
     case 'StopFailure':
     case 'UserPromptSubmit':
     case 'SessionStart':
@@ -174,20 +232,63 @@ function read(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): H
       // A plain "No", an Esc or an interruption ends a turn with no hook for its calls; a turn
       // may follow with no UserPromptSubmit, whose identical call an entry left would absorb.
       forget(turn);
+      if (startsAProcess(payload) || endsTheProcess(payload)) turns.tasks.clear();
       return NOTHING;
     default:
       return NOTHING;
   }
 }
 
-function callStarted(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): HookOutcome {
+/** Reads a hook of a background task's, in the task's own turn. */
+function readTasks(
+  turns: SessionTurns,
+  task: AskingTask,
+  payload: Record<string, unknown>,
+  numbers: Numbers,
+): HookOutcome {
+  const turn = turns.tasks.get(task.id) ?? emptyTurn(task);
+  turns.tasks.set(task.id, turn);
+  switch (payload.hook_event_name) {
+    case 'PreToolUse':
+      callStarted(turn, payload, numbers);
+      return NOTHING;
+    case 'PermissionRequest':
+      return permissionAsked(turn, payload, numbers);
+    case 'PostToolUse':
+    case 'PostToolUseFailure':
+      return callFinished(turn, payload);
+    case 'PostToolBatch':
+      turns.tasks.delete(task.id);
+      return { events: [{ type: 'batch-ended', task: task.id }] };
+    case 'SubagentStop':
+      turns.tasks.delete(task.id);
+      return NOTHING;
+    default:
+      return NOTHING;
+  }
+}
+
+/**
+ * Forgets the turn of each background task the session's own `Stop` no
+ * longer lists: one the person stopped in the terminal tells nothing else.
+ * Nothing when it lists none at all.
+ */
+function forgetTasksNotListed(turns: SessionTurns, listed: unknown): void {
+  if (!Array.isArray(listed)) return;
+  const running = new Set(listed.map((entry) => (isRecord(entry) ? entry.id : undefined)));
+  for (const id of [...turns.tasks.keys()]) if (!running.has(id)) turns.tasks.delete(id);
+}
+
+function callStarted(turn: Turn, payload: Record<string, unknown>, numbers: Numbers): HookOutcome {
   const started = toolCall(payload);
   if (started === undefined) return NOTHING;
   const call: Call = {
     ...started,
     id: payload.tool_use_id,
+    arrival: numbers.arrival(),
     promptId: payload.prompt_id,
-    askableInTerminal: payload.permission_mode !== ASKS_THROUGH_ITS_HOOK,
+    // No Notification names a task: its calls are never asked about in the terminal alone.
+    askableInTerminal: turn.task === undefined && payload.permission_mode !== ASKS_THROUGH_ITS_HOOK,
     asked: false,
     server: isRecord(payload.mcp_server) ? payload.mcp_server.name : undefined,
     elicited: false,
@@ -201,13 +302,13 @@ function callStarted(turn: Turn, payload: Record<string, unknown>, newRef: RefMa
   // Asked on this hook: its Notification is no permission asked in the terminal.
   call.asked = true;
   const held: HeldRequest = { hook: 'PreToolUse', input: started.input };
-  return { events: [], ask: openAsk(turn, call, { content, interrupt: 'keys', held }, newRef) };
+  return { events: [], ask: openAsk(turn, call, { content, interrupt: 'keys', held }, numbers) };
 }
 
 function permissionAsked(
   turn: Turn,
   payload: Record<string, unknown>,
-  newRef: RefMaker,
+  numbers: Numbers,
 ): HookOutcome {
   const asked = toolCall(payload);
   if (asked === undefined) return NOTHING;
@@ -221,10 +322,14 @@ function permissionAsked(
   if (content === undefined) return NOTHING;
   const held: HeldRequest = { hook: 'PermissionRequest', input: asked.input };
   const about = { identity: asked.identity, id: call?.id };
-  return {
-    events: [],
-    ask: openAsk(turn, about, { content, interrupt: 'reply', held }, newRef),
-  };
+  const how: Omit<AskOfCall, 'ref'> = { content, interrupt: 'reply', held };
+  const { task } = turn;
+  // A task's ask shows in its terminal only once its request is let go.
+  const ofItsTask =
+    task === undefined
+      ? how
+      : { ...how, content: { ...content, task }, letGo: { interrupt: 'keys' } as const };
+  return { events: [], ask: openAsk(turn, about, ofItsTask, numbers) };
 }
 
 function callFinished(turn: Turn, payload: Record<string, unknown>): HookOutcome {
@@ -243,7 +348,7 @@ function callFinished(turn: Turn, payload: Record<string, unknown>): HookOutcome
   return { events: [...events, ...elicitationsGivenUp(turn, id)] };
 }
 
-function notified(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker): HookOutcome {
+function notified(turn: Turn, payload: Record<string, unknown>, numbers: Numbers): HookOutcome {
   if (!ASKING_NOTIFICATIONS.includes(payload.notification_type)) return NOTHING;
   // A held ask's notice comes as a dialog's would: a call running in default mode is no ask.
   const call = turn.calls.find((each) => !each.asked && each.askableInTerminal);
@@ -253,7 +358,7 @@ function notified(turn: Turn, payload: Record<string, unknown>, newRef: RefMaker
   if (content === undefined) return NOTHING;
   const event: DriverEvent = {
     type: 'asked-in-terminal',
-    ask: openAsk(turn, call, { content, interrupt: 'keys' }, newRef),
+    ask: openAsk(turn, call, { content, interrupt: 'keys' }, numbers),
   };
   return { events: [event] };
 }

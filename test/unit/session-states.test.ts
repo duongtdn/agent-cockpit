@@ -4,9 +4,13 @@ import {
   asksSettledBy,
   courseAfter,
   courseAsked,
+  courseLetGo,
   courseSettled,
+  courseTaskAsked,
   courseWithdrawn,
+  ownTurnOf,
   type SessionCourse,
+  tasksKnown,
 } from '../../src/server/sessions/session-states.ts';
 import type { BackgroundTask, IdleSession, Session } from '../../src/shared/session.ts';
 
@@ -662,9 +666,198 @@ describe('a session whose agent asks a person', () => {
     ['the turn’s end', { type: 'turn-ended', lastMessage: 'Done.' }, idle],
     ['the turn’s failure', overloaded, failed],
     ['the interruption', { type: 'interrupted' }, { key: KEY, state: 'idle', since: BEFORE }],
-  ])('is idle after %s', (_, event, after) => {
-    const asked = courseAsked({ session: busy }, ask, NOW);
-    expect(courseAfter(asked, event, true, LATER).session).toEqual({ ...after, since: LATER });
+  ])(
+    'stays waiting through %s while its ask is still listed, idle beneath; idle from the ask’s settlement',
+    (_, event, after) => {
+      const asked = courseAsked({ session: busy }, ask, NOW);
+      const over = courseAfter(asked, event, true, LATER);
+      const SETTLED = '2026-11-26T10:10:00.000Z';
+
+      expect(over.session).toBe(asked.session);
+      expect(over.beneath).toEqual({ ...after, since: LATER });
+      expect(courseSettled(over, ['ask-1'], SETTLED).session).toEqual({ ...after, since: SETTLED });
+    },
+  );
+
+  it("has its own turn beneath: busy as it was, or busy from then with an idle session's tasks set aside", () => {
+    expect(courseAsked({ session: busy }, ask, NOW).beneath).toEqual(busy);
+    const fromIdle = courseAsked({ session: idleWithTasks }, ask, NOW);
+    expect(fromIdle.beneath).toEqual({ key: KEY, state: 'busy', since: NOW });
+    expect(tasksAfterInterrupt(fromIdle)).toEqual([reviewer, tests]);
+  });
+
+  it('waiting on a start-up dialog, has nothing beneath: settled, back to the dialog alone', () => {
+    const asked = courseAsked({ session: waiting }, ask, NOW);
+
+    expect('beneath' in asked).toBe(false);
+    expect(courseSettled(asked, ['ask-1'], LATER).session).toEqual(waiting);
+  });
+});
+
+describe("a session beside a background task's ask", () => {
+  const taskAsk = { kind: 'ask', id: 'ask-t' } as const;
+  const ownAsk = { kind: 'ask', id: 'ask-1' } as const;
+  const isTasks = (id: string) => id === 'ask-t';
+  const LATER = '2026-11-26T10:09:00.000Z';
+  const SETTLED = '2026-11-26T10:10:00.000Z';
+
+  it('waits on it from an idle session, which stays beneath as it was: its last message, its tasks', () => {
+    const asked = courseTaskAsked({ session: idleWithTasks }, taskAsk, NOW);
+
+    expect(asked.session).toEqual({ key: KEY, state: 'waiting', since: NOW, pending: [taskAsk] });
+    expect(asked.beneath).toEqual(idleWithTasks);
+  });
+
+  it('waits on it from a busy session, busy beneath; from a waiting one, listed after, since and beneath kept', () => {
+    expect(courseTaskAsked({ session: busy }, taskAsk, NOW).beneath).toEqual(busy);
+    const own = courseAsked({ session: busy }, ownAsk, NOW);
+    const both = courseTaskAsked(own, taskAsk, LATER);
+
+    expect(both.session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [ownAsk, taskAsk],
+    });
+    expect(both.beneath).toEqual(own.beneath);
+  });
+
+  it.each<[string, Session, DriverEvent, Session]>([
+    [
+      'the turn’s end',
+      busy,
+      { type: 'turn-ended', lastMessage: 'Done.' },
+      { ...idle, since: LATER },
+    ],
+    ['the turn’s failure', busy, overloaded, { ...failed, since: LATER }],
+    ['an interruption', busy, { type: 'interrupted' }, { key: KEY, state: 'idle', since: LATER }],
+    ['a prompt taken', idle, { type: 'prompt-taken' }, { key: KEY, state: 'busy', since: LATER }],
+    ['a call', idle, { type: 'working' }, { key: KEY, state: 'busy', since: LATER }],
+    [
+      'a compaction begun',
+      idle,
+      { type: 'compaction-began' },
+      { key: KEY, state: 'busy', since: LATER },
+    ],
+    [
+      'the tasks listed',
+      idle,
+      { type: 'tasks', running: [helper] },
+      { ...idle, backgroundTasks: [helper] },
+    ],
+    [
+      'a task started',
+      idle,
+      { type: 'task-started', task: helper },
+      { ...idle, backgroundTasks: [helper] },
+    ],
+    [
+      'a task finished',
+      idleWithTasks,
+      { type: 'task-finished', id: 'a1' },
+      { ...idle, backgroundTasks: [tests] },
+    ],
+  ])(
+    'stays the same waiting through %s of its own turn, which moves beneath',
+    (_, session, event, after) => {
+      const asked = courseTaskAsked({ session }, taskAsk, NOW);
+      const moved = courseAfter(asked, event, true, LATER);
+
+      expect(moved.session).toBe(asked.session);
+      expect(moved.beneath).toEqual(after);
+    },
+  );
+
+  it('is what was beneath once its last ask settles, since then: an idle session’s last message, error and tasks kept', () => {
+    const fromIdle = courseTaskAsked({ session: idleWithTasks }, taskAsk, NOW);
+    const fromFailed = courseTaskAsked({ session: failed }, taskAsk, NOW);
+    const fromBusy = courseTaskAsked({ session: busy }, taskAsk, NOW);
+
+    const settled = courseSettled(fromIdle, ['ask-t'], SETTLED);
+    expect(settled.session).toEqual({ ...idleWithTasks, since: SETTLED });
+    expect('beneath' in settled).toBe(false);
+    expect(courseSettled(fromFailed, ['ask-t'], SETTLED).session).toEqual({
+      ...failed,
+      since: SETTLED,
+    });
+    expect(courseSettled(fromBusy, ['ask-t'], SETTLED).session).toEqual({
+      ...busy,
+      since: SETTLED,
+    });
+  });
+
+  it('lists those left once some settle, beneath unchanged', () => {
+    const both = courseTaskAsked(courseAsked({ session: busy }, ownAsk, NOW), taskAsk, NOW);
+    const settled = courseSettled(both, ['ask-1'], LATER);
+
+    expect(settled.session).toEqual({ key: KEY, state: 'waiting', since: NOW, pending: [taskAsk] });
+    expect(settled.beneath).toEqual(both.beneath);
+  });
+
+  it('puts its own turn in a turn when an own ask comes beside a task’s over an idle session: busy beneath, its tasks set aside', () => {
+    const onIdle = courseTaskAsked({ session: idleWithTasks }, taskAsk, NOW);
+    const both = courseAsked(onIdle, ownAsk, LATER);
+
+    expect(both.session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [taskAsk, ownAsk],
+    });
+    expect(both.beneath).toEqual({ key: KEY, state: 'busy', since: LATER });
+    expect(tasksAfterInterrupt(both)).toEqual([reviewer, tests]);
+  });
+
+  it("gives its own turn's view with a task's asks set aside", () => {
+    const own = courseAsked({ session: busy }, ownAsk, NOW);
+    const onDialog = courseTaskAsked({ session: waiting }, taskAsk, NOW);
+    const onTasksAlone = courseTaskAsked({ session: idle }, taskAsk, NOW);
+
+    expect(ownTurnOf({ session: busy }, isTasks)).toBe(busy);
+    expect(ownTurnOf(courseTaskAsked(own, taskAsk, NOW), isTasks)).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [ownAsk],
+    });
+    expect(ownTurnOf(onDialog, isTasks)).toEqual(waiting);
+    expect(ownTurnOf(onTasksAlone, isTasks)).toEqual(idle);
+  });
+
+  it('hands an ask to the terminal in its place, since and beneath kept; an id it does not list changes nothing', () => {
+    const listed = courseAsked(
+      courseTaskAsked(courseAsked({ session: busy }, ownAsk, NOW), taskAsk, NOW),
+      { kind: 'terminal', id: 'ask-2' },
+      NOW,
+    );
+
+    const handed = courseLetGo(listed, 'ask-t');
+
+    expect(handed.session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [ownAsk, { kind: 'terminal', id: 'ask-t' }, { kind: 'terminal', id: 'ask-2' }],
+    });
+    expect(handed.beneath).toEqual(listed.beneath);
+    expect(courseLetGo(listed, 'ask-9')).toBe(listed);
+  });
+
+  it('stays waiting when the screen shows its own turn’s prompt withdrawn, idle beneath', () => {
+    const asked = courseTaskAsked({ session: busy }, taskAsk, NOW);
+    const withdrawn = courseWithdrawn(asked, LATER);
+
+    expect(withdrawn.session).toBe(asked.session);
+    expect(withdrawn.beneath).toEqual({ key: KEY, state: 'idle', since: LATER });
+  });
+
+  it("knows the tasks of what is beneath: an idle session's listed, a busy one's set aside", () => {
+    expect(tasksKnown(courseTaskAsked({ session: idleWithTasks }, taskAsk, NOW))).toEqual([
+      reviewer,
+      tests,
+    ]);
+    const turn = courseAfter({ session: idleWithTasks }, { type: 'prompt-taken' }, true, NOW);
+    expect(tasksKnown(courseTaskAsked(turn, taskAsk, NOW))).toEqual([reviewer, tests]);
   });
 });
 
@@ -739,6 +932,7 @@ describe('what settles every pending ask of the session', () => {
 
   it.each<[DriverEvent, 'terminal' | 'cancelled' | undefined]>([
     [{ type: 'batch-ended' }, 'terminal'],
+    [{ type: 'batch-ended', task: 'a1' }, undefined],
     [{ type: 'turn-ended' }, 'terminal'],
     [overloaded, 'terminal'],
     [{ type: 'interrupted', at: NOW }, 'cancelled'],
@@ -753,8 +947,9 @@ describe('what settles every pending ask of the session', () => {
   });
 });
 
-/** The tasks an interruption of the course's turn lists: those it set aside. */
+/** The tasks an interruption of the course's own turn lists: those it set aside. */
 function tasksAfterInterrupt(course: SessionCourse): readonly BackgroundTask[] | undefined {
-  const after = courseAfter(course, { type: 'interrupted' }, true, NOW).session;
+  const interrupted = courseAfter(course, { type: 'interrupted' }, true, NOW);
+  const after = interrupted.beneath ?? interrupted.session;
   return after.state === 'idle' ? after.backgroundTasks : undefined;
 }

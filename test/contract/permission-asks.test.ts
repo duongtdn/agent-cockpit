@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import type { Ask } from '../../src/shared/ask.ts';
 import type { AgentSession } from '../support/agent-session.ts';
@@ -12,10 +12,12 @@ import {
   askAt,
   askingCockpit,
   eventsRead,
+  filesIn,
   hooksOf,
   hooksPortOf,
   markersIn,
   noHookLeftOpen,
+  outsideFolder,
   permissionsIn,
   settlementOf,
   turnEnded,
@@ -68,22 +70,6 @@ function settingsFiles(cockpit: ContractCockpit): Record<string, string | null> 
   return Object.fromEntries(
     files.map((file) => [file, existsSync(file) ? readFileSync(file, 'utf8') : null]),
   );
-}
-
-/** A folder beside the work folder, inside the run's root, where reading asks. */
-function outsideFolder(cockpit: ContractCockpit): string {
-  const outside = join(dirname(cockpit.workFolder), 'outside');
-  mkdirSync(outside, { recursive: true });
-  return outside;
-}
-
-/** Writes files into a folder, each holding a line of its own name, giving their paths. */
-function filesIn(folder: string, ...names: string[]): string[] {
-  return names.map((name) => {
-    const file = join(folder, name);
-    writeFileSync(file, `${name} read\n`);
-    return file;
-  });
 }
 
 /**

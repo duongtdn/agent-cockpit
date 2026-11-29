@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { expect } from 'vitest';
 import type { Ask, AskSettled, PermissionAsk } from '../../src/shared/ask.ts';
 import type { Session } from '../../src/shared/session.ts';
@@ -184,4 +185,20 @@ export function permissionsIn(seen: AsksSeen): PermissionAsk[] {
 /** The asks an app was told and not told settled since, in order. */
 export function pendingIn(seen: AsksSeen): Ask[] {
   return seen.asks.filter((ask) => !seen.settled.some((settled) => settled.id === ask.id));
+}
+
+/** A folder beside the work folder, inside the run's root, where reading asks. */
+export function outsideFolder(cockpit: ContractCockpit): string {
+  const outside = join(dirname(cockpit.workFolder), 'outside');
+  mkdirSync(outside, { recursive: true });
+  return outside;
+}
+
+/** Writes files into a folder, each holding a line of its own name, giving their paths. */
+export function filesIn(folder: string, ...names: string[]): string[] {
+  return names.map((name) => {
+    const file = join(folder, name);
+    writeFileSync(file, `${name} read\n`);
+    return file;
+  });
 }

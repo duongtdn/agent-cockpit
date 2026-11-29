@@ -8,6 +8,17 @@
  */
 
 /**
+ * A background task that asked a person. Not exported from the package's
+ * entry points: an app reads it as an ask's `task`.
+ */
+export interface AskingTask {
+  /** Its id, as the session's `backgroundTasks` names it. */
+  readonly id: string;
+  /** Its type, as the agent names it (`''` when the agent gives none). */
+  readonly type: string;
+}
+
+/**
  * The agent asks whether it may run a tool: its permission dialog. The app
  * draws it from these fields alone and answers it with a
  * {@link PermissionAnswer}.
@@ -30,6 +41,11 @@ export interface PermissionAsk {
    * terminal (`'terminal'`), the app's answer then refused `terminal-only`.
    */
   readonly answerable: 'app' | 'terminal';
+  /**
+   * The background task that asked (see {@link AskingTask}). Absent for an
+   * ask of the session's own.
+   */
+  readonly task?: AskingTask;
   /** When the ask opened, an ISO 8601 time. */
   readonly since: string;
 }
@@ -70,6 +86,8 @@ export interface QuestionAsk {
   readonly questions: readonly Question[];
   /** Who can answer it: as {@link PermissionAsk.answerable}. */
   readonly answerable: 'app' | 'terminal';
+  /** The background task that asked: as {@link PermissionAsk.task}. */
+  readonly task?: AskingTask;
   /** When the ask opened, an ISO 8601 time. */
   readonly since: string;
 }
@@ -89,6 +107,8 @@ export interface PlanAsk {
   readonly plan: string;
   /** Who can answer it: as {@link PermissionAsk.answerable}. */
   readonly answerable: 'app' | 'terminal';
+  /** The background task that asked: as {@link PermissionAsk.task}. */
+  readonly task?: AskingTask;
   /** When the ask opened, an ISO 8601 time. */
   readonly since: string;
 }
@@ -184,6 +204,8 @@ export interface InputAsk {
   readonly url?: string;
   /** Who can answer it: as {@link PermissionAsk.answerable}. */
   readonly answerable: 'app' | 'terminal';
+  /** The background task that asked: as {@link PermissionAsk.task}. */
+  readonly task?: AskingTask;
   /** When the ask opened, an ISO 8601 time. */
   readonly since: string;
 }

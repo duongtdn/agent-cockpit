@@ -150,6 +150,28 @@ export class Asks {
   }
 
   /**
+   * Changes who can answer a pending ask, in place: its `answerable` and
+   * its hand-off. The ask, frozen anew with the new `answerable`, keeps its
+   * place among the pending, and is given again to the followers of its
+   * key (and of `'*'`). After a change to `'terminal'`, an answer is
+   * refused `terminal-only` and the old hand-off is never called.
+   *
+   * @param id - The ask's id.
+   * @param answering - Who can answer it from now on.
+   * @returns Whether it changed one: false for an ask unknown or settled,
+   * or one already answerable by `answering.answerable`.
+   */
+  changeAnswering(id: string, answering: Answering): boolean {
+    const pending = this.#pending.get(id);
+    if (pending === undefined || pending.ask.answerable === answering.answerable) return false;
+    const ask: Ask = deepFrozen({ ...pending.ask, answerable: answering.answerable });
+    // A Map keeps a replaced value in its place: the order the asks opened.
+    this.#pending.set(id, { ask, answering });
+    if (!this.#closed) this.#tellFollowers(ask);
+    return true;
+  }
+
+  /**
    * The pending asks of a key, or of every key.
    *
    * @param scope - The unit of work's key, or `'*'` for every one.

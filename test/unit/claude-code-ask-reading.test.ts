@@ -107,13 +107,6 @@ describe('which PermissionRequests open an ask', () => {
     expect(read(bashAsked()).ask).toMatchObject({ content: { tool: 'Bash' } });
   });
 
-  it("a background task's opens nothing: it carries its agent_id", () => {
-    const asked = tasksAsk();
-    read(started(asked, 'toolu_1'));
-
-    expect(read(asked)).toEqual({ events: [] });
-  });
-
   it('each ask has a reference of its own', () => {
     const refs = ['r1.txt', 'r2.txt', 'r3.txt'].map((file) => askOf(readOf(file)).ref);
 
@@ -229,10 +222,6 @@ describe('an ask settled by its call', () => {
 describe('the end of a batch', () => {
   it("PostToolBatch of the session's own: the batch ended", () => {
     expect(read(batchEnded()).events).toEqual([{ type: 'batch-ended' }]);
-  });
-
-  it("PostToolBatch of a background task's tells nothing", () => {
-    expect(read(recordedPayload('PostToolBatch', (each) => 'agent_id' in each)).events).toEqual([]);
   });
 
   it("a batch's asks end with it: a twin of the next batch settles its own ask", () => {
@@ -513,13 +502,6 @@ describe("a question's and a plan's PermissionRequest", () => {
   );
 
   it.each([questionAsked, planAsked])(
-    "a background task's opens nothing: it carries its agent_id: %#",
-    (asked) => {
-      expect(read({ ...asked(), agent_id: tasksAsk().agent_id })).toEqual({ events: [] });
-    },
-  );
-
-  it.each([questionAsked, planAsked])(
     "its ask is stopped by the interrupt reply, the hook's request noted for the answer: %#",
     (asked) => {
       const payload = asked();
@@ -601,5 +583,239 @@ describe('a question in dontAsk, held on its PreToolUse', () => {
   it('a question it cannot read opens no ask', () => {
     const pre = { ...questionStarted('dontAsk'), tool_input: { questions: [] } };
     expect(read(pre).ask).toBeUndefined();
+  });
+});
+
+/** The background task's call a task's permission is about: its `PreToolUse`, of the task's own. */
+function tasksCallStarted(asked: Payload, callId: string): Payload {
+  const { tool_name, tool_input, prompt_id, agent_id, agent_type } = asked;
+  const pre = recordedPayload(
+    'PreToolUse',
+    (each) => each.tool_name === 'Bash' && 'agent_id' in each,
+  );
+  return { ...pre, tool_name, tool_input, prompt_id, tool_use_id: callId, agent_id, agent_type };
+}
+
+/** The hook that tells a background task's call ran (`PostToolUse`) or failed (`PostToolUseFailure`). */
+function tasksCallFinished(
+  call: Payload,
+  event: 'PostToolUse' | 'PostToolUseFailure' = 'PostToolUse',
+): Payload {
+  const { agent_id, agent_type } = call;
+  return { ...finished(call, event), agent_id, agent_type };
+}
+
+/** A background task's permission, of the task named. */
+function asTask(asked: Payload, agentId: string): Payload {
+  return { ...asked, agent_id: agentId };
+}
+
+const tasksBatchRan = () =>
+  recordedPayload('PostToolBatch', (each) => 'agent_id' in each && !denied(each));
+const tasksBatchDenied = () =>
+  recordedPayload('PostToolBatch', (each) => 'agent_id' in each && denied(each));
+
+/** Whether a `PostToolBatch` lists a call the person or the hook denied. */
+function denied(batch: Readonly<Payload>): boolean {
+  return JSON.stringify(batch.tool_calls).includes('denied');
+}
+
+/** The session's own `Stop`, listing these background subagents as running. */
+function stopListing(...ids: string[]): Payload {
+  const stop = recordedPayload('Stop', (each) => Array.isArray(each.background_tasks));
+  const running = ids.map((id) => ({
+    id,
+    type: 'subagent',
+    status: 'running',
+    agent_type: 'general-purpose',
+  }));
+  return { ...stop, background_tasks: running };
+}
+
+describe("a background task's asks", () => {
+  it("a task's PermissionRequest after its PreToolUse opens a permission ask naming the task, shown in the terminal only once let go", () => {
+    const asked = tasksAsk();
+    read(tasksCallStarted(asked, 'toolu_t1'));
+
+    expect(askOf(asked)).toEqual({
+      ref: expect.any(String),
+      content: {
+        kind: 'permission',
+        tool: 'Bash',
+        input: asked.tool_input,
+        description: 'Create inner.txt',
+        task: { id: asked.agent_id, type: asked.agent_type },
+      },
+      interrupt: 'reply',
+      letGo: { interrupt: 'keys' },
+      held: { hook: 'PermissionRequest', input: asked.tool_input },
+    });
+  });
+
+  it("the task's type is empty when the payload names none", () => {
+    const { agent_type: _left, ...asked } = tasksAsk();
+
+    expect(askOf(asked).content.task).toEqual({ id: asked.agent_id, type: '' });
+  });
+
+  it("an ask of the session's own carries no task at all", () => {
+    expect('task' in askOf(bashAsked()).content).toBe(false);
+  });
+
+  it("matched in the task's turn: the task's call finished settles the task's ask, the session's own the session's", () => {
+    const own = bashAsked();
+    const tasks = { ...tasksAsk(), tool_input: own.tool_input, prompt_id: own.prompt_id };
+    const ownCall = started(own, 'toolu_1');
+    const tasksCall = tasksCallStarted(tasks, 'toolu_t1');
+    read(ownCall);
+    read(tasksCall);
+    const ownRef = askOf(own).ref;
+    const tasksRef = askOf(tasks).ref;
+
+    expect(askEvents(tasksCallFinished(tasksCall))).toEqual([
+      { type: 'call-finished', ref: tasksRef },
+    ]);
+    expect(askEvents(finished(ownCall))).toEqual([{ type: 'call-finished', ref: ownRef }]);
+  });
+
+  it.each(['PostToolUse', 'PostToolUseFailure'] as const)(
+    "a task's %s settles its ask: the call finished",
+    (event) => {
+      const asked = tasksAsk();
+      const call = tasksCallStarted(asked, 'toolu_t1');
+      read(call);
+      const { ref } = askOf(asked);
+
+      expect(read(tasksCallFinished(call, event)).events).toEqual([{ type: 'call-finished', ref }]);
+    },
+  );
+
+  it.each([
+    ['its calls ran', tasksBatchRan],
+    ['a call denied', tasksBatchDenied],
+  ])(
+    "a task's PostToolBatch (%s) tells the task's batch ended, and nothing of the session's",
+    (_case, batch) => {
+      const payload = batch();
+
+      expect(read(payload).events).toEqual([{ type: 'batch-ended', task: payload.agent_id }]);
+    },
+  );
+
+  it.each([questionAsked, planAsked])(
+    "a task's question or plan, if one came, opens its kind's ask naming the task: %#",
+    (asked) => {
+      const payload = { ...asked(), agent_id: tasksAsk().agent_id, agent_type: 'general-purpose' };
+      const { content } = askOf(payload);
+
+      expect(content.kind).toBe(asked().tool_name === 'ExitPlanMode' ? 'plan' : 'question');
+      expect(content.task).toEqual({ id: payload.agent_id, type: 'general-purpose' });
+    },
+  );
+
+  it("a permission_prompt Notification after only a task's unasked call opens nothing: no Notification names a task", () => {
+    read(inAuto(tasksCallStarted(tasksAsk(), 'toolu_t1')));
+
+    expect(askEvents(notification('permission_prompt'))).toEqual([]);
+  });
+
+  it('two tasks asking about the same call: two asks, each naming its task, each settled by its own call', () => {
+    const first = asTask(tasksAsk(), 'a1');
+    const second = asTask(tasksAsk(), 'b2');
+    const firstCall = tasksCallStarted(first, 'toolu_a1');
+    const secondCall = tasksCallStarted(second, 'toolu_b2');
+    read(firstCall);
+    read(secondCall);
+    const firstAsk = askOf(first);
+    const secondAsk = askOf(second);
+
+    expect([firstAsk.content.task?.id, secondAsk.content.task?.id]).toEqual(['a1', 'b2']);
+    expect(askEvents(tasksCallFinished(secondCall))).toEqual([
+      { type: 'call-finished', ref: secondAsk.ref },
+    ]);
+    expect(askEvents(tasksCallFinished(firstCall))).toEqual([
+      { type: 'call-finished', ref: firstAsk.ref },
+    ]);
+  });
+
+  it("SubagentStop forgets the task's turn: its asked call's end settles nothing after it", () => {
+    const asked = tasksAsk();
+    const call = tasksCallStarted(asked, 'toolu_t1');
+    read(call);
+    askOf(asked);
+
+    read({ ...recordedPayload('SubagentStop'), agent_id: asked.agent_id });
+
+    expect(askEvents(tasksCallFinished(call))).toEqual([]);
+  });
+
+  it("the session's own Stop forgets its own turn only: a task's ask is still settled by its call", () => {
+    const asked = tasksAsk();
+    const call = tasksCallStarted(asked, 'toolu_t1');
+    read(call);
+    const { ref } = askOf(asked);
+
+    read(stopListing(asked.agent_id as string));
+
+    expect(askEvents(tasksCallFinished(call))).toEqual([{ type: 'call-finished', ref }]);
+  });
+
+  it("the session's own Stop no longer listing a task forgets that task's turn; one still listed is kept", () => {
+    const gone = asTask(tasksAsk(), 'a1');
+    const kept = asTask(tasksAsk(), 'b2');
+    const goneCall = tasksCallStarted(gone, 'toolu_a1');
+    const keptCall = tasksCallStarted(kept, 'toolu_b2');
+    read(goneCall);
+    read(keptCall);
+    askOf(gone);
+    const { ref } = askOf(kept);
+
+    read(stopListing('b2'));
+
+    expect(askEvents(tasksCallFinished(goneCall))).toEqual([]);
+    expect(askEvents(tasksCallFinished(keptCall))).toEqual([{ type: 'call-finished', ref }]);
+  });
+
+  it.each([
+    ['the session starting', () => recordedPayload('SessionStart', { source: 'startup' })],
+    ['the session ending', () => recordedPayload('SessionEnd', { reason: 'other' })],
+  ])("%s forgets every task's turn", (_case, hook) => {
+    const asked = tasksAsk();
+    const call = tasksCallStarted(asked, 'toolu_t1');
+    read(call);
+    askOf(asked);
+
+    read(hook());
+
+    expect(askEvents(tasksCallFinished(call))).toEqual([]);
+  });
+
+  it("a /clear's SessionEnd keeps a task's turn: the same process goes on", () => {
+    const asked = tasksAsk();
+    const call = tasksCallStarted(asked, 'toolu_t1');
+    read(call);
+    const { ref } = askOf(asked);
+
+    read(recordedPayload('SessionEnd', { reason: 'clear' }));
+
+    expect(askEvents(tasksCallFinished(call))).toEqual([{ type: 'call-finished', ref }]);
+  });
+
+  it("a task's hooks tell the session nothing but what settles its asks", () => {
+    const asked = tasksAsk();
+    const call = tasksCallStarted(asked, 'toolu_t1');
+
+    const told = [call, asked, tasksCallFinished(call)].flatMap((hook) => read(hook).events);
+
+    expect(told.map((event) => event.type)).toEqual(['call-finished']);
+  });
+
+  it("a task's turns are each session's own", () => {
+    const asked = tasksAsk();
+    const call = tasksCallStarted(asked, 'toolu_t1');
+    read(call);
+    askOf(asked);
+
+    expect(askEvents(tasksCallFinished(call), 'chapter-2')).toEqual([]);
   });
 });

@@ -113,6 +113,7 @@ function pendingItem(ask, client) {
   };
   item.append(
     element('h3', { textContent: `${ask.key} — ${kind.title(ask)}` }),
+    ...fromATask(ask),
     ...kind.content(ask),
     element('p', { className: 'since', textContent: `Asked at ${timeOf(ask.since)}.` }),
     ...(ask.answerable === 'app' && kind.answers !== undefined
@@ -121,6 +122,13 @@ function pendingItem(ask, client) {
     status,
   );
   return item;
+}
+
+/** Whose ask it is, when a background task of the session asked it, not the session's own turn. */
+function fromATask(ask) {
+  if (ask.task === undefined) return [];
+  const type = ask.task.type === '' ? '' : ` (${ask.task.type})`;
+  return [element('p', { className: 'task', textContent: `from a background task${type}` })];
 }
 
 function kindOf(ask) {

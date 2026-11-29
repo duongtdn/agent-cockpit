@@ -502,6 +502,31 @@ Nothing is published yet.
   `examples/asks-on-page` gains the job "Describe the house": the app's own
   plugin gives its sessions an MCP server whose form the page draws and
   answers.
+- Several asks at once, and a background task's asks. Every kind of ask
+  carries `task?: { id, type }`, set when a background task asked it (its
+  id as the session's `backgroundTasks` names it); with Claude Code a
+  task asks permissions and MCP forms, never a question or a plan. A
+  task's ask is held for the app while no terminal is attached to its
+  session, and goes to the terminal when one is: attached as it opens, it
+  is offered `answerable: 'terminal'`; attached later (the page's terminal
+  at once, any other within a second), the held ask is given again to
+  `asks.follow` under the same id, `answerable: 'terminal'`, in its place
+  among the pending, and an answer is refused `terminal-only`. A terminal
+  detaching never brings it back. A task's form follows `elicitations`
+  first: under `'terminal'` it goes to the terminal at once, or once an
+  interrupt under way is over. A session waits on a task's ask whatever
+  its own turn does: an `idle` session is `waiting` while it is pending, and `idle` again, with its last message
+  and tasks, once it is settled; `send` and `run` refuse it meanwhile.
+  The session's own turn's end, batch end and interrupt settle only its
+  own asks; a task's ask is settled by its task's answers in the
+  terminal, its task's end, or the session's. `interrupt` resolves
+  `{ action: 'interrupted', state: 'waiting' }` when its own turn stopped
+  while a task's ask is pending, `nothing-to-interrupt` with `waiting` on
+  a session waiting on a task's ask alone, and refuses `wrong-state` (its
+  `pending` listing the task's ask) an interrupt that would need keys
+  while a task's ask shows in the terminal, where a key would answer it;
+  `end` goes on past that refusal. `examples/asks-on-page` gains the jobs
+  "Read and ask" (three asks at once) and "A background task".
 
 ### Not yet: refused or missing in this version
 
@@ -516,8 +541,5 @@ Nothing is published yet.
   live: a restarted server lists the recorded keys `ended`.
 - `createCockpit` checks the platform and tmux, not Node's version.
 - The client has no `sessions.list()`; no activity events are built.
-- Asks are permissions, questions, plans to approve and MCP servers' input
-  requests: a background task's ask still shows in the agent's terminal
-  alone, the session `busy`. An ask pending when the server stops
-  is not offered again after a restart: the agent keeps its dialog in the
-  terminal.
+- An ask pending when the server stops is not offered again after a
+  restart: the agent keeps its dialog in the terminal.
