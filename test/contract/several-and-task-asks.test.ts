@@ -742,10 +742,16 @@ it.each([
     const batch = await nth(agent, 'PostToolBatch', 'task');
     await nth(agent, 'SubagentStop', 'task');
     const unavailable = `${tool} is not available inside subagents`;
+    // The task's conversation is told by its first message, as the scripted
+    // API tells it: the session's own later requests may quote the task too.
     const tasksLast = agent.api
       .requests()
       .filter((request) => request.kind === 'conversation')
-      .findLast((request) => JSON.stringify(request.body).includes(TASK));
+      .findLast((request) =>
+        JSON.stringify((request.body as { messages?: readonly unknown[] }).messages?.[0]).includes(
+          TASK,
+        ),
+      );
 
     expect(batch.payload).toMatchObject({
       tool_calls: [
