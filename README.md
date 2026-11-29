@@ -28,7 +28,10 @@ several at once and a background task's too: followed on its server or
 its page, answered there or in the terminal, the first answer winning,
 "Allow for the session" never wider than the call, a form's values
 checked against it, a task's ask held for the app until a terminal
-attaches. Still to come: the channel, activity.
+attaches. The app's channel reaches the agent as tools of the cockpit's
+own MCP server: notices the app is told of, requests the agent waits on
+until the app answers, settled by an interrupt or the session's end, a
+denied channel reported on the session. Still to come: activity.
 Nothing is published to npm so far.
 
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"

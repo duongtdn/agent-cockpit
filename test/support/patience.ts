@@ -72,6 +72,12 @@ export const PATIENCE = {
   heldAskNotification: scaled(10_000),
   /** A dialog answered, gone from the screen. */
   dialogAnswered: scaled(3_000),
+  /**
+   * How long a channel request is held with nothing settling it, watched
+   * through: twice the `MCP_TOOL_TIMEOUT` the test gives the agent, which
+   * the channel server's own `timeout` must outlast.
+   */
+  toolTimeoutOutlived: scaled(10_000),
   /** A process the test ended, gone. */
   exit: scaled(5_000),
   /** An example app started as its `DEMO.md` says, or a browser's step through it. */

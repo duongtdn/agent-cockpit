@@ -3,6 +3,7 @@ import type { Duplex } from 'node:stream';
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { APP_PORT_SOURCE, learnsAppPorts } from '../server/app-ports.js';
 import type { Cockpit } from '../server/create-cockpit.js';
+import type { ChannelShape } from '../shared/channel-shape.js';
 
 /**
  * Mounts a cockpit on a Fastify server, under the prefix it is registered
@@ -21,7 +22,9 @@ import type { Cockpit } from '../server/create-cockpit.js';
  * @param cockpit - The cockpit, as `createCockpit` gave it.
  * @returns The plugin to register.
  */
-export function cockpitFastify(cockpit: Cockpit): FastifyPluginAsync {
+export function cockpitFastify<C extends ChannelShape | undefined>(
+  cockpit: Cockpit<C>,
+): FastifyPluginAsync {
   return async (fastify) => {
     if (learnsAppPorts(cockpit)) {
       const forget = cockpit[APP_PORT_SOURCE](() => listeningPorts(fastify));

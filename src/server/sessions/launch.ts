@@ -1,4 +1,4 @@
-import type { DriverPart, LaunchCommand } from '../driver.js';
+import type { DriverPart, LaunchChannel, LaunchCommand } from '../driver.js';
 import type { SessionEnvironment, TerminalSize } from '../session-host/session-host.js';
 import { SessionHostError } from '../session-host/session-host-error.js';
 import type { SessionLifecycle } from './session-lifecycle.js';
@@ -44,6 +44,8 @@ export interface LaunchesOptions<E extends Launchable<E>>
     SessionsOptions,
     'host' | 'driver' | 'hooks' | 'folders' | 'admitAgent' | 'confinement'
   > {
+  /** The app's channel as every launch names it to its agent; none with no channel. */
+  readonly channel?: LaunchChannel | undefined;
   /** The sessions by key, which a launch takes its key in. */
   readonly entries: Map<string, E>;
   /** Aborted at the close: a launch not yet on the host goes no further. */
@@ -84,13 +86,15 @@ export class Launches<E extends Launchable<E>> {
    *
    * @param entry - The session, reserved.
    * @param launch - What the agent is passed.
+   * @returns How the agent was launched: the driver's command.
    * @throws `SessionHostError` `session-exists` when a session of the key
    * that an earlier process left lives on the host; what the close's
    * refusal gives once closed before the agent was put on the host; what
    * any step fails with.
    */
-  async start(entry: E, launch: LaunchArguments): Promise<void> {
+  async start(entry: E, launch: LaunchArguments): Promise<LaunchCommand> {
     let granted = false;
+    let command: LaunchCommand;
     try {
       await this.#step(entry, () => this.#refuseLeftOver(entry));
       await this.#step(entry, () => this.#options.admitAgent(entry.environment));
@@ -100,7 +104,7 @@ export class Launches<E extends Launchable<E>> {
       const files = await this.#step(entry, () => this.#options.folders.prepare(entry.key));
       const hooks = this.#options.hooks.grant(entry.key);
       granted = true;
-      const command = await this.#step(entry, () =>
+      command = await this.#step(entry, () =>
         this.#options.driver.launch({
           key: entry.key,
           conversationId: entry.conversationId,
@@ -112,6 +116,7 @@ export class Launches<E extends Launchable<E>> {
           ...(launch.part === undefined ? {} : { part: launch.part }),
           environment: entry.environment,
           confinement,
+          ...(this.#options.channel === undefined ? {} : { channel: this.#options.channel }),
         }),
       );
       await this.#options.host.start({
@@ -129,6 +134,7 @@ export class Launches<E extends Launchable<E>> {
     }
     entry.lifecycle.move('live');
     delete entry.replaces;
+    return command;
   }
 
   /**

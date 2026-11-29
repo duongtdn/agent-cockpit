@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createHookReader, HTTP_HOOK_EVENTS } from '../../src/claude-code/hook-payloads.ts';
+import { claudeCode } from '../../src/claude-code/index.ts';
 import { HOOKS_PATH } from '../../src/server/driver.ts';
 import { recordedPayload, SAMPLE_VALUES, type ShapeChoice } from '../support/recorded-hooks.ts';
 
@@ -86,15 +87,26 @@ describe("what Claude Code's hooks tell the core", () => {
     expect(eventsOfPayload({ ...body, prompt: 42 })).toEqual([{ type: 'prompt-taken' }]);
   });
 
-  it('PreToolUse and PostToolUse of the session: it works on its turn', () => {
-    expect(eventsOfPayload(payload('PreToolUse'))).toEqual([{ type: 'working' }]);
+  it('PreToolUse and PostToolUse of the session: it works on its turn, and PreToolUse tells the call started', () => {
+    const pre = payload('PreToolUse');
+    expect(eventsOfPayload(pre)).toEqual([
+      { type: 'working' },
+      { type: 'call-started', ref: pre.tool_use_id },
+    ]);
     expect(eventsOfPayload(payload('PostToolUse', { tool_name: 'Read' }))).toEqual([
       { type: 'working' },
     ]);
   });
 
-  it("a background task's hooks change nothing: they carry its agent_id", () => {
-    expect(eventsOfPayload(payload('PreToolUse', ofATask))).toEqual([]);
+  it("a background task's hooks change nothing: they carry its agent_id, its PreToolUse telling only its call started", () => {
+    const pre = payload('PreToolUse', ofATask);
+    expect(eventsOfPayload(pre)).toEqual([
+      {
+        type: 'call-started',
+        ref: pre.tool_use_id,
+        task: { id: pre.agent_id, type: pre.agent_type },
+      },
+    ]);
     expect(eventsOfPayload(payload('PostToolUse', ofATask))).toEqual([]);
   });
 
@@ -257,17 +269,18 @@ describe("what Claude Code's hooks tell the core", () => {
     expect(eventsOfPayload({ ...subagentStop(), agent_id: 7 })).toEqual([]);
   });
 
-  it("a background task's own hooks tell nothing of the session: its tool calls, its StopFailure", () => {
+  it("a background task's own hooks tell nothing of the session: its tool calls (their start alone told, as the task's), its StopFailure", () => {
     const task = subagentStart();
     eventsOfPayload(task);
 
     for (const body of [
-      payload('PreToolUse', ofATask),
       payload('PostToolUse', ofATask),
       { ...compactionFailure(), agent_id: task.agent_id },
     ]) {
       expect(eventsOfPayload({ ...body, agent_id: task.agent_id })).toEqual([]);
     }
+    const pre = { ...payload('PreToolUse', ofATask), agent_id: task.agent_id };
+    expect(eventsOfPayload(pre).map((event) => event.type)).toEqual(['call-started']);
   });
 
   it('StopFailure carrying an agent_id that no SubagentStart named: the compaction failed, and ended', () => {
@@ -351,5 +364,45 @@ describe("what Claude Code's hooks tell the core", () => {
     expect(eventsOfPayload(payload('UserPromptSubmit'), '/mcp')).toEqual([]);
     expect(eventsOfPayload('Stop')).toEqual([]);
     expect(eventsOfPayload(null)).toEqual([]);
+  });
+});
+
+describe("the start of a call, which a channel request's task is read from", () => {
+  const ofTheChannel = (each: Readonly<Record<string, unknown>>) =>
+    each.tool_name === 'mcp__house__awaitReview';
+
+  it("tells a call of the session's own started, with its tool_use_id, beside its turn working", () => {
+    const body = payload('PreToolUse', (each) => ofTheChannel(each) && !('agent_id' in each));
+
+    expect(eventsOfPayload(body)).toEqual([
+      { type: 'working' },
+      { type: 'call-started', ref: body.tool_use_id },
+    ]);
+  });
+
+  it("tells a background task's call started with its task, and nothing of the session's turn", () => {
+    const body = payload('PreToolUse', (each) => ofTheChannel(each) && 'agent_id' in each);
+
+    expect(eventsOfPayload(body)).toEqual([
+      {
+        type: 'call-started',
+        ref: body.tool_use_id,
+        task: { id: body.agent_id, type: body.agent_type },
+      },
+    ]);
+  });
+
+  it('tells any call started, a Bash one too: the event is the hook’s, not the channel’s', () => {
+    const body = payload('PreToolUse', { tool_name: 'Bash' });
+
+    expect(eventsOfPayload(body)).toContainEqual({ type: 'call-started', ref: body.tool_use_id });
+  });
+
+  it("reads the agent's own id of a channel call from its _meta, a string only", () => {
+    const { callRefOf } = claudeCode();
+
+    expect(callRefOf({ 'claudecode/toolUseId': 'toolu_1' })).toBe('toolu_1');
+    expect(callRefOf({})).toBeUndefined();
+    expect(callRefOf({ 'claudecode/toolUseId': 7 })).toBeUndefined();
   });
 });

@@ -14,6 +14,8 @@ export interface ChannelCall {
   readonly kind: 'notice' | 'request';
   /** The input as the message's schema gives it: defaults filled, transforms applied. */
   readonly input: unknown;
+  /** The arguments as received, before the schema: what the agent's own record of the call holds. */
+  readonly arguments: unknown;
   /** When its input was found to fit, ISO 8601. */
   readonly since: string;
   /** The call's `_meta` as received (the agent's own id of the call among it); `{}` when none. */
@@ -26,7 +28,7 @@ export interface ChannelRefusal {
   readonly message: string;
   readonly kind: 'notice' | 'request';
   /** The arguments as received, frozen. */
-  readonly input: unknown;
+  readonly arguments: unknown;
   /** Each way they do not fit. */
   readonly issues: readonly Issue[];
   /** When it was refused, ISO 8601. */
@@ -46,6 +48,8 @@ export interface ChannelSettlement {
   readonly by: 'app' | 'cancelled';
   /** When it was settled, ISO 8601. */
   readonly at: string;
+  /** For `app`: the answer written to the agent, as the output schema gave it. */
+  readonly output?: unknown;
 }
 
 /**

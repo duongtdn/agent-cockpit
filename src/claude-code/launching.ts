@@ -31,6 +31,8 @@ export interface ArgumentParts {
   readonly pluginDir?: string | undefined;
   /** The only sources of settings read below the session's own; none for every source. */
   readonly settingSources?: readonly SettingSource[] | undefined;
+  /** The MCP configuration of the app's channel; none with no channel. */
+  readonly mcpConfig?: string | undefined;
   /** Whether MCP servers other than the cockpit's load. */
   readonly otherMcpServers: boolean;
   /** The first prompt; none for a session that waits for one. */
@@ -59,6 +61,8 @@ export function agentArguments(parts: ArgumentParts): string[] {
     ...optionWithValue('--plugin-dir', parts.pluginDir),
     // An empty list is the empty word: no source at all.
     ...optionWithValue('--setting-sources', parts.settingSources?.join(',')),
+    // The channel's server, which --strict-mcp-config keeps: it loads only the servers of --mcp-config.
+    ...optionWithValue('--mcp-config', parts.mcpConfig),
     ...(parts.otherMcpServers ? [] : ['--strict-mcp-config']),
     ...(parts.prompt === undefined ? [] : ['--', parts.prompt]),
   ];

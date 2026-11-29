@@ -1,3 +1,5 @@
+import type { ChannelDenial } from './channel.js';
+
 /**
  * The state of a unit of work's session: `starting` (the agent is launching),
  * `idle` (it waits for a prompt), `busy` (it works on a turn), `waiting` (it
@@ -109,20 +111,30 @@ export interface SessionRecord {
   readonly history: readonly HistoryEntry[];
 }
 
+/** What a session carries while its agent runs: every state but `ended`. */
+interface LiveSessionBase extends SessionBase {
+  /**
+   * The rules that hide the app's channel, or some of its messages, from
+   * the agent, as its launch found them; absent when none does. It is no
+   * failure: the session works for what needs no channel.
+   */
+  readonly channelDenied?: readonly ChannelDenial[];
+}
+
 /** A session whose agent was launched and cannot take input yet. */
-export interface StartingSession extends SessionBase {
+export interface StartingSession extends LiveSessionBase {
   /** Its state. */
   readonly state: 'starting';
 }
 
 /** A session whose agent works on a turn. */
-export interface BusySession extends SessionBase {
+export interface BusySession extends LiveSessionBase {
   /** Its state. */
   readonly state: 'busy';
 }
 
 /** A session that waits for a person. */
-export interface WaitingSession extends SessionBase {
+export interface WaitingSession extends LiveSessionBase {
   /** Its state. */
   readonly state: 'waiting';
   /** Everything it waits for: at least one entry. */
@@ -156,7 +168,7 @@ export interface BackgroundTask {
 }
 
 /** A session whose agent can take a prompt. */
-export interface IdleSession extends SessionBase {
+export interface IdleSession extends LiveSessionBase {
   /** Its state. */
   readonly state: 'idle';
   /** The last message of the turn that ended, if any: absent when no turn ran yet. */

@@ -81,13 +81,31 @@ describe('answering a request', () => {
     await served.server.respond(id, { approved: true });
 
     expect(toldOf(served.told, 'requestSettled')).toEqual([
-      { id, connection: 'launch-1', message: 'awaitReview', by: 'app', at: expect.any(String) },
+      {
+        id,
+        connection: 'launch-1',
+        message: 'awaitReview',
+        by: 'app',
+        at: expect.any(String),
+        output: { approved: true, note: '' },
+      },
     ]);
     expect(await events.rest()).toEqual([
       resultEvent(3, textResult('{"approved":true,"note":""}')),
       END,
     ]);
     expect(served.server.pending()).toEqual([]);
+  });
+
+  it('tells no output of a request settled otherwise than by an answer', async () => {
+    const served = await serveChannel();
+    await openRequest(served);
+
+    served.server.closeConnection('launch-1');
+
+    const [settlement] = toldOf<object>(served.told, 'requestSettled');
+    expect(settlement).toMatchObject({ by: 'cancelled' });
+    expect('output' in (settlement as object)).toBe(false);
   });
 
   it('writes null for an answer of nothing', async () => {
@@ -361,6 +379,7 @@ describe('the settled requests remembered', () => {
         message: 'awaitReview',
         kind: 'request',
         input: {},
+        arguments: {},
         since: new Date(0).toISOString(),
         meta: {},
       };
@@ -392,6 +411,7 @@ describe('an answer to a connection that went before Node told its close', () =>
       message: 'awaitReview',
       kind: 'request',
       input: {},
+      arguments: {},
       since: new Date(0).toISOString(),
       meta: {},
     };

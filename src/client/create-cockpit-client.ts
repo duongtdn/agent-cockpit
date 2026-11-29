@@ -1,4 +1,6 @@
 import type { Ask, AskAnswer, AskSettled } from '../shared/ask.js';
+import type { ChannelMembersOf } from '../shared/channel.js';
+import type { ChannelShape } from '../shared/channel-shape.js';
 import type { CockpitError } from '../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../shared/job.js';
 import type {
@@ -35,23 +37,32 @@ import {
 import { callEach } from './app-handlers.js';
 import { createConnection } from './connection.js';
 import { createAsksFollowing } from './follow-asks.js';
+import { createChannelFollowing } from './follow-channel.js';
 import { followSessions } from './follow-sessions.js';
 import { takeTokenFromLink } from './token.js';
 
-/** What `createCockpitClient` takes. */
-export interface CockpitClientOptions {
+/** What `createCockpitClient` takes; generic over the app's channel declaration. */
+export interface CockpitClientOptions<
+  C extends ChannelShape | undefined = ChannelShape | undefined,
+> {
   /**
    * Where the app mounted the cockpit's handler: a path (`/cockpit`), resolved
    * against the page's address, or an `http:` or `https:` URL.
    */
   readonly baseUrl: string;
+  /**
+   * The app's channel declaration, the very one its server gives
+   * `createCockpit`: for its types, and to refuse a message it does not
+   * declare. The client checks no payload: the server does.
+   */
+  readonly channel?: C;
 }
 
 /**
  * The browser's side of the cockpit: the server's operations a page needs,
  * by the same names, with the same results and the same errors.
  */
-export interface CockpitClient {
+export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape | undefined> {
   /**
    * Runs a job, as the server's `cockpit.run` does. A run the server did
    * not serve because a renewal of the app's token overlapped it is made
@@ -238,7 +249,25 @@ export interface CockpitClient {
     on(event: 'settled', handler: (settled: AskSettled) => void): () => void;
   };
   /**
-   * Tells why one of the client's streams (`sessions.follow`, `asks.follow`) could not
+   * The app's channel, as the server's `cockpit.channel`, over the wire:
+   * `on` gives every call of a message as it arrives; `follow` a request
+   * message's pending requests, then each new one, and tells `settled` of
+   * each it gave; `respond` answers, refused as the server refuses
+   * (`already-settled`, `unknown-id`, `invalid-answer`, and as `run` says
+   * for the request checks and `unreachable`). One stream serves every `on`
+   * and `follow` of the client, opened by the first and closed with the
+   * last stop; it reconnects as the other streams do. An `on` or `follow`
+   * added while it is open is given at once the pending requests of its
+   * message, as it last told them. After a gap, each
+   * request that arrived meanwhile is given from the next snapshot, never
+   * one twice; a notice that arrived meanwhile is lost to the page (the
+   * cockpit stores none: the app's server receives every one). A name the
+   * declaration does not hold, a notice given to `follow`, or any name with
+   * no declaration throws `TypeError`, and opens no stream.
+   */
+  readonly channel: ChannelMembersOf<C>;
+  /**
+   * Tells why one of the client's streams (`sessions.follow`, `asks.follow`, `channel`) could not
    * connect: the server's refusal (`no-token`, `refused`) or `unreachable`,
    * once per failed attempt. The stream goes on trying, and its handler
    * receives what it follows once connected. A connection that drops and
@@ -269,11 +298,15 @@ export interface CockpitClient {
  * @throws `CockpitError` `invalid-options` when `baseUrl` is not a path or
  * an HTTP URL.
  */
-export function createCockpitClient({ baseUrl }: CockpitClientOptions): CockpitClient {
+export function createCockpitClient<C extends ChannelShape | undefined = ChannelShape | undefined>({
+  baseUrl,
+  channel,
+}: CockpitClientOptions<C>): CockpitClient<C> {
   const connection = createConnection(baseUrl, takeTokenFromLink());
   const errorHandlers = new Set<(error: CockpitError) => void>();
   const report = (error: CockpitError): void => callEach(errorHandlers, error);
   const asks = createAsksFollowing(connection, report);
+  const channelFollowing = createChannelFollowing(connection, channel, report);
   const postKey = (path: string, key: string): Promise<unknown> => {
     const body: KeyRequest = { key };
     return connection.request(path, { method: 'POST', body });
@@ -311,6 +344,7 @@ export function createCockpitClient({ baseUrl }: CockpitClientOptions): CockpitC
       },
       on: asks.on,
     },
+    channel: channelFollowing as unknown as ChannelMembersOf<C>,
     on: (_event, handler) => {
       // A handler given twice is two subscriptions, each removed by its own function.
       const subscription = (error: CockpitError): void => handler(error);

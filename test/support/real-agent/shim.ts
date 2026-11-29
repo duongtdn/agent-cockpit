@@ -209,9 +209,10 @@ function isExecutableFile(path: string): boolean {
 function makeSettingsReadOnly(args: readonly string[], root: string): void {
   const separator = args.indexOf('--');
   const options = separator === -1 ? args : args.slice(0, separator);
-  const at = options.indexOf('--settings');
-  const settings = at === -1 ? undefined : options[at + 1];
-  if (settings !== undefined && isAbsolute(settings) && isInside(settings, root)) {
-    chmodSync(settings, 0o400);
+  // The driver's settings and its MCP configuration: each a file of the launch's own.
+  for (const option of ['--settings', '--mcp-config']) {
+    const at = options.indexOf(option);
+    const file = at === -1 ? undefined : options[at + 1];
+    if (file !== undefined && isAbsolute(file) && isInside(file, root)) chmodSync(file, 0o400);
   }
 }

@@ -27,12 +27,37 @@ export function checkedDeclaration(declaration: unknown): {
   readonly channel: Channel;
   readonly tools: readonly Tool[];
 } {
+  const { issues, tools } = examined(declaration);
+  if (issues.length > 0) throw refused(issues);
+  return { channel: declaration as Channel, tools };
+}
+
+/**
+ * Gives every issue of a declaration, as {@link checkedDeclaration} would
+ * refuse it, without throwing: the core collects them with the other
+ * options' issues into one error.
+ *
+ * @param declaration - What the app gave, unchecked.
+ * @returns Each issue, each path starting at the message's name; none for a declaration that fits.
+ */
+export function declarationIssues(declaration: unknown): Issue[] {
+  return examined(declaration).issues;
+}
+
+/** A declaration's issues, and its tools when it has none. */
+function examined(declaration: unknown): { issues: Issue[]; tools: Tool[] } {
   if (typeof declaration !== 'object' || declaration === null) {
-    throw refused([{ path: [], message: 'The channel must be an object of its messages.' }]);
+    return {
+      issues: [{ path: [], message: 'The channel must be an object of its messages.' }],
+      tools: [],
+    };
   }
   const entries = Object.entries(declaration);
   if (entries.length === 0) {
-    throw refused([{ path: [], message: 'The channel must declare one message or more.' }]);
+    return {
+      issues: [{ path: [], message: 'The channel must declare one message or more.' }],
+      tools: [],
+    };
   }
   const issues: Issue[] = [];
   const tools: Tool[] = [];
@@ -48,8 +73,7 @@ export function checkedDeclaration(declaration: unknown): {
       });
     }
   }
-  if (issues.length > 0) throw refused(issues);
-  return { channel: declaration as Channel, tools };
+  return { issues, tools };
 }
 
 function messageIssues(

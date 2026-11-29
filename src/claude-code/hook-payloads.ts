@@ -103,8 +103,15 @@ export function createHookReader(): HookReader {
     if (agentId !== undefined) {
       const compactionFailed = name === 'StopFailure' && !tasksOf(key).has(agentId as string);
       if (compactionFailed) return { events: [{ type: 'compaction-ended' }] };
-      const read = isText(agentId) ? readAsks(key, body, taskOf(agentId, body)) : NOTHING;
-      return name === 'SubagentStop' ? { events: taskFinished(agentId) } : read;
+      if (!isText(agentId))
+        return name === 'SubagentStop' ? { events: taskFinished(agentId) } : NOTHING;
+      const task = taskOf(agentId, body);
+      // Read for its asks first, a SubagentStop too: the reader forgets the task's turn then.
+      const read = readAsks(key, body, task);
+      if (name === 'SubagentStop') return { events: taskFinished(agentId) };
+      // A task's call started: what a channel request of it is told apart from the session's own by.
+      const started = name === 'PreToolUse' ? callStarted(body.tool_use_id, task) : [];
+      return { ...read, events: [...started, ...read.events] };
     }
     if (startsAProcess(body) || endsTheProcess(body)) tasksBySession.delete(key);
     const { events, ask } = readAsks(key, body);
@@ -128,7 +135,7 @@ function eventsOf(payload: Record<string, unknown>): DriverEvent[] {
     case 'UserPromptSubmit':
       return [promptTaken(payload.prompt)];
     case 'PreToolUse':
-      return [{ type: 'working' }];
+      return [{ type: 'working' }, ...callStarted(payload.tool_use_id)];
     case 'PostToolUse':
       return [{ type: 'working' }, ...backgroundAgentStarted(payload)];
     case 'Stop':
@@ -209,6 +216,12 @@ function backgroundAgentStarted(payload: Record<string, unknown>): DriverEvent[]
     type: 'task-started',
     task,
   }));
+}
+
+/** A call started, by the agent's own id of it, of a background task's or the session's own; none without an id. */
+function callStarted(ref: unknown, task?: AskingTask): DriverEvent[] {
+  if (!isText(ref)) return [];
+  return [task === undefined ? { type: 'call-started', ref } : { type: 'call-started', ref, task }];
 }
 
 function taskFinished(id: unknown): DriverEvent[] {

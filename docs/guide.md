@@ -825,8 +825,59 @@ answer and refusal.
 
 ## The channel
 
-The typed messages an app declares between its pages and the agent: notices
-and requests.
+The typed messages an app declares between its pages and the agent:
+notices, which the agent sends and goes on, and requests, on which it waits
+in its turn until the app answers. The app declares them once, in a file its
+server and its pages both import, and gives the declaration to
+`createCockpit` and to `createCockpitClient`:
+
+```ts
+// channel.ts: imported by the server and by the page
+import { defineChannel, notice, request } from '@duongtdn/agent-cockpit/channel';
+import { z } from 'zod';
+
+export const channel = defineChannel({
+  publishModel: notice({
+    description: 'Publish the house model for the page to show.',
+    input: z.object({ rooms: z.array(z.object({ name: z.string() })) }),
+  }),
+  awaitReview: request({
+    description: 'Wait for the person to review the model.',
+    input: z.object({ summary: z.string() }),
+    output: z.object({ approved: z.boolean(), note: z.string().default('') }),
+  }),
+});
+```
+
+```ts
+// the server
+const cockpit = await createCockpit({ name: 'house-design', directory, driver, jobs, channel });
+cockpit.channel.on('publishModel', (call) => keepModel(call.session?.key, call.input));
+```
+
+```ts
+// the page
+const client = createCockpitClient({ baseUrl: '/cockpit', channel });
+client.channel.follow(
+  'awaitReview',
+  (request) => showReview(request.id, request.input.summary),
+  (settled) => closeReview(settled.id),
+);
+// once the person decided:
+await client.channel.respond(reviewId, { approved: true });
+```
+
+The agent sees each message as a tool, `mcp__<app's name>__<message>`
+(with a channel, the app's name is letters, digits, `_` and `-`). A request
+makes its session `waiting`, listed beside the asks; the page's panel for it
+closes on `settled`, whatever settled it: the app's answer, an interrupt, or
+the session's end. The cockpit keeps no notice: the server is told each as
+it comes and keeps what its pages need; a page that was not connected when
+a notice came does not get it, while a request that came meanwhile is given
+to it once it reconnects. When the person's settings hide the channel from
+the agent, the session says so in `channelDenied`, with the file and the
+rule to change. The [API reference](api.md#channel) has every member, field
+and refusal; these snippets are illustrative, not run.
 
 ## The activity stream
 

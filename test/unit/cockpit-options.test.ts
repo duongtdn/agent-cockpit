@@ -1,13 +1,15 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { notice } from '../../src/channel/index.ts';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import { checkCockpitOptions, unitsOfWorkLimits } from '../../src/server/cockpit-options.ts';
-import { checkPlatform, linkTo } from '../../src/server/create-cockpit.ts';
+import { checkPlatform, createCockpit, linkTo } from '../../src/server/create-cockpit.ts';
 import type { Job } from '../../src/server/jobs.ts';
-import { isCockpitError } from '../../src/shared/cockpit-error.ts';
+import { type Issue, isCockpitError } from '../../src/shared/cockpit-error.ts';
+import { HOUSE } from '../support/channel-client.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'cockpit-options-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -83,7 +85,7 @@ describe("createCockpit's options", () => {
     );
   });
 
-  it.each(['channel', 'typo'])(
+  it.each(['typo'])(
     'refuse %s, an option this version does not take, rather than ignore it',
     async (name) => {
       expect(await optionIssues({ ...valid(), [name]: undefined })).toEqual([
@@ -522,5 +524,90 @@ describe('the machine', () => {
         required: 'linux',
       }),
     );
+  });
+});
+
+describe('the channel option', () => {
+  /** A Claude Code driver whose channel checks give the issues given, and count their calls. */
+  function drivenWith(issues: Issue[] = []) {
+    const driver = claudeCode();
+    const channelIssues = vi.fn((_server: string, _messages: readonly string[]) => issues);
+    return { driver: { ...driver, channelIssues }, channelIssues };
+  }
+
+  const misdeclared = {
+    publishModel: { kind: 'request', input: z.object({}) },
+  };
+
+  it('takes a declaration, checked, as given', async () => {
+    const checked = await checkCockpitOptions({ ...valid(), channel: HOUSE });
+
+    expect(checked.channel).toBe(HOUSE);
+  });
+
+  it("gives every issue in one error: the options' shape and the declaration's, its paths under channel", async () => {
+    const issues = await optionIssues({ ...valid(), jobs: 'none', channel: misdeclared });
+
+    expect(issues.map(({ path }) => path).sort()).toEqual(
+      [
+        ['jobs'],
+        ['channel', 'publishModel', 'description'],
+        ['channel', 'publishModel', 'output'],
+      ].sort(),
+    );
+  });
+
+  it("adds the driver's issues of the app's name with a channel, given the name and the message names", async () => {
+    const { driver, channelIssues } = drivenWith([{ path: ['name'], message: 'Not a tool name.' }]);
+
+    const issues = await optionIssues({ ...valid(), name: 'my app', driver, channel: HOUSE });
+
+    expect(issues).toContainEqual({ path: ['name'], message: 'Not a tool name.' });
+    expect(channelIssues).toHaveBeenCalledWith('my app', ['publishModel', 'awaitReview']);
+  });
+
+  it('asks the driver nothing of the name without a channel: any name passes', async () => {
+    const { driver, channelIssues } = drivenWith([{ path: ['name'], message: 'Not a tool name.' }]);
+
+    const checked = await checkCockpitOptions({ ...valid(), name: 'my app', driver });
+
+    expect(checked.name).toBe('my app');
+    expect(channelIssues).not.toHaveBeenCalled();
+  });
+
+  it("adds the driver's issues of a message's full name", async () => {
+    const { driver } = drivenWith([{ path: ['channel', 'awaitReview'], message: 'Too long.' }]);
+
+    const issues = await optionIssues({ ...valid(), driver, channel: HOUSE });
+
+    expect(issues).toContainEqual({ path: ['channel', 'awaitReview'], message: 'Too long.' });
+  });
+
+  it('asks the driver nothing of a declaration with issues: its own come alone', async () => {
+    const { driver, channelIssues } = drivenWith([{ path: ['name'], message: 'Not a tool name.' }]);
+
+    const issues = await optionIssues({ ...valid(), driver, channel: misdeclared });
+
+    expect(channelIssues).not.toHaveBeenCalled();
+    expect(issues.every(({ path }) => path[0] === 'channel')).toBe(true);
+  });
+
+  it('is refused by createCockpit before the machine is checked and the lock taken: no state folder made', async () => {
+    const stateDirectory = join(folder, 'channel-state');
+
+    const error = await createCockpit({
+      ...valid(),
+      stateDirectory,
+      channel: { awaitReview: notice({ description: '', input: z.object({}) }) },
+    } as never).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(isCockpitError(error, 'invalid-options')).toBe(true);
+    expect((error as { issues: Issue[] }).issues).toEqual([
+      expect.objectContaining({ path: ['channel', 'awaitReview', 'description'] }),
+    ]);
+    expect(existsSync(stateDirectory)).toBe(false);
   });
 });

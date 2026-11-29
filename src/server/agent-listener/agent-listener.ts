@@ -6,7 +6,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { join } from 'node:path';
-import { HOOKS_PATH, type HookRequest, type JsonValue } from '../driver.js';
+import { CHANNEL_PATH, HOOKS_PATH, type HookRequest, type JsonValue } from '../driver.js';
 import { readBodyWithin } from '../http/body.js';
 import type { HookAccess } from '../sessions/sessions.js';
 import { readOwnFile, type UntrustedStateError } from '../state/own-files.js';
@@ -83,6 +83,12 @@ export interface AgentListenerOptions {
   /** Gives the app what failed while a hook was served: the agent is answered 500, and no more. */
   readonly reportFailure: (cause: unknown) => void;
   /**
+   * Serves the app's channel on {@link CHANNEL_PATH}: handed each request
+   * of the path once it passed the browser-like check, before its token is
+   * read (the channel checks the token itself); none with no channel.
+   */
+  readonly channel?: (request: IncomingMessage, response: ServerResponse) => void;
+  /**
    * Node's bounds on a connection, its defaults unless given. They bound a
    * request's arrival and a kept-alive connection's idle time only, never a
    * held reply's wait: a test shortens them to show it.
@@ -123,7 +129,8 @@ export interface AgentListener {
  * for one the system chooses. The port bound is remembered.
  *
  * It serves `POST /hooks`, every request carrying a live session's token as
- * `Authorization: Bearer`. A request that looks like a browser's — an
+ * `Authorization: Bearer`, and hands the app's channel the requests of its
+ * path, when it has one. A request that looks like a browser's — an
  * `Origin` header, or a `Host` other than exactly `127.0.0.1:<port>` — is
  * refused 403 before its token is read; one without a live token is refused
  * 401 before anything else is said. A refused request's body is not read.
@@ -217,7 +224,7 @@ function close(server: Server): Promise<void> {
 const CONNECTION_LOST = Symbol('connection lost');
 
 /** What serving one request needs of its listener. */
-interface ServeContext extends Pick<AgentListenerOptions, 'receive' | 'reportFailure'> {
+interface ServeContext extends Pick<AgentListenerOptions, 'receive' | 'reportFailure' | 'channel'> {
   readonly port: number;
   readonly tokens: HookTokens;
   /** The responses held now, which the listener's close drops. */
@@ -227,13 +234,15 @@ interface ServeContext extends Pick<AgentListenerOptions, 'receive' | 'reportFai
 async function serve(
   request: IncomingMessage,
   response: ServerResponse,
-  { port, tokens, held, receive, reportFailure }: ServeContext,
+  { port, tokens, held, receive, reportFailure, channel }: ServeContext,
 ): Promise<void> {
   // Before the token: a page learns nothing of the listener's answer to one.
   if (looksLikeBrowser(request.headers, port)) return answer(response, 403);
+  const path = new URL(request.url ?? '/', 'http://listener').pathname;
+  // The channel reads its token itself: one that no launch holds now is its to refuse.
+  if (channel !== undefined && path === CHANNEL_PATH) return channel(request, response);
   const key = tokens.keyOf(bearerToken(request.headers.authorization));
   if (key === undefined) return answer(response, 401);
-  const path = new URL(request.url ?? '/', 'http://listener').pathname;
   if (path !== HOOKS_PATH) return answer(response, 404);
   if (request.method !== 'POST') return answer(response, 405, { allow: 'POST' });
   const text = await readBodyWithin(request, MAX_HOOK_BODY_BYTES).catch(

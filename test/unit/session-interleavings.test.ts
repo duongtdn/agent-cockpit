@@ -71,6 +71,10 @@ import { SessionHostError } from '../../src/server/session-host/session-host-err
 import { ATTACH_INTERVAL_MS } from '../../src/server/sessions/attach-watch.ts';
 import type { JobRuns } from '../../src/server/sessions/job-runs.ts';
 import {
+  createSessionChannels,
+  type SessionChannels,
+} from '../../src/server/sessions/session-channels.ts';
+import {
   createSessions,
   INPUT_BOX_BOUND_MS,
   LIVENESS_INTERVAL_MS,
@@ -83,8 +87,15 @@ import { openUnitsOfWork, type UnitsOfWork } from '../../src/server/sessions/uni
 import type { UnitRecord } from '../../src/server/state/records.ts';
 import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
 import type { Ask } from '../../src/shared/ask.ts';
+import type { ChannelSettled } from '../../src/shared/channel.ts';
 import { CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
+import { HOUSE } from '../support/channel-client.ts';
+import {
+  callInMemory,
+  cancelInMemory,
+  type InMemoryExchange,
+} from '../support/channel-in-memory.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
 import { PATIENCE } from '../support/patience.ts';
 import {
@@ -105,6 +116,7 @@ import {
   type FakeHost,
   type MemoryRecords,
   PROMPT_PATH,
+  type RecordingHookAccess,
   type StubDriver,
   type StubSettling,
   stubFolders,
@@ -113,6 +125,7 @@ import {
   TYPING_PATIENCE_MS,
   taskAskPath,
   taskBatchEndedPath,
+  taskCallStartedPath,
   taskElicitedPath,
   withdrawnScreen,
 } from '../support/sessions-doubles.ts';
@@ -246,6 +259,335 @@ function refOf(ask: Ask): string {
   return String(command).replace(/^touch /, '');
 }
 
+/** A call of the agent's to the channel, as the world made it. */
+interface MadeCall {
+  readonly key: string;
+  readonly token: string;
+  readonly message: string;
+  readonly arguments: unknown;
+  readonly rpcId: number;
+  readonly ref: string;
+  readonly exchange: InMemoryExchange;
+  /** How many times the key's channel had closed when the call was made. */
+  readonly closuresBefore: number;
+  /** Whether its body is held back, to be sent by a later command. */
+  held: boolean;
+}
+
+/** The answers an app gives a request: one that fits, one that does not. */
+const REQUEST_ANSWERS = { fits: { approved: true }, misfit: { approved: 'yes' } } as const;
+
+/**
+ * The channel as the world drives it: the agent's calls made in memory, the
+ * app's answers, and what the properties M1–M7 look at.
+ */
+class ChannelWatch {
+  /** Each breach of M1–M7: `M<n> <what>`. */
+  readonly breaches: string[] = [];
+  readonly #channels: SessionChannels;
+  readonly #hooks: RecordingHookAccess;
+  readonly #sessions: () => Sessions;
+  readonly #calls: MadeCall[] = [];
+  /** Every request told opened, in order: its id and key. */
+  readonly #opened: { readonly id: string; readonly key: string }[] = [];
+  /** The requests of background tasks. */
+  readonly taskRequests = new Set<string>();
+  /** What settled each request, as it was told, and how many times it was told. */
+  readonly #settledBy = new Map<string, ChannelSettled['by']>();
+  readonly #settledTold = new Map<string, number>();
+  /** The keys whose launch's channel is closed now, as the world saw the core close it. */
+  readonly #closed = new Set<string>();
+  /** How many times each key's channel was seen to close. */
+  readonly #closures = new Map<string, number>();
+  /** The calls that must be refused 401 once the runtime read their token (M7). */
+  readonly #mustBeRefused: { readonly made: MadeCall; readonly why: string }[] = [];
+  #nextRpcId = 0;
+
+  /** Whether the cockpit closed: from then on nobody is told, and nothing is checked. */
+  readonly #isClosed: () => boolean;
+  /**
+   * Told the key of each request as it is told opened, and whether it is a
+   * background task's: its session listed it in the step before, when the
+   * world could not yet tell whose it is.
+   */
+  readonly #requestOpened: (key: string, ofATask: boolean) => void;
+
+  constructor(
+    channels: SessionChannels,
+    hooks: RecordingHookAccess,
+    sessions: () => Sessions,
+    isClosed: () => boolean,
+    requestOpened: (key: string, ofATask: boolean) => void,
+  ) {
+    this.#channels = channels;
+    this.#hooks = hooks;
+    this.#sessions = sessions;
+    this.#isClosed = isClosed;
+    this.#requestOpened = requestOpened;
+    channels.on('awaitReview', (call) => {
+      const key = call.session?.key ?? '';
+      if (this.#opened.some(({ id }) => id === call.id))
+        this.breaches.push(`M3 opened again ${call.id}`);
+      if (this.#settledBy.has(call.id)) this.breaches.push(`M3 opened once settled ${call.id}`);
+      if (this.#closed.has(key))
+        this.breaches.push(`M1 ${key} ${call.id} told on a closed channel`);
+      this.#opened.push({ id: call.id, key });
+      if (call.task !== undefined) this.taskRequests.add(call.id);
+      this.#requestOpened(key, call.task !== undefined);
+    });
+    channels.on('publishModel', (call) => {
+      const key = call.session?.key ?? '';
+      if (this.#closed.has(key)) this.breaches.push(`M1 ${key} notice told on a closed channel`);
+    });
+    channels.follow(
+      'awaitReview',
+      () => {},
+      ({ id, by }) => {
+        const told = (this.#settledTold.get(id) ?? 0) + 1;
+        this.#settledTold.set(id, told);
+        this.#settledBy.set(id, by);
+        if (told > 1) this.breaches.push(`M3 told again ${id}`);
+      },
+    );
+  }
+
+  /** The requests of a key told opened and not yet told settled, in the order they opened. */
+  openOf(key: string): string[] {
+    return this.#opened
+      .filter((each) => each.key === key && !this.#settledBy.has(each.id))
+      .map(({ id }) => id);
+  }
+
+  /** Checks a session as it is told: M1, M2, M3. */
+  seeSession(session: Session): void {
+    if (this.#isClosed()) return;
+    const listed =
+      session.state === 'waiting'
+        ? session.pending.flatMap((each) => (each.kind === 'request' ? [each.id ?? ''] : []))
+        : [];
+    if (listed.length > 0 && this.#closed.has(session.key)) {
+      this.breaches.push(`M1 ${session.key} lists [${listed}] on a closed channel`);
+    }
+    for (const id of listed) {
+      if (this.#settledBy.has(id)) this.breaches.push(`M3 ${session.key} lists settled ${id}`);
+    }
+    const open = this.#channels
+      .snapshot()
+      .pending.filter((each) => each.session?.key === session.key)
+      .map(({ id }) => id);
+    if (listed.join() !== open.join()) {
+      this.breaches.push(`M2 ${session.key} lists [${listed}] with [${open}] open`);
+    }
+  }
+
+  /** The agent of the key calls a message, its own call or a task's, with the key's token now. */
+  call(
+    key: string,
+    message: 'awaitReview' | 'publishModel',
+    options: {
+      readonly task?: string;
+      readonly misfit?: boolean;
+      readonly held?: boolean;
+      readonly token?: string;
+    },
+    hear: (path: string) => void,
+  ): void {
+    const token = options.token ?? this.#hooks.tokenOf(key);
+    if (token === undefined) return;
+    const rpcId = ++this.#nextRpcId;
+    const ref = `ref-${rpcId}`;
+    if (options.task !== undefined) hear(taskCallStartedPath(options.task, ref));
+    const args =
+      message === 'publishModel'
+        ? { rooms: options.misfit === true ? [{ name: 3 }] : [{ name: 'Hall' }] }
+        : { summary: options.misfit === true ? 3 : 'Two floors.' };
+    const exchange = callInMemory(this.#channels.handle, {
+      token,
+      message,
+      arguments: args,
+      rpcId,
+      meta: { 'claudecode/toolUseId': ref },
+      bodyHeld: options.held === true,
+    });
+    this.#calls.push({
+      key,
+      token,
+      message,
+      arguments: args,
+      rpcId,
+      ref,
+      exchange,
+      closuresBefore: this.#closures.get(key) ?? 0,
+      held: options.held === true,
+    });
+  }
+
+  /** A call with the key's previous launch's token: refused (M7). */
+  callWithEarlierToken(key: string): void {
+    const token = this.#hooks.tokensOf(key).at(-2);
+    if (token === undefined) return;
+    const before = this.#calls.length;
+    this.call(key, 'awaitReview', { token }, () => {});
+    const made = this.#calls[before];
+    if (made !== undefined) this.#expectRefused(made, 'an earlier token');
+  }
+
+  /** Sends the held bodies of the key's calls: a call held across a close of its channel opens nothing (M7). */
+  async releaseHeld(key: string): Promise<void> {
+    const held = this.#calls.filter((each) => each.key === key && each.held);
+    const openedBefore = this.#opened.length;
+    // A close while the bodies are read is no close across the hold: a call opened before it is settled by it.
+    const closuresAtRelease = this.#closures.get(key) ?? 0;
+    for (const each of held) {
+      each.held = false;
+      each.exchange.release();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    const closedAcross = held.filter((each) => closuresAtRelease > each.closuresBefore);
+    if (closedAcross.length > 0 && closedAcross.length === held.length) {
+      const opened = this.#opened.slice(openedBefore).filter((each) => each.key === key);
+      if (opened.length > 0)
+        this.breaches.push(`M7 ${key} held across a close opened ${opened.length}`);
+    }
+  }
+
+  /** The agent cancels one of the key's calls, drawn from every one it made. */
+  cancel(key: string, pick: number): void {
+    const made = this.#pick(key, pick);
+    if (made !== undefined) cancelInMemory(this.#channels.handle, made.token, made.rpcId);
+  }
+
+  /** The agent closes the connection of one of the key's calls. */
+  closeConnection(key: string, pick: number): void {
+    this.#pick(key, pick)?.exchange.close();
+  }
+
+  /**
+   * The agent, signalled, sends again each call of its launch still
+   * unanswered on a new connection, before it exits (spike e1): each is
+   * refused, its channel closed (M7).
+   */
+  sendAgainAsSignalled(key: string): void {
+    const token = this.#hooks.tokenOf(key);
+    const unanswered = this.#calls.filter(
+      (each) => each.key === key && each.token === token && !each.held && !each.exchange.ended,
+    );
+    for (const each of unanswered) {
+      each.exchange.close();
+      const again = callInMemory(this.#channels.handle, {
+        token: each.token,
+        message: each.message,
+        arguments: each.arguments,
+        rpcId: each.rpcId,
+        meta: { 'claudecode/toolUseId': each.ref },
+      });
+      this.#expectRefused({ ...each, exchange: again, held: false }, 'sent again as signalled');
+    }
+  }
+
+  /**
+   * The app answers a request: one drawn from every request id issued, or
+   * one never issued; checked as M4 says.
+   */
+  respond(
+    pick: number | 'unknown',
+    given: keyof typeof REQUEST_ANSWERS,
+    closed: () => boolean,
+  ): void {
+    const id =
+      pick === 'unknown'
+        ? 'no-such-request'
+        : (this.#opened[pick % Math.max(this.#opened.length, 1)]?.id ?? 'no-such-request');
+    const issued = this.#opened.some((each) => each.id === id);
+    const settledBefore = this.#settledBy.get(id);
+    const openBefore = issued && settledBefore === undefined;
+    this.#channels.respond(id, REQUEST_ANSWERS[given]).then(
+      () => {
+        if (settledBefore !== undefined)
+          this.breaches.push(`M4 answer to ${id} settled ${settledBefore} taken`);
+        if (given === 'misfit') this.breaches.push(`M4 misfit answer to ${id} taken`);
+      },
+      (refused: unknown) => {
+        if (closed() && !(refused instanceof CockpitError)) return;
+        const by = this.#settledBy.get(id);
+        const fine =
+          (isCockpitError(refused, 'already-settled') && by !== undefined && refused.by === by) ||
+          (isCockpitError(refused, 'unknown-id') && !issued) ||
+          (isCockpitError(refused, 'invalid-answer') && given === 'misfit' && openBefore);
+        if (!fine) this.breaches.push(`M4 answer to ${id} refused ${String(refused)}`);
+      },
+    );
+  }
+
+  /**
+   * The world saw the core close the key's channel (its agent signalled or
+   * killed, its going written, a launch that failed): every request of the
+   * launch told settled before (M5).
+   */
+  closedFor(key: string, what: string): void {
+    if (!this.#isClosed()) {
+      for (const id of this.openOf(key)) this.breaches.push(`M5 ${key} ${id} open at the ${what}`);
+    }
+    if (!this.#closed.has(key)) this.#closures.set(key, (this.#closures.get(key) ?? 0) + 1);
+    this.#closed.add(key);
+  }
+
+  /** The key's channel opens again: a new start, or a kill that failed. */
+  reopenedFor(key: string): void {
+    this.#closed.delete(key);
+  }
+
+  /** Whether the key's session lists a request now. */
+  listsARequest(key: string): boolean {
+    const session = this.#sessions().session(key);
+    return session?.state === 'waiting' && session.pending.some((each) => each.kind === 'request');
+  }
+
+  /** Whether the key's session lists background tasks' requests alone. */
+  listsTasksRequestsAlone(key: string): boolean {
+    const session = this.#sessions().session(key);
+    return (
+      session?.state === 'waiting' &&
+      session.pending.every(
+        (each) => each.kind === 'request' && this.taskRequests.has(each.id ?? ''),
+      )
+    );
+  }
+
+  /** Checks, once every agent exited, that every request opened was told settled exactly once (M3). */
+  checkEveryRequestSettled(): void {
+    for (const { id } of this.#opened) {
+      const told = this.#settledTold.get(id) ?? 0;
+      if (told !== 1) this.breaches.push(`M3 told ${told} times ${id}`);
+    }
+  }
+
+  #pick(key: string, pick: number): MadeCall | undefined {
+    const ofKey = this.#calls.filter((each) => each.key === key);
+    return ofKey[pick % Math.max(ofKey.length, 1)];
+  }
+
+  /** A call that must be refused 401 once the runtime read its token. */
+  #expectRefused(made: MadeCall, why: string): void {
+    this.#mustBeRefused.push({ made, why });
+  }
+
+  /**
+   * Checks, once a command ran, that each call that had to be refused and
+   * was answered was refused (M7): 401, or 503 once the cockpit closed.
+   */
+  checkTheRefusals(closed: boolean): void {
+    for (const { made, why } of this.#mustBeRefused.splice(0)) {
+      const { status } = made.exchange;
+      if (status === undefined) this.#mustBeRefused.push({ made, why });
+      else if (status !== 401 && !(closed && status === 503)) {
+        this.breaches.push(`M7 ${made.key} call ${why} answered ${status}`);
+      }
+    }
+  }
+}
+
 /** The core and the units of work on their doubles, and what the properties look at. */
 class World {
   readonly host: FakeHost = createFakeHost();
@@ -374,6 +716,8 @@ class World {
    * drawn back into the box by the interrupt's keys, read on screen.
    */
   readonly #restSeenInTheInterrupt = new Set<string>();
+  /** What each key's screen shows, as a command last showed it. */
+  readonly #shown = new Map<string, string>();
   /** The keys whose interrupt runs in the core and saw its session listed waiting on background tasks' asks alone. */
   readonly #tasksAloneSeen = new Set<string>();
   /**
@@ -386,6 +730,27 @@ class World {
   readonly #removedConversations = new Map<string, Set<string>>();
 
   readonly #idleTimeoutMs: number | undefined;
+  readonly hooks: RecordingHookAccess = createRecordingHookAccess();
+  readonly channels: SessionChannels = createSessionChannels({
+    declaration: HOUSE,
+    serverInfo: { name: 'house', version: '0.0.0' },
+    url: 'http://127.0.0.1:4000/channel',
+    callRefOf: (meta) => this.#driver.callRefOf(meta),
+    reportFailure: (cause) => this.channelFailures.push(String(cause)),
+  });
+  /** What the channel's runtime reported failing: nothing, ever. */
+  readonly channelFailures: string[] = [];
+  readonly channel: ChannelWatch = new ChannelWatch(
+    this.channels,
+    this.hooks,
+    () => this.sessions,
+    () => this.closed,
+    (key, ofATask) => {
+      // A call of the session's own, as its ask is: its own turn goes on.
+      if (!ofATask) this.#ownTurnMoved(key, false);
+      else this.#seeIdles(this.sessions.list().filter((session) => session.key === key));
+    },
+  );
 
   constructor({ exitOnSignal, escWithdraws, slowness, idleTimeoutMs, elicitations }: Setting) {
     this.#idleTimeoutMs = idleTimeoutMs;
@@ -404,10 +769,17 @@ class World {
     this.#watchTheRemovals();
     // An agent draws its input box unless a command shows another screen.
     for (const key of KEYS) this.show(key, 'input-box');
+    const revoke = this.hooks.revoke.bind(this.hooks);
+    this.hooks.revoke = (key) => {
+      // Its going written, or a launch that failed: the core closed its channel first.
+      this.channel.closedFor(key, 'going');
+      revoke(key);
+    };
     this.sessions = createSessions({
       host: this.host,
       driver,
-      hooks: createRecordingHookAccess(),
+      hooks: this.hooks,
+      channel: this.channels,
       folders: stubFolders(),
       environment: () => ({ PATH: '/usr/bin' }),
       admitAgent: async () => {},
@@ -422,13 +794,17 @@ class World {
         const key = KEYS.find((each) => this.host.pidOf(each) === pid);
         if (key === undefined) return;
         this.#ending.add(key);
+        this.channel.closedFor(key, 'signal');
+        this.channel.sendAgainAsSignalled(key);
         if (exitOnSignal) this.host.exit(key);
       },
       elicitations,
     });
+    this.channels.bind(this.sessions);
     this.sessions.follow((list) => {
       this.#seeEnds(list);
       this.#seeIdles(list);
+      for (const session of list) this.channel.seeSession(session);
     });
     this.#watchTheAsks();
     this.#watchTheEndabilityCounts();
@@ -472,6 +848,7 @@ class World {
    * yet.
    */
   show(key: string, screen: 'input-box' | 'dialog' | 'withdrawn' | 'blank'): void {
+    this.#shown.set(key, screen);
     if (screen === 'blank') this.host.show(key, '');
     else if (screen === 'withdrawn') {
       this.host.show(key, withdrawnScreen(this.lastPrompt.get(key) ?? ''));
@@ -557,7 +934,34 @@ class World {
   close(): void {
     this.closed = true;
     this.call('close', this.unitsOfWork.close());
+    this.channels.close();
     this.sessions.close();
+  }
+
+  /** The agent of the key calls `awaitReview`, its own call or a task's: only an agent on the host calls. */
+  request(key: string, task?: Task, held = false): void {
+    if (this.host.pidOf(key) === undefined) return;
+    if (task !== undefined && this.sessions.session(key)?.state === 'starting') return;
+    if (task !== undefined && this.sessions.session(key)?.state === 'idle')
+      this.#idleBeneath.add(key);
+    this.channel.call(
+      key,
+      'awaitReview',
+      { ...(task === undefined ? {} : { task }), held },
+      (path) => this.receive(key, path),
+    );
+  }
+
+  /** The agent of the key publishes a notice, or calls with an input that does not fit. */
+  notice(key: string, misfit: boolean): void {
+    if (this.host.pidOf(key) === undefined) return;
+    const message = misfit ? 'awaitReview' : 'publishModel';
+    this.channel.call(key, message, { misfit }, (path) => this.receive(key, path));
+  }
+
+  /** A call with the key's previous launch's token, as an agent left from it would make. */
+  requestWithEarlierToken(key: string): void {
+    this.channel.callWithEarlierToken(key);
   }
 
   /**
@@ -851,11 +1255,14 @@ class World {
    * the core nor the hooks move again.
    */
   checkTheAsks(): void {
+    this.channel.checkTheRefusals(this.closed);
     if (this.closed) return;
     for (const key of KEYS) {
       const session = this.sessions.session(key);
       const listed =
-        session?.state === 'waiting' ? session.pending.flatMap((each) => each.id ?? []) : [];
+        session?.state === 'waiting'
+          ? session.pending.flatMap((each) => (each.kind === 'request' ? [] : (each.id ?? [])))
+          : [];
       const pending = this.asks.pending(key).map((ask) => ask.id);
       if (listed.join() !== pending.join()) {
         this.askBreaches.push(`${key} lists [${listed}] with [${pending}] pending`);
@@ -1044,6 +1451,7 @@ class World {
     const start = host.start.bind(host);
     host.start = async (options) => {
       this.#ending.delete(options.name);
+      this.channel.reopenedFor(options.name);
       this.#ownTurnMoved(options.name, false);
       this.#idleBeneath.delete(options.name);
       if (this.failNextStart) {
@@ -1056,8 +1464,16 @@ class World {
     const kill = host.kill.bind(host);
     host.kill = async (name) => {
       this.#ending.add(name);
+      this.channel.closedFor(name, 'kill');
       await elapsed(slowness.kill);
-      return kill(name);
+      try {
+        return await kill(name);
+      } catch (error) {
+        // A kill that failed leaves the session live: it takes keys again, its channel opens again.
+        this.#ending.delete(name);
+        this.channel.reopenedFor(name);
+        throw error;
+      }
     };
     const countAttached = host.countAttached.bind(host);
     host.countAttached = async (name) => {
@@ -1116,6 +1532,8 @@ class World {
         this.#idleSeen.delete(key);
         this.#tasksAloneSeen.delete(key);
         this.#restSeenInTheInterrupt.delete(key);
+        // A prompt shown withdrawn already is read so as the interrupt runs: its own turn rests.
+        if (this.#shown.get(key) === 'withdrawn') this.#restSeenInTheInterrupt.add(key);
         if (this.#waitsOnTasksAlone(this.sessions.session(key))) this.#tasksAloneSeen.add(key);
         this.#interruptsRunning.add(key);
         try {
@@ -1151,7 +1569,11 @@ class World {
   #waitsOnTasksAlone(session: Session | undefined): boolean {
     return (
       session?.state === 'waiting' &&
-      session.pending.every((each) => each.id !== undefined && this.#taskAsks.has(each.id))
+      session.pending.every(
+        (each) =>
+          each.id !== undefined &&
+          (this.#taskAsks.has(each.id) || this.channel.taskRequests.has(each.id)),
+      )
     );
   }
 
@@ -1261,6 +1683,15 @@ class World {
     if (write === INTERRUPT_KEYS) this.#pressedToInterrupt(key, write);
     // A write to a session gone is refused by the host: nothing reaches an agent.
     if (this.host.pidOf(key) === undefined) return;
+    if (this.channel.listsARequest(key) && !this.#interrupting.has(key)) {
+      this.channel.breaches.push(`M6 ${key} ${write} pressed while a request is listed`);
+    }
+    const ownTurnOver = this.#ownTurnOver.has(key) || this.#idleBeneath.has(key);
+    // The interrupt's choice of keys: its first press, not the busy keys after a form it closed first.
+    const chosenPress = firstPress && !this.#terminalPressedAt.has(key);
+    if (chosenPress && ownTurnOver && this.channel.listsTasksRequestsAlone(key)) {
+      this.channel.breaches.push(`M6 ${key} busy keys over tasks' requests alone`);
+    }
     const allowedPress = fallbackAfterTheReply || forAnAskByKeys || afterTheForm;
     const ownAsks = this.asks.pending(key).filter((ask) => !this.#taskAsks.has(ask.id));
     if (!allowedPress && ownAsks.some((ask) => ask.answerable === 'app')) {
@@ -1480,6 +1911,79 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
         world.failNextStart = true;
       }),
     ),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.constant(
+      command('the next kill fails', (world) =>
+        world.host.failNextKill(new SessionHostError('host-failed', 'tmux failed to kill.')),
+      ),
+    ),
+  },
+  {
+    weight: 4,
+    arbitrary: fc
+      .tuple(file, fc.constantFrom<Task | 'own'>('own', ...TASKS))
+      .map(([file, who]) =>
+        command(`request ${file} ${who === 'own' ? 'own' : `task ${who}`}`, (world) =>
+          world.request(keyOf(file), who === 'own' ? undefined : who),
+        ),
+      ),
+  },
+  {
+    weight: 2,
+    arbitrary: file.map((file) =>
+      command(`request-held ${file}`, (world) => world.request(keyOf(file), undefined, true)),
+    ),
+  },
+  {
+    weight: 2,
+    arbitrary: file.map((file) =>
+      command(`release-calls ${file}`, (world) => world.channel.releaseHeld(keyOf(file))),
+    ),
+  },
+  {
+    weight: 1,
+    arbitrary: file.map((file) =>
+      command(`request-earlier-token ${file}`, (world) =>
+        world.requestWithEarlierToken(keyOf(file)),
+      ),
+    ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc
+      .tuple(file, fc.boolean())
+      .map(([file, misfit]) =>
+        command(`${misfit ? 'misfit' : 'notice'} ${file}`, (world) =>
+          world.notice(keyOf(file), misfit),
+        ),
+      ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc
+      .tuple(file, fc.nat({ max: 7 }), fc.boolean())
+      .map(([file, pick, closes]) =>
+        command(`${closes ? 'connection-closed' : 'cancel'} ${file} ${pick}`, (world) =>
+          closes
+            ? world.channel.closeConnection(keyOf(file), pick)
+            : world.channel.cancel(keyOf(file), pick),
+        ),
+      ),
+  },
+  {
+    weight: 3,
+    arbitrary: fc
+      .tuple(
+        fc.oneof(fc.nat({ max: 15 }), fc.constant('unknown' as const)),
+        fc.constantFrom('fits' as const, 'misfit' as const),
+      )
+      .map(([pick, given]) =>
+        command(`respond ${pick} ${given}`, (world) =>
+          world.channel.respond(pick, given, () => world.closed),
+        ),
+      ),
   },
   {
     weight: 8,
@@ -1707,7 +2211,7 @@ afterEach(() => {
 
 describe('the sessions, whatever the order of what happens to them', () => {
   it(
-    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed',
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close',
     async () => {
       const { parameters, replayPath } = replay();
       await fc.assert(
@@ -1737,6 +2241,10 @@ describe('the sessions, whatever the order of what happens to them', () => {
               if (!world.closed) world.checkEveryAskSettled();
               if (!world.closed) world.checkTheClosingReplies();
               if (!world.closed) world.checkTheHandOvers();
+              if (!world.closed) world.channel.checkEveryRequestSettled();
+              world.channel.checkTheRefusals(world.closed);
+              expect(world.channel.breaches).toEqual([]);
+              expect(world.channelFailures).toEqual([]);
               expect(world.taskBreaches).toEqual([]);
               expect(world.busyKeysTooEarly).toEqual([]);
               expect(world.askBreaches).toEqual([]);

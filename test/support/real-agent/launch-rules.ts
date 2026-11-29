@@ -91,6 +91,9 @@ export function plainLoopbackOrigin(text: string): string | undefined {
   return hasOnlyAnOrigin ? url.origin : undefined;
 }
 
+const atMostNineDigits: Check<string> = (value) =>
+  /^\d{1,9}$/.test(value) ? undefined : 'not a whole number of nine digits at most';
+
 const aWholeNumber: Check<string> = (value) =>
   /^\d{1,3}$/.test(value) ? undefined : 'not a whole number of three digits at most';
 
@@ -136,6 +139,10 @@ export const VARIABLE_RULES: Readonly<Record<string, VariableRule>> = {
   DISABLE_AUTOUPDATER: required(exactly('1')),
   // How often a failed request is tried again: a test of a failed turn needs it few.
   CLAUDE_CODE_MAX_RETRIES: optional(aWholeNumber),
+  // Keeps a long channel call in the turn, as the driver's launch does: only off.
+  CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: optional(exactly('0')),
+  // The agent's limit on an MCP call, which a test makes short to show the channel's own outlives it.
+  MCP_TOOL_TIMEOUT: optional(atMostNineDigits),
   PATH: optional(allowedAsIs),
   LANG: optional(allowedAsIs),
   ...Object.fromEntries(TERMINAL_VARIABLES.map((name) => [name, theTerminals])),
@@ -190,6 +197,25 @@ const hooksThatStayLocal: Check<unknown> = (hooks) => {
   }
   const problems = groups.flatMap((group) => (group.hooks as unknown[]).map(hookProblem));
   return problems.find((problem) => problem !== undefined);
+};
+
+/** A URL pattern of an MCP server entry that names only a loopback address. */
+const LOOPBACK_SERVER_PATTERN = /^http:\/\/(127\.0\.0\.1|localhost)[:/]/;
+
+/** A list of MCP server entries, each a name or a loopback URL pattern alone. */
+const mcpServerEntries: Check<unknown> = (entries) => {
+  if (!Array.isArray(entries)) return 'not a list of entries';
+  for (const entry of entries) {
+    if (!isRecord(entry) || Object.keys(entry).length !== 1) {
+      return `the entry ${JSON.stringify(entry)}, not one of serverName or serverUrl alone`;
+    }
+    if (typeof entry.serverName === 'string') continue;
+    const url = entry.serverUrl;
+    if (typeof url !== 'string' || !LOOPBACK_SERVER_PATTERN.test(url)) {
+      return `the entry ${JSON.stringify(entry)}, neither a name nor a pattern of a loopback address`;
+    }
+  }
+  return undefined;
 };
 
 /** A domain of the sandbox's allow-list that stays local: a port of `127.0.0.1`. */
@@ -258,6 +284,10 @@ export const SETTINGS_RULES: Readonly<Record<string, Check<unknown>>> = {
   // The input box's editor, the driver's standard one or the person's vim: keys, nothing more.
   editorMode: (value) =>
     value === 'normal' || value === 'vim' ? undefined : 'neither normal nor vim',
+  // Which MCP servers the agent may not, or may only, contact: by name, or by a pattern of a
+  // loopback address, either only narrowing whom the agent calls.
+  deniedMcpServers: mcpServerEntries,
+  allowedMcpServers: mcpServerEntries,
   // The person's plugins switched on or off: what each holds is checked where it is installed,
   // in the configuration folder (pluginsProblem).
   enabledPlugins: (value) =>
@@ -347,12 +377,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * value that begins with a dash as an option of its own, which no rule saw.
  */
 const aUuid: Check<string> = (value) => (UUID.test(value) ? undefined : 'not a UUID');
-
-function notNeededYet(what: string): Check<string> {
-  return refused(
-    `${what}, and no launch needs it yet: one that does changes its rule in OPTION_RULES (${RULES_FILE})`,
-  );
-}
 
 /** The sources of settings `--setting-sources` may name, beside the command line's own. */
 const SETTING_SOURCES: readonly string[] = ['user', 'project', 'local'];
@@ -535,7 +559,8 @@ export const OPTION_RULES: Readonly<Record<string, Check<string>>> = {
   '--settings': checkedSettings,
   '--permission-mode': allowedAsIs,
   '--model': allowedAsIs,
-  '--mcp-config': notNeededYet('it would give the agent servers to call'),
+  // Checked against the launch's own hooks: see mcpConfigProblem, which argumentsProblem asks.
+  '--mcp-config': refused('it is checked with the launch it is given in'),
   '--plugin-dir': aPluginOfCommandsAndMcpServers,
   '--setting-sources': someSettingSources,
 };
@@ -567,7 +592,11 @@ export const argumentsProblem: Check<readonly string[]> = (args, root) => {
   while (index < options.length) {
     const option = options[index] as string;
     const isFlag = FLAG_RULES.includes(option);
-    const problem = isFlag ? undefined : optionProblem(option, options[index + 1], root);
+    const problem = isFlag
+      ? undefined
+      : option === '--mcp-config'
+        ? mcpConfigProblem(options[index + 1], options, root)
+        : optionProblem(option, options[index + 1], root);
     if (problem !== undefined) return problem;
     index += isFlag ? 1 : 2;
   }
@@ -839,4 +868,94 @@ function pluginFolderProblem(folder: string, root: string): string | undefined {
     if (problem !== undefined) return `the plugin ${plugin}: ${problem}`;
   }
   return undefined;
+}
+
+/** What the channel's server may say in an MCP configuration, as the driver writes it. */
+const CHANNEL_SERVER_KEYS: readonly string[] = ['type', 'url', 'headers', 'timeout'];
+
+/** The origin of the launch's HTTP hooks: the run's own listener, which the agent already reports to. */
+function hooksOriginOf(options: readonly string[]): string | undefined {
+  const at = options.indexOf('--settings');
+  const value = at === -1 ? undefined : options[at + 1];
+  if (value === undefined) return undefined;
+  let settings: unknown;
+  try {
+    settings = JSON.parse(isAbsolute(value) ? readFileSync(value, 'utf8') : value);
+  } catch {
+    return undefined;
+  }
+  const hooks = isRecord(settings) && isRecord(settings.hooks) ? settings.hooks : {};
+  const urls = (Object.values(hooks).flat() as { hooks?: unknown }[]).flatMap((group) =>
+    Array.isArray(group?.hooks)
+      ? group.hooks.flatMap((hook: unknown) =>
+          isRecord(hook) && hook.type === 'http' && typeof hook.url === 'string' ? [hook.url] : [],
+        )
+      : [],
+  );
+  const origins = new Set(urls.map((url) => loopbackUrl(url)?.origin));
+  const [origin] = origins;
+  return origins.size === 1 ? origin : undefined;
+}
+
+/**
+ * The MCP configuration of `--mcp-config` passes only as the driver writes
+ * the channel's: a file nobody can write, inside the root, of one server,
+ * an `http` one at the launch's own hooks' origin and its `/channel` path,
+ * with a bearer token and a timeout, and nothing else: the agent calls no
+ * one the run does not own.
+ */
+function mcpConfigProblem(
+  file: string | undefined,
+  options: readonly string[],
+  root: string,
+): string | undefined {
+  const problem = mcpConfigFileProblem(file, options, root);
+  return problem === undefined ? undefined : `--mcp-config is ${problem}`;
+}
+
+function mcpConfigFileProblem(
+  file: string | undefined,
+  options: readonly string[],
+  root: string,
+): string | undefined {
+  if (file === undefined || !isAbsolute(file)) return 'no file of the run';
+  const status = lstatSync(file, { throwIfNoEntry: false });
+  if (status?.isFile() !== true || !isInside(realpathSync(file), realpathSync(root))) {
+    return `${JSON.stringify(file)}, no real file inside ${root}`;
+  }
+  if ((status.mode & WRITE_PERMISSIONS) !== 0) {
+    return `${JSON.stringify(file)}, which can be written: it could change after its check`;
+  }
+  let content: unknown;
+  try {
+    content = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return 'a file that is no JSON';
+  }
+  if (!isRecord(content) || !isRecord(content.mcpServers) || Object.keys(content).length !== 1) {
+    return 'a configuration of anything but mcpServers';
+  }
+  const servers = Object.values(content.mcpServers);
+  if (servers.length !== 1)
+    return `${servers.length} servers: it gives the channel's one server only`;
+  return channelServerProblem(servers[0], hooksOriginOf(options));
+}
+
+function channelServerProblem(
+  server: unknown,
+  hooksOrigin: string | undefined,
+): string | undefined {
+  if (!isRecord(server)) return 'a server that is no object';
+  const [other] = Object.keys(server).filter((key) => !CHANNEL_SERVER_KEYS.includes(key));
+  if (other !== undefined) return `a server with ${JSON.stringify(other)}, which has no rule`;
+  if (server.type !== 'http') return `a server of type ${JSON.stringify(server.type)}`;
+  if (hooksOrigin === undefined || server.url !== `${hooksOrigin}/channel`) {
+    return `a server whose url ${JSON.stringify(server.url)} is not the channel's path at the launch's hooks' origin (${hooksOrigin})`;
+  }
+  const headers = isRecord(server.headers) ? Object.entries(server.headers) : [];
+  const [[name, value] = []] = headers;
+  if (headers.length !== 1 || name !== 'Authorization' || !/^Bearer \S+$/.test(String(value))) {
+    return 'a server whose header is anything but its bearer token';
+  }
+  return typeof server.timeout === 'number' ? undefined : 'a server whose timeout is no number';
 }

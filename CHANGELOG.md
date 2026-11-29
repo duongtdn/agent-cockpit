@@ -15,8 +15,7 @@ Nothing is published yet.
 - `notice`, `request` and `defineChannel` from `./channel`, with the types
   `Notice`, `Request`, `ChannelMessage` and `Channel`: the channel
   declaration an app's server and pages share. They check nothing; the
-  cockpit is to check a declaration when it starts (`invalid-options`), once
-  it takes the `channel` option.
+  cockpit checks a declaration when it starts (`invalid-options`).
 - `createCockpit({ name, directory, driver, jobs, hiddenEnv?, stateDirectory?,
   agentPort?, authorize?, origins?, terminal?, port? })` from `.`, with the types `Cockpit`, `CockpitOptions`,
   `Job`, `RunResult`, `Session` and `EndReason`: checks its options
@@ -532,12 +531,43 @@ Nothing is published yet.
   while a task's ask shows in the terminal, where a key would answer it;
   `end` goes on past that refusal. `examples/asks-on-page` gains the jobs
   "Read and ask" (three asks at once) and "A background task".
+- The channel in a session. `createCockpit({ channel })` takes a
+  declaration of `./channel`, checked as the cockpit starts with every
+  other option (one `invalid-options`, the declaration's issues under
+  `channel`; with a channel, Claude Code's driver takes an app `name` of
+  letters, digits, `_` or `-` only, each tool's full name
+  `mcp__<name>__<message>` at most 128 characters). Every launch's agent is
+  served the messages as tools of an MCP server named after the app, on the
+  agent-facing listener (`/channel`), with the launch's own token as its
+  bearer header and a timeout of 30 days; Claude Code's launch allows the
+  server and keeps a long call in the turn. `cockpit.channel.on(message,
+  handler)` tells every call as it arrives, `follow(message, handler,
+  settled?)` a request message's pending requests then each new one, and
+  each settlement, and `respond(id, output)` answers (`already-settled`,
+  `unknown-id`, `invalid-answer`). A session waiting on a request is
+  `waiting`, `{ kind: 'request', id }` listed with the asks; a background
+  task's request carries its task. An interrupt cancels a request (one Esc);
+  an end settles every request of the launch `cancelled` as it begins,
+  before the signal, and the launch's later calls are refused. A session
+  whose launch found the channel hidden from the agent (a permission deny,
+  `deniedMcpServers`, an `allowedMcpServers` list without it, in any
+  settings source the launch loads, or the app's own permissions) carries
+  `channelDenied: ChannelDenial[]` in every state but `ended`.
+  `createCockpitClient({ baseUrl, channel })` takes the same declaration,
+  and `client.channel` gives the same members over the wire (one stream;
+  a request that arrived while it was down given once from the next
+  snapshot, a notice of that time lost to the page). New types from `.`
+  and `./client`: `ChannelCall`, `ChannelRequest`, `ChannelSettled`,
+  `ChannelDenial`; from `./channel`: `ChannelShape`. `Cockpit`,
+  `CockpitOptions`, `CockpitClient` and `CockpitClientOptions` are generic
+  over the declaration; `cockpitFastify` takes a cockpit of any.
 
 ### Not yet: refused or missing in this version
 
 - `createCockpit` refuses every option but `name`, `directory`, `driver`,
   `jobs`, `hiddenEnv`, `stateDirectory`, `agentPort`, `authorize`,
-  `origins`, `terminal`, `port`, `maxSessions`, `idleTimeout` and `elicitations`, and every job field but
+  `origins`, `terminal`, `port`, `maxSessions`, `idleTimeout`,
+  `elicitations` and `channel`, and every job field but
   `id`, `title`, `description`, `args`, `key`, `prompt`, `driver`,
   `options`, `directory` and `fresh`, with `invalid-options`.
 - A key whose tmux session an earlier process of the app left cannot be run:
@@ -547,4 +577,8 @@ Nothing is published yet.
 - `createCockpit` checks the platform and tmux, not Node's version.
 - The client has no `sessions.list()`; no activity events are built.
 - An ask pending when the server stops is not offered again after a
-  restart: the agent keeps its dialog in the terminal.
+  restart: the agent keeps its dialog in the terminal. Nor is a channel
+  request: the agent waits on its call until its own idle limit, and no
+  settlement `lost` is emitted yet.
+- A denial of the channel held in server-managed settings or an operating
+  system's policy is not reported: no file the driver reads holds them.

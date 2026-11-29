@@ -14,6 +14,7 @@
  */
 
 import type { Ask, AskAnswer, AskSettled } from './ask.js';
+import type { ChannelCall, ChannelRequest, ChannelSettled } from './channel.js';
 import type { CockpitErrorCode, CockpitErrorFields } from './cockpit-error.js';
 import type { Choice, JobDescription } from './job.js';
 import {
@@ -149,6 +150,17 @@ export const ASKS_ANSWER_PATH = '/asks/answer';
  */
 export const FOLLOW_ASKS_PATH = '/follow/asks';
 
+/** `POST`: answers a channel request. The body is a {@link ChannelRespondRequest}; the answer `204`, with no body. */
+export const CHANNEL_RESPOND_PATH = '/channel/respond';
+
+/**
+ * A WebSocket: follows the channel. The server sends a {@link ChannelMessage}
+ * at each connection, then a {@link ChannelCallMessage} for each call the
+ * agent makes (notices and requests) and a {@link ChannelSettledMessage}
+ * for each settlement; the browser sends nothing.
+ */
+export const FOLLOW_CHANNEL_PATH = '/follow/channel';
+
 /** The query parameter of {@link FOLLOW_ASKS_PATH} that names the one session followed. */
 export const FOLLOW_ASKS_KEY = 'key';
 
@@ -276,6 +288,14 @@ export interface AnswerRequest {
   readonly id: string;
   /** The answer, which the server checks against the ask's kind. */
   readonly answer: AskAnswer;
+}
+
+/** The body of a {@link CHANNEL_RESPOND_PATH} request. */
+export interface ChannelRespondRequest {
+  /** The request's id. */
+  readonly id: string;
+  /** The answer, which the server checks against the request's output schema. */
+  readonly output: unknown;
 }
 
 /** The answer to an {@link INTERRUPT_PATH} request that succeeded: what the interrupt did. */
@@ -421,6 +441,31 @@ export interface AskSettledMessage extends AskSettled {
 
 /** Everything the server sends on {@link FOLLOW_ASKS_PATH}. */
 export type AsksServerMessage = AsksMessage | AskMessage | AskSettledMessage;
+
+/**
+ * The first message on {@link FOLLOW_CHANNEL_PATH}, at each connection:
+ * the requests pending, then the settlements the cockpit remembers (its
+ * 1,000 most recent), oldest first. No notice: the cockpit stores none.
+ */
+export interface ChannelMessage {
+  readonly type: 'channel';
+  readonly pending: readonly ChannelRequest[];
+  readonly settled: readonly ChannelSettled[];
+}
+
+/** A call the agent made, notice or request, as it was accepted. */
+export interface ChannelCallMessage {
+  readonly type: 'channel-call';
+  readonly call: ChannelCall;
+}
+
+/** A request settled. */
+export interface ChannelSettledMessage extends ChannelSettled {
+  readonly type: 'channel-settled';
+}
+
+/** What the server sends on {@link FOLLOW_CHANNEL_PATH}. */
+export type ChannelServerMessage = ChannelMessage | ChannelCallMessage | ChannelSettledMessage;
 
 /** A modifier key held with a key. */
 export type KeyModifier = 'shift' | 'ctrl' | 'alt' | 'meta';

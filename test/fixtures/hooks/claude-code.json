@@ -306,6 +306,32 @@
         }
       },
       {
+        "shape": "tool_name=mcp__house__publishModel +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "03c396d8-32e1-4615-81fb-0672a7b95e1e",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PermissionRequest",
+          "tool_name": "mcp__house__publishModel",
+          "tool_input": {
+            "rooms": [
+              {
+                "name": "Hall"
+              }
+            ]
+          },
+          "mcp_server": {
+            "name": "house",
+            "source": "dynamic"
+          }
+        }
+      },
+      {
         "shape": "tool_name=Read +permission_suggestions",
         "payload": {
           "session_id": "{{session_id}}",
@@ -955,6 +981,72 @@
         }
       },
       {
+        "shape": "tool_name=mcp__house__awaitReview +agent_id +agent_type +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "61084df3-7ee6-4346-af22-b62ef3ea27cb",
+          "permission_mode": "default",
+          "agent_id": "ada02efe2be7ff75e",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__house__awaitReview",
+          "tool_input": {
+            "summary": "Two floors, four rooms."
+          },
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "{\"approved\":true,\"note\":\"\"}"
+            }
+          ],
+          "tool_use_id": "toolu_fake_2_0",
+          "duration_ms": 1535,
+          "mcp_server": {
+            "name": "house",
+            "source": "dynamic"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__house__publishModel +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "03c396d8-32e1-4615-81fb-0672a7b95e1e",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "mcp__house__publishModel",
+          "tool_input": {
+            "rooms": [
+              {
+                "name": "Hall"
+              }
+            ]
+          },
+          "tool_response": [
+            {
+              "type": "text",
+              "text": "Delivered to the app."
+            }
+          ],
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 24,
+          "mcp_server": {
+            "name": "house",
+            "source": "dynamic"
+          }
+        }
+      },
+      {
         "shape": "tool_name=mcp__plugin_forms_elicit__choose_roof +mcp_server",
         "payload": {
           "session_id": "{{session_id}}",
@@ -1365,6 +1457,81 @@
           "mcp_server": {
             "name": "elicit",
             "source": "user"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__house__awaitReview +agent_id +agent_type +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "61084df3-7ee6-4346-af22-b62ef3ea27cb",
+          "permission_mode": "default",
+          "agent_id": "ada02efe2be7ff75e",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__house__awaitReview",
+          "tool_input": {
+            "summary": "Two floors, four rooms."
+          },
+          "tool_use_id": "toolu_fake_2_0",
+          "mcp_server": {
+            "name": "house",
+            "source": "dynamic"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__house__awaitReview +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "d1304457-1c3e-4ea6-ab98-4f707a037aed",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__house__awaitReview",
+          "tool_input": {
+            "summary": "Two floors, four rooms."
+          },
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "house",
+            "source": "dynamic"
+          }
+        }
+      },
+      {
+        "shape": "tool_name=mcp__house__publishModel +mcp_server",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "03c396d8-32e1-4615-81fb-0672a7b95e1e",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PreToolUse",
+          "tool_name": "mcp__house__publishModel",
+          "tool_input": {
+            "rooms": [
+              {
+                "name": "Hall"
+              }
+            ]
+          },
+          "tool_use_id": "toolu_fake_1_0",
+          "mcp_server": {
+            "name": "house",
+            "source": "dynamic"
           }
         }
       },

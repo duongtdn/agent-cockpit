@@ -313,3 +313,42 @@ describe("a job's driver part for Claude Code", () => {
     expect(thrown).toMatchObject({ issues: [{ path: ['permissionMode'] }] });
   });
 });
+
+describe("the channel's names", () => {
+  const driver = claudeCode();
+
+  it.each(['app', 'my-app_2', 'A'])('take the app name %j: its tools spell it as it is', (name) => {
+    expect(driver.channelIssues(name, ['publishModel'])).toEqual([]);
+  });
+
+  it.each(['my app', 'app.v2', '', 'é', 'a/b'])(
+    'refuse the app name %j, which the agent would spell otherwise in its tools',
+    (name) => {
+      expect(driver.channelIssues(name, ['publishModel'])).toEqual([
+        { path: ['name'], message: expect.stringMatching(/letters, digits, _ or -/) },
+      ]);
+    },
+  );
+
+  it("take a message whose tool's full name is 128 characters, and refuse one of 129", () => {
+    const server = 'app';
+    const fits = 'm'.repeat(128 - 'mcp__app__'.length);
+    const over = `${fits}x`;
+
+    expect(driver.channelIssues(server, [fits])).toEqual([]);
+    expect(driver.channelIssues(server, [over])).toEqual([
+      { path: ['channel', over], message: expect.stringMatching(/128/) },
+    ]);
+  });
+
+  it('give one issue for each message over the bound, in the order given, none for one that fits', () => {
+    const long = (letter: string) => letter.repeat(120);
+
+    expect(
+      driver.channelIssues('app', [long('a'), 'short', long('b')]).map(({ path }) => path),
+    ).toEqual([
+      ['channel', long('a')],
+      ['channel', long('b')],
+    ]);
+  });
+});

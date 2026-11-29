@@ -75,6 +75,16 @@ export interface ChannelServer {
   /** The open requests' calls, in the order they opened. */
   pending(): readonly ChannelCall[];
   /**
+   * Closes a connection, as its client may no longer call: each of its open
+   * requests settled `cancelled`, each told, its stream ended with no
+   * result; each of its calls still arriving dropped at its check. It keeps
+   * nothing of the connection after: `authenticate` refuses its later
+   * requests. Closing one with nothing open does nothing.
+   *
+   * @param connection - The connection, as `authenticate` gave it.
+   */
+  closeConnection(connection: string): void;
+  /**
    * Closes the runtime: every open stream ended with no event, nobody told;
    * from then on requests are answered 503 and answers refused. Idempotent.
    */
@@ -104,6 +114,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     handle: (request, response) => endpoint.handle(request, response),
     respond: (id, output) => requests.respond(id, output),
     pending: () => requests.pending(),
+    closeConnection: (connection) => requests.closeConnection(connection),
     close: () => requests.close(),
   };
 }
@@ -156,7 +167,7 @@ class Endpoint {
     response: ServerResponse,
     arrival: AcceptedArrival,
   ): Promise<void> {
-    const admitted = await this.#admit(request, response);
+    const admitted = await this.#admit(request, response, arrival);
     if (admitted === undefined) return;
     const { connection, text } = admitted;
     let body: unknown;
@@ -199,6 +210,7 @@ class Endpoint {
   async #admit(
     request: IncomingMessage,
     response: ServerResponse,
+    arrival: AcceptedArrival,
   ): Promise<{ connection: string; text: string } | undefined> {
     // Before the token: a page learns nothing of the runtime's answer to one.
     if (request.headers.origin !== undefined) return answer(response, 403);
@@ -212,6 +224,8 @@ class Endpoint {
       return answer(response, 500);
     }
     if (connection === undefined) return answer(response, 401);
+    // Known from here: closing the connection drops the call its body carries.
+    arrival.authenticated(connection);
     if (request.method !== 'POST') return answer(response, 405, { allow: 'POST' });
     const text = await readBodyWithin(request, MAX_BODY_BYTES).catch(
       (): typeof CONNECTION_LOST => CONNECTION_LOST,
@@ -304,7 +318,7 @@ class Endpoint {
       connection: call.connection,
       message: call.name,
       kind: call.message.kind,
-      input: call.args,
+      arguments: call.args,
       issues,
       at: this.#context.clock().toISOString(),
       meta: call.meta,
@@ -330,6 +344,7 @@ class Endpoint {
       message: call.name,
       kind: call.message.kind,
       input,
+      arguments: call.args,
       since: this.#context.clock().toISOString(),
       meta: call.meta,
     });

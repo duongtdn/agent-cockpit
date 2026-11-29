@@ -114,7 +114,7 @@ describe('a run on a key with no session', () => {
         conversationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
         directory: DIRECTORY,
         files: `/state/sessions/${KEY}`,
-        hooks: { url: 'http://127.0.0.1:4000', token: `token-of-${KEY}` },
+        hooks: { url: 'http://127.0.0.1:4000', token: `token-of-${KEY}-1` },
         prompt: 'Explain README.md',
         environment: { PATH: '/usr/bin', HOME: '/home/someone' },
         confinement: CONFINEMENT,

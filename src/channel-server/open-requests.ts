@@ -1,4 +1,5 @@
 import { CockpitError, issuesOf } from '../shared/cockpit-error.js';
+import { deepFrozen } from '../shared/deep-frozen.js';
 import type { EventStream } from './event-stream.js';
 import { type JsonRpcId, rpcProgress, rpcResult } from './json-rpc.js';
 import type { ChannelCall, ChannelSettlement, ChannelSinks } from './records.js';
@@ -78,6 +79,8 @@ interface KeptCancellation {
  * connection are known or it is answered otherwise.
  */
 export interface Arrival {
+  /** Its token was found to be a connection's: closing that connection drops the call it carries. */
+  authenticated(connection: string): void;
   /** It turned out to be no call of a declared message, or was answered otherwise. */
   answered(): void;
   /** It turned out to be a call of a declared message: arriving until its check ends. */
@@ -121,6 +124,8 @@ export class OpenRequests {
   readonly #inFlight = new Set<Arrival>();
   readonly #arriving = new Set<Arriving>();
   readonly #kept = new Set<KeptCancellation>();
+  /** The connection of each request in flight whose token was read, and whether it was closed since. */
+  readonly #authenticated = new Map<Arrival, { readonly connection: string; closed: boolean }>();
   #closed = false;
 
   /** @param options - See {@link OpenRequestsOptions}. */
@@ -144,13 +149,17 @@ export class OpenRequests {
     let settled = false;
     const arrival = {
       before,
+      authenticated: (connection: string) => {
+        this.#authenticated.set(arrival, { connection, closed: false });
+      },
       answered: () => {
         if (settled) return;
         settled = true;
         this.#known(arrival, undefined);
       },
       call: (connection: string, rpcId: JsonRpcId): ArrivingCall => {
-        const arriving: Arriving = { connection, rpcId, cancelled: false };
+        const closed = this.#authenticated.get(arrival)?.closed === true;
+        const arriving: Arriving = { connection, rpcId, cancelled: closed };
         this.#arriving.add(arriving);
         settled = true;
         this.#known(arrival, arriving);
@@ -249,7 +258,7 @@ export class OpenRequests {
       throw alreadySettled(id, 'cancelled');
     }
     open.stream.send(rpcResult(open.rpcId, { content: [{ type: 'text', text }] }));
-    this.#settle(open, 'app');
+    this.#answered(open, parsed.data);
   }
 
   /** The open requests' calls, in the order they opened. */
@@ -287,9 +296,31 @@ export class OpenRequests {
     return open;
   }
 
+  /**
+   * Closes a connection: settles each of its open requests `cancelled`,
+   * marks each of its calls arriving, and each request in flight whose
+   * token was found to be its, to be dropped at its check, and forgets the
+   * cancellations it kept waiting.
+   *
+   * @param connection - The connection.
+   */
+  closeConnection(connection: string): void {
+    for (const open of [...this.#open.values()]) {
+      if (open.call.connection === connection) this.#settle(open, 'cancelled');
+    }
+    for (const arriving of this.#arriving) {
+      if (arriving.connection === connection) arriving.cancelled = true;
+    }
+    for (const read of this.#authenticated.values()) {
+      if (read.connection === connection) read.closed = true;
+    }
+    for (const kept of [...this.#kept]) if (kept.connection === connection) this.#kept.delete(kept);
+  }
+
   /** An HTTP request in flight has its id known: as a call arriving, or as nothing to wait on. */
   #known(arrival: Arrival, arriving: Arriving | undefined): void {
     this.#inFlight.delete(arrival);
+    this.#authenticated.delete(arrival);
     for (const kept of [...this.#kept]) {
       if (!kept.waitingOn.delete(arrival)) continue;
       if (
@@ -305,14 +336,24 @@ export class OpenRequests {
     }
   }
 
-  #settle(open: Open, by: ChannelSettlement['by']): void {
+  /** Settles an open request `cancelled`, and tells it. */
+  #settle(open: Open, by: 'cancelled'): void {
+    this.#options.told.requestSettled(deepFrozen(this.#takenOut(open, by)));
+  }
+
+  /** Settles an open request `app`, and tells it with the answer written. */
+  #answered(open: Open, output: unknown): void {
+    this.#options.told.requestSettled(deepFrozen({ ...this.#takenOut(open, 'app'), output }));
+  }
+
+  /** Takes a request out of the open ones, its progress stopped, its stream ended, its settlement remembered. */
+  #takenOut(open: Open, by: ChannelSettlement['by']): ChannelSettlement {
     const { id, connection, message } = open.call;
     this.#open.delete(id);
     clearInterval(open.timer);
     open.stream.end();
     this.#remember(id, by);
-    const at = this.#options.clock().toISOString();
-    this.#options.told.requestSettled(Object.freeze({ id, connection, message, by, at }));
+    return { id, connection, message, by, at: this.#options.clock().toISOString() };
   }
 
   #remember(id: string, by: ChannelSettlement['by']): void {

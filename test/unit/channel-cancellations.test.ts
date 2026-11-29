@@ -12,6 +12,7 @@ import {
   gate,
   OTHER_TOKEN,
   progressEvent,
+  rawRequest,
   readEvents,
   resultEvent,
   rpc,
@@ -371,5 +372,64 @@ describe('a connection that closes', () => {
     expect(toldOf(served.told, 'requestSettled')).toEqual([
       expect.objectContaining({ id, by: 'app' }),
     ]);
+  });
+});
+
+describe('closing a connection, as the core does when its launch leaves', () => {
+  it("settles each of its open requests cancelled, each told once, another connection's left pending", async () => {
+    const served = await serveChannel();
+    const first = await openRequest(served, 1);
+    const second = await openRequest(served, 2);
+    const other = await openRequest(served, 1, OTHER_TOKEN);
+
+    served.server.closeConnection('launch-1');
+
+    expect(toldOf(served.told, 'requestSettled')).toEqual([
+      expect.objectContaining({ id: first.id, by: 'cancelled' }),
+      expect.objectContaining({ id: second.id, by: 'cancelled' }),
+    ]);
+    expect(served.server.pending().map(({ id }) => id)).toEqual([other.id]);
+    expect(await first.events.rest()).toEqual([END]);
+  });
+
+  it('drops a call of it still arriving, its connection known, while another connection’s call opens', async () => {
+    const served = await serveChannel();
+    const body = JSON.stringify(review(1));
+    const headers = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'content-length': Buffer.byteLength(body),
+    };
+    const held = rawRequest(served.port, { ...headers, authorization: `Bearer ${TOKEN}` });
+    const heldOther = rawRequest(served.port, {
+      ...headers,
+      authorization: `Bearer ${OTHER_TOKEN}`,
+    });
+    held.write(body.slice(0, 10));
+    heldOther.write(body.slice(0, 10));
+    await eventually(() => expect(served.authenticated).toEqual([TOKEN, OTHER_TOKEN]));
+
+    served.server.closeConnection('launch-1');
+    held.write(body.slice(10));
+    held.end();
+    heldOther.write(body.slice(10));
+    heldOther.end();
+    await held.status;
+    await eventually(() => expect(toldOf(served.told, 'requestOpened')).toHaveLength(1));
+    await afterARoundTrip(served);
+
+    expect(served.told).toEqual([
+      ['requestOpened', expect.objectContaining({ connection: 'launch-2' })],
+    ]);
+  });
+
+  it('does nothing for a connection with nothing open, closed twice', async () => {
+    const served = await serveChannel();
+
+    served.server.closeConnection('launch-1');
+    served.server.closeConnection('launch-1');
+
+    expect(served.told).toEqual([]);
+    expect(served.failures).toEqual([]);
   });
 });

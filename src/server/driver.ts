@@ -12,7 +12,8 @@
  * @packageDocumentation
  */
 
-import type { Ask, AskAnswer, InputAnswer } from '../shared/ask.js';
+import type { Ask, AskAnswer, AskingTask, InputAnswer } from '../shared/ask.js';
+import type { ChannelDenial } from '../shared/channel.js';
 import type { Issue } from '../shared/cockpit-error.js';
 import type { BackgroundTask, EndReason, StartupDialog, TurnError } from '../shared/session.js';
 import type { KeyRule } from '../shared/wire.js';
@@ -25,6 +26,13 @@ import type { Screen } from './session-host/session-host.js';
  * payload names its event. One constant, so that the two never disagree.
  */
 export const HOOKS_PATH = '/hooks';
+
+/**
+ * The path, under the agent-facing listener's URL, that serves the app's
+ * channel to the agents: the core mounts it, the driver configures each
+ * launch's MCP client with it. One constant, so that the two never disagree.
+ */
+export const CHANNEL_PATH = '/channel';
 
 /** Where the agent reports to: the cockpit's agent-facing listener, for one session. */
 export interface HookAddress {
@@ -153,6 +161,18 @@ export interface Launch {
   readonly environment: Readonly<Record<string, string>>;
   /** What the agent must not reach, which the driver writes into the session's settings. */
   readonly confinement: Confinement;
+  /** The app's channel, served to the agent as an MCP server of its own; none with no channel. */
+  readonly channel?: LaunchChannel;
+}
+
+/** The app's channel, as a launch gives it to the agent: the token is the launch's hooks' own. */
+export interface LaunchChannel {
+  /** The server's name: the app's, which the agent's tool names carry. */
+  readonly server: string;
+  /** Where the agent's MCP client calls it: the listener's URL and {@link CHANNEL_PATH}. */
+  readonly url: string;
+  /** The declaration's message names: each a tool. */
+  readonly messages: readonly string[];
 }
 
 /** How to run the agent for a launch; the core gives it to the session host as it is. */
@@ -166,6 +186,12 @@ export interface LaunchCommand {
    * host sets. Exactly this: nothing inherited reaches the agent otherwise.
    */
   readonly environment: Readonly<Record<string, string>>;
+  /**
+   * The rules that hide the launch's channel, or some of its messages,
+   * from the agent, as the driver found them in the settings the launch
+   * loads; absent when none does, or with no channel.
+   */
+  readonly channelDenied?: readonly ChannelDenial[];
 }
 
 /** A request the listener took from a session's agent, its token checked. */
@@ -313,6 +339,18 @@ export type DriverEvent =
       readonly type: 'ending';
       /** Why. */
       readonly reason: AgentEndReason;
+    }
+  | {
+      /**
+       * A call of a tool started: the agent's own id of the call, and the
+       * background task that made it (none for the session's own). It moves
+       * no state: a channel request's task is read from it.
+       */
+      readonly type: 'call-started';
+      /** The agent's own id of the call. */
+      readonly ref: string;
+      /** The background task that made it; none for the session's own. */
+      readonly task?: AskingTask;
     }
   | {
       /**
@@ -900,6 +938,25 @@ export interface Driver {
   readonly ending: SessionEnding;
   /** How the core interrupts the turn of one of the driver's sessions. */
   readonly interrupting: SessionInterrupting;
+  /**
+   * Tells why an app's name, and its channel's message names, cannot spell
+   * the agent's tool names exactly: the form and the bound of a full tool
+   * name are the agent's.
+   *
+   * @param server - The channel's server name: the app's.
+   * @param messages - The message names of a declaration that fits.
+   * @returns Each issue: on `['name']` for the name, on `['channel', <message>]`
+   * for a message whose full name is too long; none when they fit.
+   */
+  channelIssues(server: string, messages: readonly string[]): Issue[];
+  /**
+   * Reads the agent's own id of a channel call from the call's `_meta`: the
+   * id its hooks of the call carry.
+   *
+   * @param meta - The call's `_meta`, as received.
+   * @returns The id; `undefined` when the call carries none.
+   */
+  callRefOf(meta: Readonly<Record<string, unknown>>): string | undefined;
   /**
    * Prepares a launch: writes the files it needs in the session's folder and
    * says how to run the agent.

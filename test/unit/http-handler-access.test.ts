@@ -127,7 +127,9 @@ async function serve(
       jobs: () => [],
       options: async () => [],
       answer: async () => {},
+      respond: async () => {},
     },
+    channel: { snapshot: () => ({ pending: [], settled: [] }), watch: () => () => {} },
     sessions: {
       list: () => [idle],
       follow(listener) {
@@ -225,6 +227,15 @@ const SURFACES = {
   'observation: the sessions’ WebSocket': {
     served: 101,
     ask: (base: string, options: CallOptions) => handshake(ws(base, '/follow/sessions'), options),
+  },
+  'control: POST a channel request’s answer': {
+    served: 204,
+    ask: async (base: string, options: CallOptions) =>
+      outcomeOf(await post(`${base}/channel/respond`, { id: 'r-1', output: {} }, options)),
+  },
+  'observation: the channel’s WebSocket': {
+    served: 101,
+    ask: (base: string, options: CallOptions) => handshake(ws(base, '/follow/channel'), options),
   },
   'terminal: its HTTP probe': {
     served: 426,

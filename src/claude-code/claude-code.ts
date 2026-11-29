@@ -7,14 +7,17 @@ import {
   HOOKS_PATH,
   type HookAddress,
   type Launch,
+  type LaunchChannel,
   type LaunchCommand,
   type SessionNetwork,
 } from '../server/driver.js';
 import { writePrivateFile } from '../server/state/private-files.js';
-import { CockpitError } from '../shared/cockpit-error.js';
+import type { ChannelDenial } from '../shared/channel.js';
+import { CockpitError, type Issue } from '../shared/cockpit-error.js';
 import type { KeyRule } from '../shared/wire.js';
 import { agentVersionReader } from './agent-version.js';
 import { answerReply, INTERRUPT_REPLY } from './ask-replies.js';
+import { readChannelDenials } from './channel-denials.js';
 import { agentConfigFolder, keepsConversation, type TranscriptLookup } from './conversations.js';
 import { createHookReader } from './hook-payloads.js';
 import {
@@ -32,6 +35,7 @@ import {
   checkOptions,
   laidOver,
   type PermissionMode,
+  type PermissionRules,
 } from './options.js';
 import { personsFolderIssues, personsStartUpFiles } from './persons-files.js';
 import { sandboxChecker } from './sandbox-check.js';
@@ -86,6 +90,28 @@ const SETTINGS_FILE = 'settings.json';
 
 /** Where the `SessionStart` hook reports, with the token: its command line names only this file. */
 const ADDRESS_FILE = 'hook-address.json';
+
+/** The MCP configuration of the app's channel, which carries the token in its header. */
+const MCP_CONFIG_FILE = 'mcp.json';
+
+/**
+ * The channel server's own timeout of a call, 30 days in milliseconds: it
+ * wins over the agent's tool timeout, and a request waits for a person.
+ */
+const CHANNEL_TIMEOUT_MS = 2_592_000_000;
+
+/**
+ * Keeps a channel call that takes long in the agent's turn: Claude Code
+ * otherwise moves a long MCP call to the background, and the model goes
+ * on without its answer.
+ */
+const CHANNEL_VARIABLES = { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' } as const;
+
+/** The form of a server name the agent writes into its tool names as it is. */
+const TOOL_NAME_PART = /^[A-Za-z0-9_-]+$/;
+
+/** The longest tool name the model's API takes. */
+const MAX_TOOL_NAME = 128;
 
 /**
  * Claude Code's one terminal key: Shift+Enter sends ESC CR, a line break in
@@ -262,6 +288,8 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
       return launchSession(launch, checked);
     },
     readHook: createHookReader(),
+    channelIssues,
+    callRefOf,
     answerReply,
     follow: (conversation, report) =>
       followTranscript({ ...lookupOf(conversation), isNew: conversation.isNew }, report).stop,
@@ -348,9 +376,14 @@ async function launchSession(launch: Launch, options: CheckedOptions): Promise<L
         confinement: launch.confinement,
         ...(await personsStartUpFiles(launch.environment)),
         sandbox: options.sandbox,
+        channelServer: launch.channel?.server,
       }),
     ),
   );
+  const channel =
+    launch.channel === undefined
+      ? undefined
+      : await launchChannelOf(launch, launch.channel, session.permissions, options);
   return {
     command: AGENT_COMMAND,
     args: agentArguments({
@@ -361,11 +394,94 @@ async function launchSession(launch: Launch, options: CheckedOptions): Promise<L
       model: session.model,
       pluginDir: options.pluginDir,
       settingSources: options.settingSources,
+      mcpConfig: channel?.mcpConfig,
       otherMcpServers: options.otherMcpServers,
       prompt: launch.prompt,
     }),
-    environment: agentEnvironment(launch.environment),
+    // Added after the inherited Claude Code variables are stripped: the channel's own.
+    environment: { ...agentEnvironment(launch.environment), ...channel?.variables },
+    ...(channel === undefined || channel.denied.length === 0
+      ? {}
+      : { channelDenied: channel.denied }),
   };
+}
+
+/** What a launch with a channel adds: its MCP configuration, written; its variables; its denials. */
+interface ChannelOfLaunch {
+  readonly mcpConfig: string;
+  readonly variables: Readonly<Record<string, string>>;
+  readonly denied: readonly ChannelDenial[];
+}
+
+/**
+ * Writes the MCP configuration of a launch's channel in the session's
+ * folder, private as its settings, and reads what hides the channel from
+ * the agent in the sources the launch loads.
+ */
+async function launchChannelOf(
+  launch: Launch,
+  channel: LaunchChannel,
+  permissions: PermissionRules,
+  options: CheckedOptions,
+): Promise<ChannelOfLaunch> {
+  const mcpConfig = join(launch.files, MCP_CONFIG_FILE);
+  await writePrivateFile(mcpConfig, JSON.stringify(mcpConfigOf(channel, launch.hooks.token)));
+  const denied = await readChannelDenials({
+    ...channel,
+    configFolder: agentConfigFolder(launch.environment),
+    directory: launch.directory,
+    settingSources: options.settingSources,
+    appPermissions: permissions,
+  });
+  return { mcpConfig, variables: CHANNEL_VARIABLES, denied };
+}
+
+/** The MCP configuration of a launch's channel: one `http` server, the launch's token, the channel's timeout. */
+function mcpConfigOf(channel: LaunchChannel, token: string): object {
+  return {
+    mcpServers: {
+      [channel.server]: {
+        type: 'http',
+        url: channel.url,
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: CHANNEL_TIMEOUT_MS,
+      },
+    },
+  };
+}
+
+/**
+ * The issues of an app's name and its channel's messages as Claude Code
+ * spells tool names: the server's name as it is only when it is letters,
+ * digits, `_` or `-` (the agent turns any other character to `_`, while
+ * rules and `deniedMcpServers` compare names as written), and each full
+ * name `mcp__<server>__<message>` within the model's API's bound.
+ */
+function channelIssues(server: string, messages: readonly string[]): Issue[] {
+  const issues: Issue[] = [];
+  if (!TOOL_NAME_PART.test(server)) {
+    issues.push({
+      path: ['name'],
+      message:
+        "With a channel, the app's name must be 1 or more letters, digits, _ or -: Claude Code spells it so in its tool names, and its rules name it so.",
+    });
+  }
+  for (const message of messages) {
+    const tool = `mcp__${server}__${message}`;
+    if (tool.length > MAX_TOOL_NAME) {
+      issues.push({
+        path: ['channel', message],
+        message: `The tool ${tool} would be ${tool.length} characters: the model's API takes ${MAX_TOOL_NAME} at most.`,
+      });
+    }
+  }
+  return issues;
+}
+
+/** The agent's own id of a channel call: Claude Code's `claudecode/toolUseId` of its `_meta`, which its hooks of the call carry as `tool_use_id`. */
+function callRefOf(meta: Readonly<Record<string, unknown>>): string | undefined {
+  const ref = meta['claudecode/toolUseId'];
+  return typeof ref === 'string' ? ref : undefined;
 }
 
 /**

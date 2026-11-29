@@ -234,6 +234,24 @@ describe('what "remember" adds for any other tool', () => {
     );
   });
 
+  it("remembers a channel's tool, as the person's ask rule on it asked, by its name: never refused", () => {
+    const payload = recordedPayload(
+      'PermissionRequest',
+      (each) => each.tool_name === 'mcp__house__publishModel' && 'mcp_server' in each,
+    );
+    const input = payload.tool_input as Record<string, unknown>;
+    const ask: AskOfCall = {
+      ref: 'call-1',
+      content: { kind: 'permission', tool: 'mcp__house__publishModel', input },
+      interrupt: 'reply',
+      held: { hook: 'PermissionRequest', input },
+    };
+
+    expect(driver.answerReply(ask, REMEMBER)).toEqual(
+      allowRemembering({ toolName: 'mcp__house__publishModel' }),
+    );
+  });
+
   it('allows once, adding no rule, a tool whose name holds a character a rule reads as its own', () => {
     const ask = askOf('Bash', { tool: 'mcp__odd__name(x)', input: {} });
     expect(driver.answerReply(ask, REMEMBER)).toEqual(ALLOW);

@@ -251,6 +251,23 @@ the state folder (`agentPort` fixes it).
   the cockpit closes, every held hook is dropped.
 - A failure while it serves a hook is answered 500 and goes to
   `cockpit.on('error')` as `internal-failure` (`where: 'agent-listener'`).
+- With a channel, the listener serves it on `/channel` too: the agent's MCP
+  client calls it with the launch's own token as `Authorization: Bearer`,
+  written only in the session's MCP configuration file in its folder,
+  beside its settings, readable by the app's user alone. The same 403 for a
+  request that looks like a browser's comes first; then a request whose
+  token no launch of a running session holds is refused 401. A session's
+  channel takes calls only while its session runs: from the moment its end
+  begins (its agent asked to end, killed, gone) its token is refused there,
+  the call the agent sends again as it exits among them, and every request
+  of its still open is settled `cancelled`.
+- The channel's tools are read-only, and the driver allows them in every
+  mode; the person's own ask and deny rules stay above that allow. What
+  hides the channel is reported on the session (`channelDenied`), read from
+  the person's, the project's, the local and the managed settings files and
+  the app's own permissions. A denial held in server-managed settings or an
+  operating system's policy is not reported: no file the driver reads
+  holds them.
 
 ## Asks
 

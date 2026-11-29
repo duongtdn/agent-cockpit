@@ -1,6 +1,8 @@
 import {
   ASKS_ANSWER_PATH,
+  CHANNEL_RESPOND_PATH,
   END_PATH,
+  FOLLOW_CHANNEL_PATH,
   FOLLOW_SESSIONS_PATH,
   INTERRUPT_PATH,
   JOBS_PATH,
@@ -25,7 +27,8 @@ type OperationRoute =
   | 'jobs'
   | 'options'
   | 'sessions'
-  | 'answer';
+  | 'answer'
+  | 'respond';
 
 /** Where an HTTP request under the mount goes. */
 export type RequestRoute =
@@ -47,6 +50,7 @@ export type SocketRoute =
   | { readonly route: 'follow-sessions' }
   /** `scope`: the session's key, or `'*'` for every session. */
   | { readonly route: 'follow-asks'; readonly scope: string }
+  | { readonly route: 'follow-channel' }
   | { readonly route: 'terminal'; readonly key: string };
 
 /** The HTTP paths, each with the one method it takes. */
@@ -61,6 +65,7 @@ const REQUEST_PATHS: Readonly<Record<string, { method: string; route: OperationR
   [OPTIONS_PATH]: { method: 'POST', route: 'options' },
   [SESSIONS_PATH]: { method: 'GET', route: 'sessions' },
   [ASKS_ANSWER_PATH]: { method: 'POST', route: 'answer' },
+  [CHANNEL_RESPOND_PATH]: { method: 'POST', route: 'respond' },
 };
 
 /**
@@ -97,6 +102,7 @@ export function requestRouteOf(method: string, url: string): RequestRoute {
 export function socketRouteOf(url: string): SocketRoute | undefined {
   const path = pathOf(url);
   if (path === FOLLOW_SESSIONS_PATH) return { route: 'follow-sessions' };
+  if (path === FOLLOW_CHANNEL_PATH) return { route: 'follow-channel' };
   const scope = scopeOfFollowAsks(url);
   if (scope !== undefined) return { route: 'follow-asks', scope };
   const key = keyOfTerminalPath(path);

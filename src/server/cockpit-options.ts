@@ -2,6 +2,9 @@ import { stat } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import type { Channel } from '../channel/index.js';
+import { declarationIssues } from '../channel-server/index.js';
+import type { ChannelShape } from '../shared/channel-shape.js';
 import { CockpitError, type Issue, issuesOf } from '../shared/cockpit-error.js';
 import type { Driver, SessionNetwork } from './driver.js';
 import { jobDefinitionIssues } from './job-definitions.js';
@@ -9,11 +12,16 @@ import type { Job } from './jobs.js';
 import { MAX_TIMER_DELAY_MS } from './sessions/idle-timeout.js';
 import type { UnitsOfWorkOptions } from './sessions/units-of-work.js';
 
-/** What `createCockpit` takes. */
-export interface CockpitOptions {
+/**
+ * What `createCockpit` takes; generic over the app's channel declaration,
+ * whose types reach `cockpit.channel`.
+ */
+export interface CockpitOptions<C extends ChannelShape | undefined = ChannelShape | undefined> {
   /**
    * The app's name: its tmux socket, its state folder and its lock are
-   * named after it. Any non-empty text.
+   * named after it. Any non-empty text; with a channel, 1 or more letters,
+   * digits, `_` or `-` (for Claude Code: the agent spells its tool names
+   * `mcp__<name>__<message>` with it, each at most 128 characters).
    */
   readonly name: string;
   /**
@@ -135,10 +143,19 @@ export interface CockpitOptions {
    * opens no ask.
    */
   readonly elicitations?: 'terminal' | 'app';
+  /**
+   * The app's channel: a declaration from `@duongtdn/agent-cockpit/channel`
+   * (`defineChannel`), which the agent of every session is served as tools
+   * of an MCP server named after the app. Checked as the cockpit starts:
+   * one that does not fit refuses the options with `invalid-options`.
+   */
+  readonly channel?: C;
 }
 
 /** The options once checked: the app's folder absolute, the access options with their values. */
-export interface CheckedCockpitOptions extends CockpitOptions {
+export interface CheckedCockpitOptions extends Omit<CockpitOptions, 'channel'> {
+  /** The app's channel, checked; none when left out. */
+  readonly channel?: Channel;
   /** The origins allowed beyond loopback; none when left out. */
   readonly origins: readonly string[];
   /** The terminal's switch; `'on'` when left out. */
@@ -197,6 +214,7 @@ const OPTION_NAMES: readonly string[] = [
   'maxSessions',
   'idleTimeout',
   'elicitations',
+  'channel',
 ];
 
 const isFunction = (value: unknown): boolean => typeof value === 'function';
@@ -305,6 +323,8 @@ const options = z.object({
   maxSessions: z.int().min(1).optional(),
   idleTimeout: idleTimeout.optional(),
   elicitations: z.enum(['terminal', 'app'], { error: "Expected 'terminal' or 'app'." }).optional(),
+  // Checked by the runtime's own rules, then the driver's: see channelOptionIssues.
+  channel: z.unknown().optional(),
 });
 
 /**
@@ -332,9 +352,10 @@ export async function checkCockpitOptions(given: unknown): Promise<CheckedCockpi
     ...unknownNames(given, OPTION_NAMES, [], 'Not an option of this version of the cockpit.'),
     ...jobIssues((given as { jobs?: unknown }).jobs),
     ...(parsed.success ? [] : issuesOf(parsed.error.issues)),
+    ...channelOptionIssues(given as CheckedCockpitOptions, parsed.success),
   ];
   if (!parsed.success || issues.length > 0) throw invalidOptions(issues);
-  const checked = given as CockpitOptions;
+  const checked = given as CheckedCockpitOptions;
   const jobsIssues = [
     ...jobsDefinitionIssues(checked),
     ...openNetworkIssues(checked),
@@ -358,6 +379,22 @@ export async function checkCockpitOptions(given: unknown): Promise<CheckedCockpi
   };
 }
 
+/**
+ * The issues of the channel option: its declaration's, by the runtime's
+ * own rules, each path under `channel`; then, only for a declaration with
+ * none and options of the right shape, the driver's of the app's name and
+ * the messages' full tool names.
+ */
+function channelOptionIssues(given: CheckedCockpitOptions, shaped: boolean): Issue[] {
+  if (given.channel === undefined) return [];
+  const declared = declarationIssues(given.channel).map(({ path, message }) => ({
+    path: ['channel', ...path],
+    message,
+  }));
+  if (declared.length > 0 || !shaped) return declared;
+  return given.driver.channelIssues(given.name, Object.keys(given.channel));
+}
+
 /** A checked idle timeout's milliseconds: the default when left out, none when off. */
 function idleTimeoutMsOf(parsed: number | false | undefined): number | undefined {
   if (parsed === false) return undefined;
@@ -370,7 +407,7 @@ function idleTimeoutMsOf(parsed: number | false | undefined): number | undefined
  * writes: they could read a token that works from afar. The app accepts it
  * in the driver's options.
  */
-function openNetworkIssues({ authorize, driver }: CockpitOptions): Issue[] {
+function openNetworkIssues({ authorize, driver }: CheckedCockpitOptions): Issue[] {
   const refusal = openNetworkRefusal(authorize, driver.networkOf());
   if (refusal === undefined) return [];
   return [
@@ -382,7 +419,7 @@ function openNetworkIssues({ authorize, driver }: CockpitOptions): Issue[] {
 }
 
 /** Each job's definition issues, their paths from the options. */
-function jobsDefinitionIssues(options: CockpitOptions): Issue[] {
+function jobsDefinitionIssues(options: CheckedCockpitOptions): Issue[] {
   return options.jobs.flatMap((job, index) =>
     jobDefinitionIssues(job).map(({ path, message }) => ({
       path: ['jobs', index, ...path],
@@ -392,7 +429,7 @@ function jobsDefinitionIssues(options: CockpitOptions): Issue[] {
 }
 
 /** Each job's part issues, their paths from the options. */
-function jobsPartIssues(options: CockpitOptions): Issue[] {
+function jobsPartIssues(options: CheckedCockpitOptions): Issue[] {
   return options.jobs.flatMap((job, index) =>
     jobPartIssues(options, job).map(({ path, message }) => ({
       path: ['jobs', index, ...path],

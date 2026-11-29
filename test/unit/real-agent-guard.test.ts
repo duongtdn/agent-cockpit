@@ -556,12 +556,6 @@ describe("the guard of the real agent's arguments", () => {
     );
   });
 
-  it('refuses --mcp-config, which no launch needs yet, and says where a rule is added', () => {
-    expect(check({ args: [...SESSION, '--mcp-config', 'x'] })).toThrow(
-      /--mcp-config is refused.*OPTION_RULES.*launch-rules\.ts/,
-    );
-  });
-
   it('lets --setting-sources name the sources of settings, or none', () => {
     for (const sources of ['', 'user', 'user,project,local']) {
       expect(check({ args: [...SESSION, '--setting-sources', sources] }), sources).not.toThrow();
@@ -576,7 +570,7 @@ describe("the guard of the real agent's arguments", () => {
       check({ args: [...SESSION, '--strict-mcp-config', '--permission-mode', 'default'] }),
     ).not.toThrow();
     expect(check({ args: [...SESSION, '--strict-mcp-config', '--mcp-config', 'x'] })).toThrow(
-      /--mcp-config is refused/,
+      /--mcp-config is/,
     );
   });
 
@@ -1146,5 +1140,84 @@ describe('the address the real agent is given', () => {
     'not a url',
   ])('is refused for %s', (address) => {
     expect(() => loopbackOrigin(address)).toThrow(/ANTHROPIC_BASE_URL/);
+  });
+});
+
+describe('the channel', () => {
+  const HOOKS_ORIGIN = 'http://127.0.0.1:4100';
+  const hooked = {
+    hooks: { Stop: [{ hooks: [{ type: 'http', url: `${HOOKS_ORIGIN}/hooks` }] }] },
+    permissions: { allow: ['Bash'] },
+  };
+  const server = {
+    type: 'http',
+    url: `${HOOKS_ORIGIN}/channel`,
+    headers: { Authorization: 'Bearer the-launch-token' },
+    timeout: 2_592_000_000,
+  };
+
+  /** Writes an MCP configuration inside the root, read-only unless asked otherwise. */
+  function mcpConfig(servers: Record<string, unknown>, writable = false): string {
+    const file = writeFile(
+      join(root, 'state', `mcp-${made.length}.json`),
+      JSON.stringify({ mcpServers: servers }),
+    );
+    if (!writable) chmodSync(file, 0o400);
+    return file;
+  }
+
+  const withMcpConfig = (file: string) =>
+    check({ args: [...argsWith(hooked), '--mcp-config', file, '--strict-mcp-config'] });
+
+  it("lets the driver's --mcp-config pass: one http server on the launch's own listener, its bearer header and timeout", () => {
+    expect(withMcpConfig(mcpConfig({ house: server }))).not.toThrow();
+  });
+
+  it.each([
+    ['to another host', { ...server, url: 'https://api.anthropic.com/v1/mcp' }, /url/],
+    ['to localhost', { ...server, url: 'http://localhost:4100/channel' }, /url/],
+    ['to another loopback port', { ...server, url: 'http://127.0.0.1:4999/channel' }, /url/],
+    [
+      'with another header',
+      { ...server, headers: { ...server.headers, 'x-proxy': 'y' } },
+      /header/,
+    ],
+    ['with env beside', { ...server, env: { A: 'b' } }, /env/],
+    ['with a command beside', { ...server, command: 'node' }, /command/],
+  ])('refuses a server %s, saying why', (_title, given, why) => {
+    expect(withMcpConfig(mcpConfig({ house: given }))).toThrow(why);
+  });
+
+  it('refuses two servers, and a file that can be written', () => {
+    expect(withMcpConfig(mcpConfig({ house: server, other: server }))).toThrow(/one server/);
+    expect(withMcpConfig(mcpConfig({ house: server }, true))).toThrow(/can be written/);
+  });
+
+  it.each([
+    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '0', true],
+    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '5000', false],
+    ['MCP_TOOL_TIMEOUT', '5000', true],
+    ['MCP_TOOL_TIMEOUT', '123456789', true],
+    ['MCP_TOOL_TIMEOUT', '1234567890', false],
+    ['MCP_TOOL_TIMEOUT', '5s', false],
+  ])('lets a launch give %s as %s: %s', (name, value, passes) => {
+    const checked = withVariables({ [name]: value });
+    if (passes) expect(checked).not.toThrow();
+    else expect(checked).toThrow(new RegExp(name));
+  });
+
+  it.each([
+    ['deniedMcpServers', [{ serverName: 'house' }], true],
+    ['deniedMcpServers', [{ serverUrl: 'http://127.0.0.1:*' }], true],
+    ['deniedMcpServers', [{ serverUrl: 'http://localhost:*' }], true],
+    ['allowedMcpServers', [{ serverName: 'other' }], true],
+    ['allowedMcpServers', [], true],
+    ['deniedMcpServers', [{ serverUrl: 'https://api.anthropic.com/*' }], false],
+    ['deniedMcpServers', [{ serverCommand: ['node'] }], false],
+    ['allowedMcpServers', [{ serverName: 'other', extra: true }], false],
+  ])('lets settings carry %s %j: %s', (name, list, passes) => {
+    const checked = check({ args: argsWith({ ...settings, [name]: list }) });
+    if (passes) expect(checked).not.toThrow();
+    else expect(checked).toThrow(new RegExp(name));
   });
 });

@@ -227,6 +227,141 @@ describe('a launch of Claude Code', () => {
   });
 });
 
+describe('a launch with a channel', () => {
+  const CHANNEL = {
+    server: 'house',
+    url: 'http://127.0.0.1:4000/channel',
+    messages: ['publishModel', 'awaitReview'],
+  } as const;
+
+  /** The MCP configuration a launch names with --mcp-config. */
+  function mcpConfigOf(args: readonly string[]): unknown {
+    return JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1] as string, 'utf8'));
+  }
+
+  it("writes the channel's server in mcp.json: http, its URL, the launch's token, a timeout of 30 days", async () => {
+    const { args } = await claudeCode().launch(launchOf({ channel: CHANNEL }));
+
+    expect(args[args.indexOf('--mcp-config') + 1]).toBe(join(files, 'mcp.json'));
+    expect(mcpConfigOf(args)).toEqual({
+      mcpServers: {
+        house: {
+          type: 'http',
+          url: 'http://127.0.0.1:4000/channel',
+          headers: { Authorization: `Bearer ${TOKEN}` },
+          timeout: 2_592_000_000,
+        },
+      },
+    });
+  });
+
+  it('writes mcp.json readable by the app user alone, as its settings', async () => {
+    await claudeCode().launch(launchOf({ channel: CHANNEL }));
+
+    expect(statSync(join(files, 'mcp.json')).mode & 0o777).toBe(0o600);
+  });
+
+  it.each([false, true])(
+    'names mcp.json before the prompt, and before --strict-mcp-config, other MCP servers %s',
+    async (otherMcpServers) => {
+      const { args } = await claudeCode({ otherMcpServers }).launch(launchOf({ channel: CHANNEL }));
+
+      const at = args.indexOf('--mcp-config');
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(args.indexOf('--'));
+      if (!otherMcpServers) expect(at).toBeLessThan(args.indexOf('--strict-mcp-config'));
+    },
+  );
+
+  it('keeps a long channel call from going to the background, whatever the app’s environment said', async () => {
+    const environment = { ...launchOf().environment, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '5000' };
+
+    const command = await claudeCode().launch(launchOf({ channel: CHANNEL, environment }));
+
+    expect(command.environment.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS).toBe('0');
+  });
+
+  it("allows the channel's server in the settings", async () => {
+    const { args } = await claudeCode().launch(launchOf({ channel: CHANNEL }));
+
+    expect(settingsOf(args).permissions?.allow).toContain('mcp__house');
+  });
+
+  it('launches as before without a channel: no mcp.json, no --mcp-config, no variable, no allow of it', async () => {
+    const command = await claudeCode().launch(launchOf());
+
+    expect(readdirSync(files)).not.toContain('mcp.json');
+    expect(command.args).not.toContain('--mcp-config');
+    expect(command.environment).not.toHaveProperty('CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS');
+    expect(JSON.stringify(settingsOf(command.args).permissions)).not.toContain('mcp__');
+    expect('channelDenied' in command).toBe(false);
+  });
+
+  it('keeps the channel out of the launch settings a restart compares: the channel is every launch’s', async () => {
+    const driver = claudeCode({ permissionMode: 'acceptEdits' });
+    const before = driver.launchSettings();
+    await driver.launch(launchOf({ channel: CHANNEL }));
+
+    expect(driver.launchSettings()).toEqual(before);
+    expect(JSON.stringify(before)).not.toMatch(/house|mcp__|channel/);
+  });
+
+  describe('the denials it reports', () => {
+    let config: string;
+
+    beforeEach(() => {
+      config = mkdtempSync(join(tmpdir(), 'cockpit-channel-config-'));
+    });
+
+    afterEach(() => rmSync(config, { recursive: true, force: true }));
+
+    const withConfig = () => ({ ...launchOf().environment, CLAUDE_CONFIG_DIR: config });
+
+    it("carries the person's denial of the channel, from their settings file", async () => {
+      writeFileSync(
+        join(config, 'settings.json'),
+        JSON.stringify({ deniedMcpServers: [{ serverName: 'house' }] }),
+      );
+
+      const command = await claudeCode().launch(
+        launchOf({ channel: CHANNEL, environment: withConfig() }),
+      );
+
+      expect(command.channelDenied).toEqual([
+        {
+          source: 'user',
+          file: join(config, 'settings.json'),
+          rule: 'deniedMcpServers {"serverName":"house"}',
+          messages: 'all',
+        },
+      ]);
+    });
+
+    it('carries none when nothing denies it', async () => {
+      const command = await claudeCode().launch(
+        launchOf({ channel: CHANNEL, environment: withConfig() }),
+      );
+
+      expect('channelDenied' in command).toBe(false);
+    });
+
+    it("carries a job's own deny of the channel as the app's, with no file", async () => {
+      const command = await claudeCode().launch(
+        launchOf({
+          channel: CHANNEL,
+          environment: withConfig(),
+          part: { permissions: { deny: ['mcp__house'] } },
+        }),
+      );
+
+      expect(command.channelDenied).toEqual([
+        { source: 'app', rule: 'permissions.deny "mcp__house"', messages: 'all' },
+      ]);
+      expect('file' in (command.channelDenied?.[0] ?? {})).toBe(false);
+    });
+  });
+});
+
 describe('the settings of a launch', () => {
   it('post every hook the driver reads but SessionStart to the hooks path, with the token', async () => {
     const { args } = await claudeCode().launch(launchOf());

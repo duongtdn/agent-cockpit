@@ -116,14 +116,19 @@ export class SessionLifecycle {
   readonly #ended = settledByHand();
   /** Settles once the end the cockpit began did; none while no end is under way. */
   #endUnderWay: SettledByHand | undefined;
+  readonly #onLeaveOpen: () => void;
 
   /**
    * @param start - The phase it begins in: `reserved`, for a launch.
+   * @param onLeaveOpen - Called in the step of every move out of `launching`
+   * or `live` to a phase that is neither, the phase already moved: what the
+   * session opened as it ran closes then (its channel's calls).
    * @throws `LifecycleMoveError` for a phase no lifecycle begins in.
    */
-  constructor(start: StartPhase) {
+  constructor(start: StartPhase, onLeaveOpen: () => void = () => {}) {
     if (!PHASES[start].startsHere) throw new LifecycleMoveError(start, start);
     this.#phase = start;
+    this.#onLeaveOpen = onLeaveOpen;
   }
 
   /** The phase the session is in. */
@@ -156,6 +161,8 @@ export class SessionLifecycle {
       this.#endUnderWay?.settle();
       this.#endUnderWay = undefined;
     }
+    // Last, the phase in force: what it closes sees the session as it is now.
+    if (isOpen(from) && !isOpen(to)) this.#onLeaveOpen();
   }
 
   /**
@@ -244,6 +251,11 @@ export class SessionLifecycle {
       this.#ended.settle();
     }
   }
+}
+
+/** Whether a session in the phase opens asks and channel calls: launched or live. */
+function isOpen(phase: Phase): boolean {
+  return phase === 'launching' || phase === 'live';
 }
 
 /** A promise settled by hand. */

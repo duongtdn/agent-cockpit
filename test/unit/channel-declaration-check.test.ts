@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import * as zm from 'zod/mini';
 import { defineChannel, notice, request } from '../../src/channel/index.ts';
-import { createChannelServer } from '../../src/channel-server/index.ts';
+import { createChannelServer, declarationIssues } from '../../src/channel-server/index.ts';
 import { CockpitError, type Issue } from '../../src/shared/cockpit-error.ts';
 import { closeServedChannels, rpcJson, serveChannel } from '../support/channel-client.ts';
 
@@ -204,5 +204,30 @@ describe("the declaration's check", () => {
         annotations: { readOnlyHint: true },
       },
     ]);
+  });
+});
+
+describe("the declaration's issues, read without creating the runtime", () => {
+  it.each([
+    ['a declaration that fits', { fine }],
+    ['no object', 'house'],
+    ['no message', {}],
+    [
+      'several messages that do not fit',
+      {
+        'bad name': fine,
+        loose: { kind: 'notice', description: '', input: z.object({}) },
+        ask: { kind: 'request', description: 'Ask.', input: z.string() },
+      },
+    ],
+  ])('are those the runtime refuses: %s', (_title, declaration) => {
+    const issues = declarationIssues(declaration);
+    if (issues.length === 0) expect(() => refusedIssues(declaration)).toThrow();
+    else expect(issues).toEqual(refusedIssues(declaration));
+  });
+
+  it('are none for the declaration the tests serve', async () => {
+    const { HOUSE } = await import('../support/channel-client.ts');
+    expect(declarationIssues(HOUSE)).toEqual([]);
   });
 });

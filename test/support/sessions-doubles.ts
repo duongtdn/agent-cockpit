@@ -27,6 +27,8 @@ import type {
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import type { HookAccess, SessionFolders } from '../../src/server/sessions/sessions.ts';
 import type { RecordStore, UnitRecord } from '../../src/server/state/records.ts';
+import type { ChannelDenial } from '../../src/shared/channel.ts';
+import type { Issue } from '../../src/shared/cockpit-error.ts';
 import type { StartupDialog } from '../../src/shared/session.ts';
 import { DRIVER_DEFAULTS } from './driver-defaults.ts';
 
@@ -502,6 +504,20 @@ export function taskBatchEndedPath(task: string): string {
   return `${TASK_BATCH_ENDED_PATH}${task}`;
 }
 
+/**
+ * The start of the path of a stub hook that tells a call of the session's
+ * own started (`PreToolUse`): the call's reference follows it.
+ */
+export const CALL_STARTED_PATH = '/call-started:';
+
+/** The start of the path of a stub hook that tells a background task's call started: see {@link taskCallStartedPath}. */
+export const TASK_CALL_STARTED_PATH = '/task-call-started:';
+
+/** The path of a stub hook that tells the background task's call started, with the call's reference. */
+export function taskCallStartedPath(task: string, ref: string): string {
+  return `${TASK_CALL_STARTED_PATH}${task}:${ref}`;
+}
+
 /** The permission a stub driver reads a background task asked about a call. */
 export function stubTaskAsk(task: string, ref: string): AskOfCall {
   const ask = stubAsk(ref);
@@ -592,6 +608,13 @@ function readCallHook(path: string): HookOutcome | undefined {
   if (path.startsWith(TASK_ELICITED_PATH)) {
     const [task, ref] = taskAndRef(path.slice(TASK_ELICITED_PATH.length));
     return { events: [], ask: stubTaskElicitation(task, ref) };
+  }
+  if (path.startsWith(TASK_CALL_STARTED_PATH)) {
+    const [id, ref] = taskAndRef(path.slice(TASK_CALL_STARTED_PATH.length));
+    return { events: [{ type: 'call-started', ref, task: { id, type: STUB_TASK_TYPE } }] };
+  }
+  if (path.startsWith(CALL_STARTED_PATH)) {
+    return { events: [{ type: 'call-started', ref: path.slice(CALL_STARTED_PATH.length) }] };
   }
   if (path.startsWith(TASK_BATCH_ENDED_PATH)) {
     return { events: [{ type: 'batch-ended', task: path.slice(TASK_BATCH_ENDED_PATH.length) }] };
@@ -715,6 +738,12 @@ export interface StubDriver extends Driver {
   failNextLaunch(error: unknown): void;
   /** Makes the next `canResume` wait until the test opens the gate it returns. */
   holdNextResume(): Gate;
+  /** What `channelIssues` gives: none by default. */
+  issuesOfChannel: Issue[];
+  /** Every `channelIssues` call, with the server's name and the message names it was given. */
+  readonly channelIssueCalls: { readonly server: string; readonly messages: readonly string[] }[];
+  /** The denials of the channel each launch's command carries from now on; none by default. */
+  channelDenied: readonly ChannelDenial[] | undefined;
 }
 
 /** A conversation a stub driver follows: the test reports for it. */
@@ -762,12 +791,25 @@ export function createStubDriver(): StubDriver {
       nextResume = gate();
       return nextResume;
     },
+    issuesOfChannel: [],
+    channelIssueCalls: [],
+    channelDenied: undefined,
+    channelIssues(server, messages) {
+      this.channelIssueCalls.push({ server, messages });
+      return this.issuesOfChannel;
+    },
+    callRefOf: (meta) => {
+      const ref = meta['claudecode/toolUseId'];
+      return typeof ref === 'string' ? ref : undefined;
+    },
     async launch(launch) {
       launches.push(launch);
       const error = nextLaunchError;
       nextLaunchError = undefined;
       if (error !== undefined) throw error;
-      return STUB_COMMAND;
+      return this.channelDenied === undefined
+        ? STUB_COMMAND
+        : { ...STUB_COMMAND, channelDenied: this.channelDenied };
     },
     readHook(request: HookRequest) {
       const conversationId = request.path.startsWith(CONVERSATION_PATH)
@@ -801,23 +843,46 @@ export function createStubDriver(): StubDriver {
   };
 }
 
-/** Hook access that hands out a token per key and remembers what it revoked. */
+/**
+ * Hook access that hands out a token per launch (`token-of-<key>-<n>`, the
+ * key's n-th grant) and remembers what it granted and revoked. A token is
+ * the key's only while it is the key's latest grant, not revoked since, as
+ * the listener's tokens are.
+ */
 export interface RecordingHookAccess extends HookAccess {
   readonly granted: string[];
   readonly revoked: string[];
+  /** The key's token now: its latest grant, revoked or not; `undefined` before any. */
+  tokenOf(key: string): string | undefined;
+  /** Every token granted to the key, in order. */
+  tokensOf(key: string): readonly string[];
 }
 
 export function createRecordingHookAccess(url = 'http://127.0.0.1:4000'): RecordingHookAccess {
   const granted: string[] = [];
   const revoked: string[] = [];
+  const tokens = new Map<string, string[]>();
+  const current = new Map<string, string>();
   return {
     granted,
     revoked,
     grant(key) {
       granted.push(key);
-      return { url, token: `token-of-${key}` };
+      const ofKey = tokens.get(key) ?? [];
+      const token = `token-of-${key}-${ofKey.length + 1}`;
+      tokens.set(key, [...ofKey, token]);
+      current.set(key, token);
+      return { url, token };
     },
-    revoke: (key) => void revoked.push(key),
+    revoke(key) {
+      revoked.push(key);
+      current.delete(key);
+    },
+    keyOf(token) {
+      return [...current].find(([, each]) => each === token)?.[0];
+    },
+    tokenOf: (key) => tokens.get(key)?.at(-1),
+    tokensOf: (key) => tokens.get(key) ?? [],
   };
 }
 

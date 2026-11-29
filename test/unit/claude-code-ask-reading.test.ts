@@ -552,7 +552,10 @@ describe('a question in dontAsk, held on its PreToolUse', () => {
     const pre = questionStarted('dontAsk');
     const outcome = read(pre);
 
-    expect(outcome.events).toEqual([{ type: 'working' }]);
+    expect(outcome.events).toEqual([
+      { type: 'working' },
+      { type: 'call-started', ref: pre.tool_use_id },
+    ]);
     expect(outcome.ask).toEqual({
       ref: expect.any(String),
       content: expect.objectContaining({ kind: 'question' }),
@@ -801,13 +804,13 @@ describe("a background task's asks", () => {
     expect(askEvents(tasksCallFinished(call))).toEqual([{ type: 'call-finished', ref }]);
   });
 
-  it("a task's hooks tell the session nothing but what settles its asks", () => {
+  it("a task's hooks tell the session nothing but its call started, which moves no state, and what settles its asks", () => {
     const asked = tasksAsk();
     const call = tasksCallStarted(asked, 'toolu_t1');
 
     const told = [call, asked, tasksCallFinished(call)].flatMap((hook) => read(hook).events);
 
-    expect(told.map((event) => event.type)).toEqual(['call-finished']);
+    expect(told.map((event) => event.type)).toEqual(['call-started', 'call-finished']);
   });
 
   it("a task's turns are each session's own", () => {

@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { Ask, AskAnswer, AskSettled } from '../shared/ask.js';
+import type { ChannelMembers, ChannelMembersOf } from '../shared/channel.js';
+import type { ChannelShape } from '../shared/channel-shape.js';
 import { CockpitError } from '../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../shared/job.js';
 import type {
@@ -32,15 +34,23 @@ import {
   unitsOfWorkLimits,
 } from './cockpit-options.js';
 import { confinementReader, givenAndRealPaths, holdsRuleSyntax } from './confinement.js';
+import { CHANNEL_PATH } from './driver.js';
 import { createFailureReport, type FailureReport, type InternalFailure } from './failures.js';
-import { createHandler } from './http/handler.js';
+import { createHandler, type FollowedChannel } from './http/handler.js';
 import { carriesAppToken, type RequestHeaders } from './http/request-token.js';
 import { describeJob } from './job-descriptions.js';
 import { choicesOf } from './job-options.js';
 import { type Job, jobOf } from './jobs.js';
+import { PACKAGE_VERSION } from './package-version.js';
 import type { SessionHost } from './session-host/session-host.js';
 import { createTmuxSessionHost } from './session-host/tmux-session-host.js';
 import { createJobRuns } from './sessions/job-runs.js';
+import {
+  createSessionChannels,
+  noChannel,
+  type SessionChannels,
+  type UntypedChannelMembers,
+} from './sessions/session-channels.js';
 import { createSessions, type Sessions } from './sessions/sessions.js';
 import { openUnitsOfWork } from './sessions/units-of-work.js';
 import { openAppToken } from './state/app-token.js';
@@ -55,9 +65,10 @@ const LINK_KEY = 'cockpit';
 
 /**
  * The cockpit, created: the app's sessions, run from its jobs, and the
- * handler its server mounts for the browser.
+ * handler its server mounts for the browser; generic over the app's
+ * channel declaration.
  */
-export interface Cockpit {
+export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | undefined> {
   /**
    * Runs a job: checks its arguments against the job's schema and each
    * value against its field's option source, derives the key and the
@@ -174,7 +185,7 @@ export interface Cockpit {
    *
    * | State | Interrupt |
    * |---|---|
-   * | `busy`, `waiting` on an ask, or on a channel request (from a feature that adds them) | The turn stopped: `interrupted` once the driver confirms the session `idle`. |
+   * | `busy`, `waiting` on an ask, or on a channel request | The turn stopped: `interrupted` once the driver confirms the session `idle`. |
    * | `waiting` in the terminal on no ask (a start-up dialog, a panel, a screen the driver cannot read) | Nothing to interrupt, no key pressed: a person must act there. |
    * | `idle`, `ended`, no record | Nothing to interrupt. |
    * | `starting` | Refused `wrong-state`. |
@@ -214,7 +225,7 @@ export interface Cockpit {
    * | State | End |
    * |---|---|
    * | `idle`, `waiting` in the terminal on no ask | Ended at once, no key pressed. |
-   * | `busy`, `waiting` on an ask, or on a channel request (from a feature that adds them) | Its turn interrupted first, as `interrupt` does (up to twice the driver's bound when a reply goes unconfirmed), then ended whether or not the interrupt was confirmed: the partial answer is kept in the conversation, and an ask still pending is settled `cancelled`. A prompt the interrupt withdraws is left in the box: no key is pressed once the end was asked but the interrupt's own. |
+   * | `busy`, `waiting` on an ask, or on a channel request | Its turn interrupted first, as `interrupt` does (up to twice the driver's bound when a reply goes unconfirmed), then ended whether or not the interrupt was confirmed: the partial answer is kept in the conversation, and an ask or a channel request still pending is settled `cancelled` (a request as the end begins, before the signal). A prompt the interrupt withdraws is left in the box: no key is pressed once the end was asked but the interrupt's own. |
    * | `ended`, no record | Nothing to end. |
    * | `starting` | Refused `wrong-state`. |
    *
@@ -355,6 +366,21 @@ export interface Cockpit {
     on(event: 'settled', handler: (settled: AskSettled) => void): () => void;
   };
   /**
+   * The app's channel, as its declaration types it: every call the agents
+   * make (`on`), the requests pending and new (`follow`, with each
+   * settlement), and the app's answer (`respond`). A request makes its
+   * session `waiting`, listed `{ kind: 'request', id }` beside the asks; it
+   * is settled `app` by an answer, `cancelled` when the agent cancels it
+   * (an interrupt), its connection closes, or its session's end begins.
+   * The cockpit stores no notice: `on` is told each as it comes. A call or
+   * a settlement is told with its session's key (`session`), and a
+   * background task's request with its task. A handler that throws goes to
+   * `console.error`, and the others are still told. With no channel, every
+   * message name is refused `TypeError`, and every answer `unknown-id`.
+   * After `close()`, `respond` rejects with an error with no code.
+   */
+  readonly channel: ChannelMembersOf<C>;
+  /**
    * Gives the link the person opens: the page's URL with the app's token in
    * its fragment (`#cockpit=…`), which is never sent to a server.
    *
@@ -479,7 +505,9 @@ export interface Cockpit {
  * missing or too old; `cockpit-locked` when another process of the app runs
  * a cockpit.
  */
-export async function createCockpit(options: CockpitOptions): Promise<Cockpit> {
+export async function createCockpit<C extends ChannelShape | undefined = ChannelShape | undefined>(
+  options: CockpitOptions<C>,
+): Promise<Cockpit<C>> {
   const checked = await checkCockpitOptions(options);
   checkPlatform(process.platform);
   const host = createTmuxSessionHost({
@@ -491,7 +519,7 @@ export async function createCockpit(options: CockpitOptions): Promise<Cockpit> {
   await refuseStateRootsRulesMisread(checked, statePath);
   await refuseUnconfinableEnvironment(checked);
   try {
-    return await openCockpit(checked, host, statePath);
+    return (await openCockpit(checked, host, statePath)) as unknown as Cockpit<C>;
   } catch (error) {
     if (!(error instanceof UntrustedStateError)) throw error;
     throw untrustedState(error, statePath, checked.stateDirectory !== undefined);
@@ -503,7 +531,7 @@ async function openCockpit(
   checked: CheckedCockpitOptions,
   host: SessionHost,
   statePath: string,
-): Promise<Cockpit & LearnsAppPorts> {
+): Promise<Cockpit<ChannelShape> & LearnsAppPorts> {
   const folder = await openStateFolder(statePath);
   const lock = await takeAppLock(folder.path);
   try {
@@ -514,13 +542,31 @@ async function openCockpit(
     await readAgentVersion(checked.driver, environment(), agentStatus);
     // The listener takes hooks only with a session's token, and none is
     // granted before the sessions exist: nothing reaches `receive` early.
-    const receiver: { sessions?: Sessions } = {};
+    const receiver: { sessions?: Sessions; channels?: SessionChannels } = {};
     const listener = await openAgentListener({
       folder: folder.path,
       ...(checked.agentPort === undefined ? {} : { agentPort: checked.agentPort }),
       receive: (request, hold) => receiver.sessions?.receive(request, hold),
       reportFailure: (cause) => failures.report('agent-listener', cause),
+      ...(checked.channel === undefined
+        ? {}
+        : {
+            // Its calls need a session's token, and none is granted before the channel exists.
+            channel: (request: IncomingMessage, response: ServerResponse) =>
+              receiver.channels?.handle(request, response),
+          }),
     });
+    const channels =
+      checked.channel === undefined
+        ? undefined
+        : createSessionChannels({
+            declaration: checked.channel,
+            serverInfo: { name: checked.name, version: PACKAGE_VERSION },
+            url: `${listener.url}${CHANNEL_PATH}`,
+            callRefOf: (meta) => checked.driver.callRefOf(meta),
+            reportFailure: (cause) => failures.report('agent-listener', cause),
+          });
+    if (channels !== undefined) receiver.channels = channels;
     const appPorts = createAppPorts(checked.ports);
     // The core holds a key while it types a prompt; the pty bridge's terminals join it.
     const holds = createTerminalHolds();
@@ -544,8 +590,11 @@ async function openCockpit(
       holds,
       asks,
       elicitations: checked.elicitations,
+      ...(channels === undefined ? {} : { channel: channels }),
     });
     receiver.sessions = sessions;
+    channels?.bind(sessions);
+    const channel: UntypedChannelMembers = channels ?? noChannel();
     const jobs = new Map<string, Job>(checked.jobs.map((job) => [job.id, job]));
     const units = await openUnitsOfWork({
       sessions,
@@ -582,9 +631,11 @@ async function openCockpit(
       operations: {
         ...operations,
         answer: (id, answer) => asks.answer(id, answer),
+        respond: (id, output) => channel.respond(id, output),
       },
       sessions: units,
       asks,
+      channel: channels ?? NO_FOLLOWED_CHANNEL,
       terminals: {
         attach: (key, size) => sessions.attach(key, size),
         isLive: (key) => host.isLive(key),
@@ -612,6 +663,8 @@ async function openCockpit(
         answer: (id, answer) => asks.answer(id, answer),
         on: (event, handler) => asks.on(event, handler),
       },
+      // Typed by the declaration only here: the core holds them by name and value.
+      channel: channel as unknown as ChannelMembers<ChannelShape>,
       link: (pageUrl) => linkTo(pageUrl, appToken.value),
       verify: (request) => carriesAppToken(request, appToken.matches),
       on: eventsOf(failures, agentStatus),
@@ -629,6 +682,7 @@ async function openCockpit(
           // Before any wait: nothing asked from now on begins while the rest closes.
           const unitsClosed = units.close();
           asks.close();
+          channels?.close();
           // A renewal under way writes the token's file: it ends before the lock is released.
           await renewing;
           await handler.close();
@@ -663,6 +717,12 @@ async function readAgentVersion(
     // Left unread: the first launch reads it, and rejects with the failure.
   }
 }
+
+/** The wire's follower of a cockpit with no channel: nothing pending, nothing ever told. */
+const NO_FOLLOWED_CHANNEL: FollowedChannel = {
+  snapshot: () => ({ pending: [], settled: [] }),
+  watch: () => () => {},
+};
 
 /** The cockpit's `on`: each event's handlers to the part that tells it. */
 function eventsOf(failures: FailureReport, agentStatus: AgentStatus): Cockpit['on'] {
@@ -733,7 +793,7 @@ async function refuseUnconfinableEnvironment(checked: CheckedCockpitOptions): Pr
  * The state roots no session may reach: the default one, which holds every
  * app's state folder, and the folder the app names, wherever it lies.
  */
-function stateRootsOf({ stateDirectory }: CockpitOptions, statePath: string): string[] {
+function stateRootsOf({ stateDirectory }: CheckedCockpitOptions, statePath: string): string[] {
   return stateDirectory === undefined ? [cockpitStateRoot()] : [cockpitStateRoot(), statePath];
 }
 

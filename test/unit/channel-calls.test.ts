@@ -127,10 +127,21 @@ describe('a notice', () => {
       message: 'publishModel',
       kind: 'notice',
       input: { rooms: [{ name: 'kitchen' }], floors: 1 },
+      arguments: ROOMS,
       since: at(0),
       meta: META,
     });
     expect(second?.id).not.toBe(first?.id);
+  });
+
+  it('is told with its arguments as received beside its input as the schema gives it', async () => {
+    const { base, told } = await serveChannel();
+
+    await (await sendCall(base, toolCall(1, 'publishModel', { rooms: [] }))).events.rest();
+
+    expect(toldOf(told, 'notice')).toEqual([
+      expect.objectContaining({ arguments: { rooms: [] }, input: { rooms: [], floors: 1 } }),
+    ]);
   });
 
   it('is told with empty meta when it has none, and its arguments left out checked as {}', async () => {
@@ -224,14 +235,15 @@ describe('a misfit', () => {
           connection: 'launch-1',
           message: 'publishModel',
           kind: 'notice',
-          input: sent,
+          arguments: sent,
           issues: [{ path: ['rooms', 0, 'name'], message: 'a room name' }],
           at: at(0),
           meta: META,
         },
       ],
     ]);
-    expect(Object.isFrozen((refusal as { input: object }).input)).toBe(true);
+    expect(Object.isFrozen((refusal as { arguments: object }).arguments)).toBe(true);
+    expect('input' in (refusal as object)).toBe(false);
   });
 });
 
@@ -290,6 +302,7 @@ describe('a request', () => {
           message: 'awaitReview',
           kind: 'request',
           input: { summary: 'two rooms' },
+          arguments: { summary: 'two rooms' },
           since: at(0),
           meta: META,
         },

@@ -11,6 +11,7 @@ import {
   ownTurnOf,
   type SessionCourse,
   tasksKnown,
+  waitsOnAnAsk,
 } from '../../src/server/sessions/session-states.ts';
 import type { BackgroundTask, IdleSession, Session } from '../../src/shared/session.ts';
 
@@ -953,3 +954,53 @@ function tasksAfterInterrupt(course: SessionCourse): readonly BackgroundTask[] |
   const after = interrupted.beneath ?? interrupted.session;
   return after.state === 'idle' ? after.backgroundTasks : undefined;
 }
+
+describe('a channel request in the course', () => {
+  it.each([
+    ['busy', busy],
+    ['idle', idle],
+    ['waiting', waiting],
+  ])('moves nothing as a call starts: %s', (_title, session) => {
+    const course: SessionCourse = { session };
+
+    expect(courseAfter(course, { type: 'call-started', ref: 'toolu_1' }, false, NOW)).toEqual(
+      course,
+    );
+  });
+
+  it("lists the session's own request waiting, then busy again once it is settled", () => {
+    const asked = courseAsked({ session: busy }, { kind: 'request', id: 'r1' }, NOW);
+
+    expect(asked.session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [{ kind: 'request', id: 'r1' }],
+    });
+    expect(courseSettled(asked, ['r1'], NOW).session).toMatchObject({ state: 'busy' });
+  });
+
+  it("keeps an idle own turn beneath a task's request, idle again once it is settled", () => {
+    const asked = courseTaskAsked({ session: idle }, { kind: 'request', id: 'r1' }, NOW);
+
+    expect(asked.session).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'request', id: 'r1' }],
+    });
+    expect(courseSettled(asked, ['r1'], NOW).session).toMatchObject({
+      state: 'idle',
+      lastMessage: 'Done.',
+    });
+  });
+
+  it('takes no dialog on screen for an ask while only a request is pending', () => {
+    const session: Session = {
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [{ kind: 'request', id: 'r1' }],
+    };
+
+    expect(waitsOnAnAsk(session)).toBe(false);
+  });
+});

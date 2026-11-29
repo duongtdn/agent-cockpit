@@ -641,3 +641,41 @@ async function waitAWhile<T>(
     timeout.abort();
   }
 }
+
+/** A tool result the model was given: the call it answers, its text, and whether it is an error. */
+export interface GivenToolResult {
+  readonly toolUseId: unknown;
+  readonly text: string;
+  readonly isError: boolean;
+}
+
+/**
+ * Every tool result the model was given so far, in any request to the API,
+ * in the order the requests came: a result's text is its content as text,
+ * or its text blocks joined.
+ */
+export function toolResultsGiven(api: FakeApi): GivenToolResult[] {
+  return api.requests().flatMap((request) =>
+    (request.body?.messages ?? []).flatMap((message) =>
+      typeof message.content === 'string'
+        ? []
+        : message.content
+            .filter((block) => block.type === 'tool_result')
+            .map((block) => ({
+              toolUseId: block.tool_use_id,
+              text: resultText(block.content),
+              isError: block.is_error === true,
+            })),
+    ),
+  );
+}
+
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part: { type?: unknown; text?: unknown }) =>
+      part.type === 'text' ? String(part.text) : '',
+    )
+    .join('');
+}

@@ -5,13 +5,16 @@ import { createHandler, type Handler, MAX_BODY_BYTES } from '../../src/server/ht
 import type { Attachment, TerminalSize } from '../../src/server/session-host/session-host.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import type { Ask, AskSettled } from '../../src/shared/ask.ts';
+import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
 import type { JobDescription } from '../../src/shared/job.ts';
 import type { EndResult, RunResult, Session } from '../../src/shared/session.ts';
 import {
   ASKS_ANSWER_PATH,
+  CHANNEL_RESPOND_PATH,
   END_PATH,
   FOLLOW_ASKS_PATH,
+  FOLLOW_CHANNEL_PATH,
   FOLLOW_SESSIONS_PATH,
   INTERRUPT_PATH,
   JOBS_PATH,
@@ -59,6 +62,13 @@ let pendingAsks: Ask[];
 let rememberedSettled: AskSettled[];
 let askFollowers: Set<{ scope: string; handler: (ask: Ask) => void }>;
 let settledHandlers: Set<(settled: AskSettled) => void>;
+let respondOutcome: () => Promise<void>;
+let channelPending: ChannelRequest[];
+let channelSettled: ChannelSettled[];
+let channelWatchers: Set<{
+  onCall: (call: ChannelCall) => void;
+  onSettled: (settled: ChannelSettled) => void;
+}>;
 
 const explainJob: JobDescription = {
   id: 'explain',
@@ -82,6 +92,10 @@ beforeEach(async () => {
   rememberedSettled = [];
   askFollowers = new Set();
   settledHandlers = new Set();
+  respondOutcome = async () => {};
+  channelPending = [];
+  channelSettled = [];
+  channelWatchers = new Set();
   attachOutcome = async () => new FakeAttachment();
   handler = createHandler({
     tokenMatches: (candidate) => candidate === TOKEN,
@@ -118,6 +132,18 @@ beforeEach(async () => {
       answer(...given) {
         asked.push({ operation: 'answer', given });
         return answerOutcome();
+      },
+      respond(...given) {
+        asked.push({ operation: 'respond', given });
+        return respondOutcome();
+      },
+    },
+    channel: {
+      snapshot: () => ({ pending: channelPending, settled: channelSettled }),
+      watch(onCall, onSettled) {
+        const watcher = { onCall, onSettled };
+        channelWatchers.add(watcher);
+        return () => void channelWatchers.delete(watcher);
       },
     },
     sessions: {
@@ -185,8 +211,10 @@ describe('the handler’s request checks', () => {
     ['GET', JOBS_PATH],
     ['POST', OPTIONS_PATH],
     ['POST', ASKS_ANSWER_PATH],
+    ['POST', CHANNEL_RESPOND_PATH],
     ['GET', FOLLOW_SESSIONS_PATH],
     ['GET', FOLLOW_ASKS_PATH],
+    ['GET', FOLLOW_CHANNEL_PATH],
     ['GET', terminalPath(idle.key)],
     ['GET', '/nothing'],
   ])(
@@ -830,6 +858,119 @@ describe('the pty bridge', () => {
     release();
 
     await eventually(() => expect(attachment.detached).toBe(true));
+  });
+});
+
+describe("the channel's wire", () => {
+  const request: ChannelRequest = {
+    id: 'r-1',
+    message: 'awaitReview',
+    kind: 'request',
+    input: { summary: 'Two floors.' },
+    since: '2026-11-29T10:00:00.000Z',
+    connection: 'c-1',
+    session: { key: 'explain-a' },
+  };
+  const settled: ChannelSettled = {
+    id: 'r-0',
+    message: 'awaitReview',
+    by: 'app',
+    at: '2026-11-29T09:00:00.000Z',
+    connection: 'c-1',
+    session: { key: 'explain-a' },
+  };
+
+  it('gives respond the id and the output as sent, and answers 204 with no body', async () => {
+    const reply = await post(
+      `${base}${CHANNEL_RESPOND_PATH}`,
+      { id: 'r-1', output: { approved: true } },
+      { token: TOKEN },
+    );
+
+    expect(reply.status).toBe(204);
+    expect(reply.body).toBe('');
+    expect(asked).toEqual([{ operation: 'respond', given: ['r-1', { approved: true }] }]);
+  });
+
+  it.each([
+    [404, new CockpitError('unknown-id', 'No request has this id.', { id: 'r-1' })],
+    [409, new CockpitError('already-settled', 'Settled.', { id: 'r-1', by: 'cancelled' })],
+    [
+      400,
+      new CockpitError('invalid-answer', 'Does not fit.', {
+        id: 'r-1',
+        issues: [{ path: ['approved'], message: 'Expected a boolean.' }],
+      }),
+    ],
+  ])('answers a refusal as an answer to an ask is answered: %i', async (status, refusal) => {
+    respondOutcome = async () => {
+      throw refusal;
+    };
+    answerOutcome = respondOutcome;
+
+    const reply = await post(
+      `${base}${CHANNEL_RESPOND_PATH}`,
+      { id: 'r-1', output: {} },
+      { token: TOKEN },
+    );
+    const asAnAsk = await post(
+      `${base}${ASKS_ANSWER_PATH}`,
+      { id: 'r-1', answer: {} },
+      { token: TOKEN },
+    );
+
+    expect(reply.status).toBe(status);
+    expect(reply.status).toBe(asAnAsk.status);
+    expect(errorOf(reply.body)).toEqual(errorOf(asAnAsk.body));
+  });
+
+  it.each([
+    ['no JSON', 'not json'],
+    ['no id', JSON.stringify({ output: {} })],
+  ])(
+    'refuses a body with %s as the request’s arguments, respond not asked',
+    async (_title, body) => {
+      const reply = await call(`${base}${CHANNEL_RESPOND_PATH}`, {
+        method: 'POST',
+        token: TOKEN,
+        body,
+      });
+
+      expect(reply.status).toBe(400);
+      expect(errorOf(reply.body)).toMatchObject({ code: 'invalid-arguments' });
+      expect(asked).toEqual([]);
+    },
+  );
+
+  it('sends where the channel stands at each connection, then each call and each settlement', async () => {
+    channelPending = [request];
+    channelSettled = [settled];
+    const opened = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+    await opened.next(() => opened.messages.length >= 1);
+    const notice: ChannelCall = { ...request, id: 'n-1', message: 'publishModel', kind: 'notice' };
+    const later: ChannelSettled = { ...settled, id: 'r-1', by: 'cancelled' };
+
+    for (const { onCall } of channelWatchers) onCall(notice);
+    for (const { onSettled } of channelWatchers) onSettled(later);
+    await opened.next(() => opened.messages.length >= 3);
+
+    expect(opened.messages.map((message) => JSON.parse(String(message)))).toEqual([
+      { type: 'channel', pending: [request], settled: [settled] },
+      { type: 'channel-call', call: notice },
+      { type: 'channel-settled', ...later },
+    ]);
+    opened.socket.close();
+    await eventually(() => expect(channelWatchers.size).toBe(0));
+  });
+
+  it("closes the channel's follower at a renewal of the token, as the others", async () => {
+    const opened = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+    await opened.next(() => opened.messages.length >= 1);
+
+    await handler.renewToken(async () => {});
+
+    expect(await opened.closed).toEqual(expect.any(Number));
+    await eventually(() => expect(channelWatchers.size).toBe(0));
   });
 });
 

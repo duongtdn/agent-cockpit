@@ -28,6 +28,7 @@ import { SessionsClosedError } from '../../src/server/sessions/sessions.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { SESSION_ENDED_CLOSE_CODE } from '../../src/shared/wire.ts';
 import { writeAgentShim } from '../support/agent-shim.ts';
+import { HOUSE } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { fakeAgentCommand } from '../support/fake-agent/launching.ts';
 import { release, writeScript } from '../support/fake-agent/script.ts';
@@ -706,5 +707,105 @@ describe('creating and closing the cockpit', () => {
     await expect(underWay).rejects.toThrow(SessionsClosedError);
     await closing;
     expect(existsSync(join(directory, 'made-by-the-run'))).toBe(false);
+  });
+});
+
+describe("the channel's endpoint, on real sockets", () => {
+  it("takes the launch's token from its mcp.json for initialize and tools/list, then refuses it 401 once the session ended", async () => {
+    const { cockpit, directory, stateDirectory } = await newCockpit([explain as unknown as Job], {
+      channel: HOUSE,
+      port: APP_PORT,
+    } as Partial<CockpitOptions>);
+    writeScript(directory, [{ do: 'stay-busy' }]);
+    await cockpit.run('explain', { file: 'README.md' });
+    const config = JSON.parse(
+      readFileSync(join(stateDirectory, 'sessions', 'explain-readme-md', 'mcp.json'), 'utf8'),
+    ) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+    const [[name, server]] = Object.entries(config.mcpServers) as [
+      [string, { url: string; headers: Record<string, string> }],
+    ];
+    const rpc = (method: string) =>
+      fetch(server.url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...server.headers,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: {} }),
+      });
+    const version = (
+      JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+        version: string;
+      }
+    ).version;
+
+    const initialized = await rpc('initialize');
+    expect(initialized.status).toBe(200);
+    expect(
+      ((await initialized.json()) as { result: { serverInfo: unknown } }).result.serverInfo,
+    ).toEqual({
+      name,
+      version,
+    });
+    const listed = (await (await rpc('tools/list')).json()) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(listed.result.tools.map((tool) => tool.name)).toEqual(['publishModel', 'awaitReview']);
+
+    await expect(cockpit.end('explain-readme-md')).resolves.toMatchObject({ action: 'ended' });
+    expect((await rpc('ping')).status).toBe(401);
+  });
+  it("follows the channel over the browser's WebSocket: where it stands at the connection, then a notice the agent sends", async () => {
+    const { cockpit, token, directory, stateDirectory } = await newCockpit(
+      [explain as unknown as Job],
+      { channel: HOUSE } as Partial<CockpitOptions>,
+    );
+    // Fastify's adapter tells the cockpit the app's port, which the sessions' sandbox is kept from.
+    const { base } = await mount(onFastify, cockpit);
+    const follower = await openedSocket(ws(base, '/follow/channel'), { token });
+    const first = await follower.next(() => true);
+    expect(JSON.parse(String(first))).toEqual({ type: 'channel', pending: [], settled: [] });
+    writeScript(directory, [{ do: 'stay-busy' }]);
+    await cockpit.run('explain', { file: 'README.md' });
+    const config = JSON.parse(
+      readFileSync(join(stateDirectory, 'sessions', 'explain-readme-md', 'mcp.json'), 'utf8'),
+    ) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+    const [server] = Object.values(config.mcpServers) as [
+      { url: string; headers: Record<string, string> },
+    ];
+
+    const delivered = await fetch(server.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...server.headers,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'publishModel', arguments: { rooms: [{ name: 'Kitchen' }] } },
+      }),
+    });
+    await delivered.text();
+    const told = await follower.next(
+      (message) => (JSON.parse(String(message)) as { type: string }).type === 'channel-call',
+    );
+
+    expect(delivered.status).toBe(200);
+    expect(JSON.parse(String(told))).toMatchObject({
+      type: 'channel-call',
+      call: {
+        message: 'publishModel',
+        kind: 'notice',
+        input: { rooms: [{ name: 'Kitchen' }], floors: 1 },
+        session: { key: 'explain-readme-md' },
+      },
+    });
+    // The app's server closes only once its sockets are gone.
+    follower.socket.close();
+    await follower.closed;
   });
 });

@@ -129,6 +129,7 @@ export async function startHookForwarder(
       return { url: `${base}/${key}`, token };
     },
     revoke: (key) => void tokens.delete(key),
+    keyOf: (token) => [...tokens].find(([, each]) => each === token)?.[0],
     close() {
       server.closeAllConnections();
       return new Promise((resolve) => server.close(() => resolve()));

@@ -14,9 +14,11 @@ import type {
 } from '../../src/server/driver.ts';
 import { type Cockpit, createCockpit, type Job } from '../../src/server/index.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
+import type { ChannelShape } from '../../src/shared/channel-shape.ts';
 import type { Session, SessionState } from '../../src/shared/session.ts';
 import { terminalPath } from '../../src/shared/wire.ts';
 import { type AgentSession, sessionOf } from '../support/agent-session.ts';
+import type { HOUSE } from '../support/channel-client.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type FakeApi, startFakeApi } from '../support/fake-api/index.ts';
 import { recordHookPayload } from '../support/hooks/payload-recording.ts';
@@ -43,6 +45,10 @@ import { type KeyLog, startKeyLog } from './key-log.ts';
  * guard before the cockpit starts it.
  */
 export interface ContractCockpit {
+  /** The app's name: its channel's server, which the agent's tool names carry (`mcp__<name>__<message>`). */
+  readonly name: string;
+  /** The cockpit's channel, of {@link HOUSE} when the test declared it. */
+  readonly channel: Cockpit<typeof HOUSE>['channel'];
   /** The scripted double of the API the agent talks to. */
   readonly api: FakeApi;
   /** The cockpit. */
@@ -278,6 +284,8 @@ export interface ContractCockpitOptions {
   readonly jobs?: readonly Job[];
   /** Whether an MCP server's input requests are offered to the app: the cockpit's default when left out. */
   readonly elicitations?: 'terminal' | 'app';
+  /** The app's channel: none by default; the tests declare {@link HOUSE}. */
+  readonly channel?: typeof HOUSE;
 }
 
 /**
@@ -351,7 +359,8 @@ export async function startContractCockpit(
   const driverOptions =
     typeof options.driver === 'function' ? options.driver(shim) : options.driver;
   const directory = options.directory?.(shim) ?? shim.workFolder;
-  const cockpit = await createCockpit({
+  // Any declaration's cockpit, as the harness keeps it; the tests read its channel as HOUSE's.
+  const cockpit: Cockpit = await createCockpit<ChannelShape | undefined>({
     name,
     directory,
     driver: recorded(shim.guarded(claudeCode(driverOptions)), {
@@ -362,11 +371,13 @@ export async function startContractCockpit(
       askedToResume,
       conversations,
       timeline,
+      appName: name,
     }),
     jobs: [SAY as unknown as Job, ...(options.jobs ?? [])],
     stateDirectory: shim.stateFolder,
     port: app.port,
     ...(options.elicitations === undefined ? {} : { elicitations: options.elicitations }),
+    ...(options.channel === undefined ? {} : { channel: options.channel }),
   });
   app.serve(cockpit);
   closers.push(() =>
@@ -410,6 +421,8 @@ export async function startContractCockpit(
   return {
     api,
     cockpit,
+    name,
+    channel: cockpit.channel as Cockpit<typeof HOUSE>['channel'],
     workFolder: directory,
     root: shim.root,
     configFolder: shim.configFolder,
@@ -556,6 +569,14 @@ interface DriverRecord {
   /** The conversation each key was last launched with. */
   readonly conversations: Map<string, string>;
   readonly timeline: Moment[];
+  /** The app's name: its channel's tools carry it. */
+  readonly appName: string;
+}
+
+/** Whether a hook's payload is of a tool of the app's channel. */
+function isChannelToolOf(appName: string, body: unknown): boolean {
+  const tool = (body as { tool_name?: unknown } | undefined)?.tool_name;
+  return typeof tool === 'string' && tool.startsWith(`mcp__${appName}__`);
 }
 
 /**
@@ -576,7 +597,8 @@ function recorded(driver: Driver, record: DriverRecord): Driver {
     readHook(request) {
       record.hooksRead.push(request);
       noteHook(request.key, request.body);
-      recordHookPayload(request.body);
+      // The channel's tools carry the run's own random name: the agent's half records their shapes under a stable one.
+      if (!isChannelToolOf(record.appName, request.body)) recordHookPayload(request.body);
       record.timeline.push({ hook: request.body as HookPayload });
       return driver.readHook(request);
     },

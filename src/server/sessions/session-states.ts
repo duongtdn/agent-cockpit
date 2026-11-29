@@ -12,12 +12,13 @@ import type { DriverEvent } from '../driver.js';
 /**
  * What a `waiting` session lists for one of its agent's asks: one the app
  * can answer (`ask`), or one answerable in the terminal only (`terminal`),
- * each with the ask's id.
+ * each with the ask's id; or for a channel request (`request`), with the
+ * request's id.
  */
 export interface AskPending {
-  /** Who can answer it: the app, or the terminal alone. */
-  readonly kind: 'ask' | 'terminal';
-  /** The ask's id. */
+  /** Who can answer it: the app, or the terminal alone; the app's channel, for a request. */
+  readonly kind: 'ask' | 'terminal' | 'request';
+  /** The ask's id, or the request's. */
   readonly id: string;
 }
 
@@ -385,6 +386,7 @@ function nextCourse(
       );
     case 'conversation':
     case 'ending':
+    case 'call-started':
     case 'call-finished':
     case 'batch-ended':
     case 'asked-in-terminal':

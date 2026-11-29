@@ -7,5 +7,6 @@
  * @packageDocumentation
  */
 
+export type { ChannelShape } from '../shared/channel-shape.js';
 export type { Channel, ChannelMessage, Notice, Request } from './declaration.js';
 export { defineChannel, notice, request } from './declaration.js';

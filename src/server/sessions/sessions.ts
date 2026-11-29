@@ -9,7 +9,9 @@
  * @packageDocumentation
  */
 
-import type { AskSettled, InputAnswer } from '../../shared/ask.js';
+import { randomUUID } from 'node:crypto';
+import type { AskingTask, AskSettled, InputAnswer } from '../../shared/ask.js';
+import type { ChannelDenial } from '../../shared/channel.js';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import {
   type BackgroundTask,
@@ -18,6 +20,7 @@ import {
   type EndResult,
   type InterruptResult,
   isSessionKey,
+  type Pending,
   type Session,
 } from '../../shared/session.js';
 import type { HeldHook, HookHold } from '../agent-listener/agent-listener.js';
@@ -33,6 +36,7 @@ import {
   type HookAddress,
   type HookRequest,
   type JsonValue,
+  type LaunchChannel,
   type ScreenReading,
   type TypingOutcome,
   TypingStoppedError,
@@ -55,6 +59,7 @@ import { LivenessWatch } from './liveness-watch.js';
 import { typingFailure, wrongState } from './refusals.js';
 import { SessionLifecycle } from './session-lifecycle.js';
 import {
+  type AskPending,
   asksSettledBy,
   courseAfter,
   courseAsked,
@@ -129,6 +134,39 @@ export interface HookAccess {
    * @param key - The session's key.
    */
   revoke(key: string): void;
+  /**
+   * Tells whose a token is: the key of the session it was last granted to,
+   * not revoked since.
+   *
+   * @param token - The token a request carried.
+   * @returns The key; `undefined` for a token no live launch holds.
+   */
+  keyOf(token: string | undefined): string | undefined;
+}
+
+/**
+ * The app's channel as the sessions core works with it: how each launch
+ * names it to its agent, and the closing of a launch's calls as its
+ * session leaves `launching` or `live`.
+ */
+export interface SessionsChannel {
+  /** The channel, as a launch gives it to the driver. */
+  readonly launch: LaunchChannel;
+  /**
+   * Closes a launch's channel: its open requests settled `cancelled`, its
+   * calls still being checked dropped. Idempotent.
+   *
+   * @param connection - The launch's connection.
+   */
+  closeConnection(connection: string): void;
+}
+
+/** Where a channel request opened: its session's key, and the background task that made it. */
+export interface RequestPlace {
+  /** The session's key. */
+  readonly key: string;
+  /** The background task; none for the session's own request. */
+  readonly task?: AskingTask;
 }
 
 /** The sessions' folders in the state folder. */
@@ -202,6 +240,8 @@ export interface SessionsOptions {
    * or let go to the agent's terminal (`'terminal'`, when left out).
    */
   readonly elicitations?: 'terminal' | 'app';
+  /** The app's channel; none with no channel. */
+  readonly channel?: SessionsChannel;
 }
 
 /** One launch of a session's agent, what the units of work decided: which conversation, where, with what. */
@@ -489,6 +529,44 @@ export interface Sessions {
    */
   follow(listener: (sessions: readonly Session[]) => void): () => void;
   /**
+   * The connection of the launch a token belongs to, while its session
+   * opens channel calls (`launching` or `live`, the core open): the channel's
+   * `authenticate`.
+   *
+   * @param token - The bearer token a channel request carried.
+   * @returns The connection; `undefined` for a token no such launch holds.
+   */
+  connectionOf(token: string): string | undefined;
+  /**
+   * Lists a channel request the runtime opened on a launch's connection:
+   * the session waits on it, its own or a background task's, as the
+   * agent's own id of the call tells. One synchronous step, as an ask
+   * opens.
+   *
+   * @param connection - The launch's connection.
+   * @param id - The request's id.
+   * @param ref - The agent's own id of the call; none when the call carries none.
+   * @returns Where it is listed; `undefined` when the connection's session
+   * opens no request (its launch left `launching` or `live`): nothing listed.
+   */
+  requestOpened(connection: string, id: string, ref: string | undefined): RequestPlace | undefined;
+  /**
+   * Drops a channel request settled from its session's list: a session
+   * waiting on nothing more goes on by its own turn. One it does not list
+   * changes nothing.
+   *
+   * @param connection - The launch's connection.
+   * @param id - The request's id.
+   */
+  requestSettled(connection: string, id: string): void;
+  /**
+   * The key of the session whose current launch has a connection.
+   *
+   * @param connection - The connection.
+   * @returns The key; `undefined` for a connection no current launch has.
+   */
+  keyOfConnection(connection: string): string | undefined;
+  /**
    * Stops watching: no timer of the core runs any more, and none starts.
    * Every launch still pending settles with `SessionsClosedError`; a launch
    * not yet on the host goes no further. The sessions themselves go on, on
@@ -608,6 +686,14 @@ interface Entry {
   readonly heldBackFromTheTerminal: HeldBack[];
   /** The host's kill of the session while it is out: settled, whether it killed or failed. */
   killOut?: Promise<unknown>;
+  /** Its launch's connection to the app's channel: a random UUID of this launch, never reused. */
+  readonly connection: string;
+  /** Its channel requests pending, by id: the background task of each, none for its own. */
+  readonly requests: Map<string, { readonly task?: AskingTask }>;
+  /** The background tasks' calls started and not yet a request, by the agent's own id of the call. */
+  readonly callTasks: Map<string, AskingTask>;
+  /** The rules that hide the channel from its agent, as its launch found them. */
+  channelDenied?: readonly ChannelDenial[];
 }
 
 /** The second half of an end asked by an app, its turn interrupted already: see `Sessions.interruptToEnd`. */
@@ -705,6 +791,7 @@ class SessionRegistry implements Sessions {
     });
     this.#launches = new Launches({
       ...options,
+      channel: options.channel?.launch,
       entries: this.#entries,
       closing: this.#closing.signal,
       notify: () => this.#notify(),
@@ -723,11 +810,12 @@ class SessionRegistry implements Sessions {
     const entry = this.#newEntry(launch, typed ? prompt : undefined, existing);
     this.#launches.reserve(entry);
     try {
-      await this.#launches.start(entry, {
+      const command = await this.#launches.start(entry, {
         prompt: typed ? undefined : prompt,
         ...(resume === undefined ? {} : { resume }),
         ...(part === undefined ? {} : { part }),
       });
+      this.#denyChannel(entry, command.channelDenied);
     } catch (error) {
       this.#launchFailed(entry);
       throw error;
@@ -1285,6 +1373,7 @@ class SessionRegistry implements Sessions {
       if (event.type === 'ending') entry.agentSaid = event.reason;
       else this.#hear(entry);
       if (event.type === 'conversation') this.#moveTo(entry, event.conversationId);
+      keepCallTasks(entry, event);
       const settled = this.#settledBy(entry, course, event);
       settlements.push(...settled);
       course = courseSettled(
@@ -1378,11 +1467,20 @@ class SessionRegistry implements Sessions {
     if (holding !== undefined) holding.opening.id = id;
     if (!this.#options.asks.pending(entry.key).some((each) => each.id === id)) return;
     entry.asks.set(id, openAskOf(ask, held));
+    const pending = { kind: held === undefined ? 'terminal' : 'ask', id } as const;
+    this.#waitOn(entry, pending, ask.content.task);
+  }
+
+  /**
+   * Makes the session wait on what its agent asked, an ask or a channel
+   * request, its own or the background task's given: the agent is past its
+   * start-up dialogs, and observed.
+   */
+  #waitOn(entry: Entry, pending: AskPending, task: AskingTask | undefined): void {
     const course = courseOf(entry);
     const session = this.#sessionPastStartUp(entry, course.session);
     this.#hear(entry);
-    const pending = { kind: held === undefined ? 'terminal' : 'ask', id } as const;
-    const asked = ask.content.task === undefined ? courseAsked : courseTaskAsked;
+    const asked = task === undefined ? courseAsked : courseTaskAsked;
     this.#take(entry, asked({ ...course, session }, pending, now()));
   }
 
@@ -1435,7 +1533,10 @@ class SessionRegistry implements Sessions {
 
   /** The session as its own turn has it: its background tasks' asks set aside. */
   #ownTurn(entry: Entry): Session {
-    return ownTurnOf(courseOf(entry), (id) => entry.asks.get(id)?.task !== undefined);
+    return ownTurnOf(
+      courseOf(entry),
+      (id) => entry.asks.get(id)?.task !== undefined || entry.requests.get(id)?.task !== undefined,
+    );
   }
 
   /** Watches the session's terminals while it holds a background task's ask for the app, and only then. */
@@ -1501,6 +1602,52 @@ class SessionRegistry implements Sessions {
     return this.#followers.add(listener, this.list());
   }
 
+  connectionOf(token: string): string | undefined {
+    const key = this.#options.hooks.keyOf(token);
+    const entry = key === undefined ? undefined : this.#entries.get(key);
+    return entry !== undefined && this.#opensAsks(entry) ? entry.connection : undefined;
+  }
+
+  requestOpened(connection: string, id: string, ref: string | undefined): RequestPlace | undefined {
+    const entry = this.#byConnection(connection);
+    if (entry === undefined || !this.#opensAsks(entry)) return undefined;
+    const task = ref === undefined ? undefined : entry.callTasks.get(ref);
+    if (ref !== undefined) entry.callTasks.delete(ref);
+    entry.requests.set(id, task === undefined ? {} : { task });
+    // A first prompt waiting for the input box is never typed over a request.
+    entry.firstPrompt.agentAsked();
+    this.#waitOn(entry, { kind: 'request', id }, task);
+    return task === undefined ? { key: entry.key } : { key: entry.key, task };
+  }
+
+  requestSettled(connection: string, id: string): void {
+    const entry = this.#byConnection(connection);
+    if (entry === undefined || !entry.requests.delete(id)) return;
+    this.#take(entry, courseSettled(courseOf(entry), [id], now()));
+  }
+
+  keyOfConnection(connection: string): string | undefined {
+    return this.#byConnection(connection)?.key;
+  }
+
+  /** The current session of a key whose launch has the connection. */
+  #byConnection(connection: string): Entry | undefined {
+    for (const entry of this.#entries.values()) if (entry.connection === connection) return entry;
+    return undefined;
+  }
+
+  /** Closes the channel of a session's launch: what it opened is settled, what it sends refused. */
+  #closeChannel(entry: Entry): void {
+    this.#options.channel?.closeConnection(entry.connection);
+  }
+
+  /** Keeps the rules that hide the channel from the launch's agent, listed on the session from now on. */
+  #denyChannel(entry: Entry, denials: readonly ChannelDenial[] | undefined): void {
+    if (denials === undefined) return;
+    entry.channelDenied = denials;
+    this.#update(entry, withDenials(entry, entry.session));
+  }
+
   close(): void {
     // A graceful end stops waiting for its agent.
     this.#closing.abort();
@@ -1510,6 +1657,7 @@ class SessionRegistry implements Sessions {
     for (const entry of this.#entries.values()) {
       // Settled by nobody, told to nobody: the listener drops their connections.
       entry.asks.clear();
+      entry.requests.clear();
       entry.hooksLeftOpen.clear();
       entry.typing?.close();
       entry.firstPrompt.stop();
@@ -1546,7 +1694,7 @@ class SessionRegistry implements Sessions {
           this.#take(entry, courseWithdrawn(courseOf(entry), now()));
         },
       }),
-      lifecycle: new SessionLifecycle('reserved'),
+      lifecycle: new SessionLifecycle('reserved', () => this.#closeChannel(entry)),
       heard: false,
       stopFollowingLeft: [],
       asks: new Map(),
@@ -1554,6 +1702,9 @@ class SessionRegistry implements Sessions {
       closingRefs: new Map(),
       interrupting: 0,
       heldBackFromTheTerminal: [],
+      connection: randomUUID(),
+      requests: new Map(),
+      callTasks: new Map(),
       ...(replaces === undefined ? {} : { replaces }),
     };
     return entry;
@@ -1565,6 +1716,8 @@ class SessionRegistry implements Sessions {
    * have asked.
    */
   #launchFailed(entry: Entry): void {
+    // Removed with no move: its channel closes here, as a move out of `launching` closes it.
+    this.#closeChannel(entry);
     entry.firstPrompt.stop();
     entry.typing?.close();
     stopReadingTheScreen(entry);
@@ -1662,12 +1815,19 @@ class SessionRegistry implements Sessions {
   #waitInTerminal(entry: Entry, { dialog }: DialogShown): void {
     const { session } = entry;
     if (waitsOnAnAsk(session)) return;
-    if (session.state === 'waiting' && session.pending[0]?.dialog === dialog) return;
+    const requests = session.state === 'waiting' ? session.pending.filter(isRequest) : [];
+    const waited =
+      session.state === 'waiting' ? session.pending.find((each) => !isRequest(each)) : undefined;
+    if (waited !== undefined && waited.dialog === dialog) return;
     this.#update(entry, {
       key: entry.key,
       state: 'waiting',
       since: session.state === 'waiting' ? session.since : now(),
-      pending: [dialog === undefined ? { kind: 'terminal' } : { kind: 'terminal', dialog }],
+      // A channel request shows nothing on screen: it stays listed beside the dialog.
+      pending: [
+        ...requests,
+        dialog === undefined ? { kind: 'terminal' } : { kind: 'terminal', dialog },
+      ],
     });
   }
 
@@ -1750,6 +1910,7 @@ class SessionRegistry implements Sessions {
       // A kill still out acts on the key's name: a session launched before it settled could be the one it kills.
       await entry.killOut;
       entry.stoppedTasks = tasksKnown(courseOf(entry));
+      entry.callTasks.clear();
       entry.firstPrompt.stop();
       stopReadingTheScreen(entry);
       entry.withdrawal.stop();
@@ -1807,7 +1968,7 @@ class SessionRegistry implements Sessions {
 
   #update(entry: Entry, session: Session): void {
     if (session === entry.session) return;
-    entry.session = session;
+    entry.session = withDenials(entry, session);
     entry.firstPrompt.changed(session);
     this.#ownTurnChanged(entry, () => this.#notify());
   }
@@ -1942,6 +2103,43 @@ function conversationOf(entry: Entry): Conversation {
     directory: entry.directory,
     environment: entry.environment,
   };
+}
+
+/**
+ * Keeps the background tasks' calls started, to tell a task's channel
+ * request from the session's own; forgets those of a task that finished,
+ * or that a list of tasks no longer names.
+ */
+function keepCallTasks(entry: Entry, event: DriverEvent): void {
+  if (event.type === 'call-started' && event.task !== undefined) {
+    entry.callTasks.set(event.ref, event.task);
+  } else if (event.type === 'task-finished') {
+    forgetCallTasks(entry, (task) => task === event.id);
+  } else if (event.type === 'tasks') {
+    forgetCallTasks(entry, (task) => !event.running.some((running) => running.id === task));
+  }
+}
+
+/** Forgets the calls started of the background tasks picked by their id. */
+function forgetCallTasks(entry: Entry, picked: (task: string) => boolean): void {
+  for (const [ref, task] of entry.callTasks) if (picked(task.id)) entry.callTasks.delete(ref);
+}
+
+/** The session as listed: with the rules that hide its launch's channel, in every state but `ended`. */
+function withDenials(entry: Entry, session: Session): Session {
+  if (
+    entry.channelDenied === undefined ||
+    session.state === 'ended' ||
+    'channelDenied' in session
+  ) {
+    return session;
+  }
+  return { ...session, channelDenied: entry.channelDenied };
+}
+
+/** Whether a pending entry is a channel request. */
+function isRequest(pending: Pending): boolean {
+  return pending.kind === 'request';
 }
 
 function courseOf({ session, told }: Entry): SessionCourse {

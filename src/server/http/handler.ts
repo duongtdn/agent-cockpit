@@ -3,6 +3,7 @@ import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import type { Ask, AskSettled } from '../../shared/ask.js';
+import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../shared/channel.js';
 import { CockpitError, isCockpitError, issuesOf } from '../../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../../shared/job.js';
 import type {
@@ -18,6 +19,7 @@ import type {
 } from '../../shared/session.js';
 import {
   type AsksServerMessage,
+  type ChannelServerMessage,
   EVERY_SESSION,
   freshOf,
   type JobsResponse,
@@ -87,6 +89,8 @@ export interface Operations {
   options(jobId: string, field: string, argsSoFar?: unknown): Promise<readonly Choice[]>;
   /** Answers an ask, as `cockpit.asks.answer` does, checking the answer as it checks it. */
   answer(id: string, answer: unknown): Promise<void>;
+  /** Answers a channel request, as `cockpit.channel.respond` does, checking the answer as it checks it. */
+  respond(id: string, output: unknown): Promise<void>;
 }
 
 /**
@@ -108,6 +112,28 @@ export interface FollowedAsks {
   settled(scope: string): readonly AskSettled[];
 }
 
+/**
+ * The app's channel as the handler follows it for a browser: where it
+ * stands, which a browser that reconnects is sent, then each call and
+ * settlement.
+ */
+export interface FollowedChannel {
+  /** The requests pending, in the order they opened, and the settlements remembered (the 1,000 most recent), oldest first. */
+  snapshot(): {
+    readonly pending: readonly ChannelRequest[];
+    readonly settled: readonly ChannelSettled[];
+  };
+  /**
+   * Tells each call accepted, notice or request, and each settlement.
+   *
+   * @returns A function that stops telling them.
+   */
+  watch(
+    onCall: (call: ChannelCall) => void,
+    onSettled: (settled: ChannelSettled) => void,
+  ): () => void;
+}
+
 /** What the handler serves the browser's requests with. */
 export interface HandlerOptions {
   /** The app's token's constant-time comparison: a local request needs the token. */
@@ -121,6 +147,8 @@ export interface HandlerOptions {
   };
   /** The asks, to follow. */
   readonly asks: FollowedAsks;
+  /** The app's channel, to follow. */
+  readonly channel: FollowedChannel;
   /** Where the pty bridge reaches a session. */
   readonly terminals: BridgedSessions;
   /** The driver's terminal keys. */
@@ -284,6 +312,10 @@ export function createHandler(options: HandlerOptions): Handler {
         followAsks(webSocket, options.asks, route.scope);
         return;
       }
+      if (route.route === 'follow-channel') {
+        followChannel(webSocket, options.channel);
+        return;
+      }
       const bridge = bridgeTerminal(webSocket, route.key, options.terminals, options.keyRules);
       bridges.add(bridge);
       void bridge.then(() => bridges.delete(bridge));
@@ -386,6 +418,10 @@ async function serve(
         };
         return answer;
       });
+    case 'respond':
+      return await answeredWithNothing(request, RESPOND_BODY, ({ id, output }) =>
+        operations.respond(id, output),
+      );
     case 'answer':
       return await answeredWithNothing(request, ANSWER_BODY, ({ id, answer }) =>
         operations.answer(id, answer),
@@ -440,6 +476,9 @@ const OPTIONS_BODY: z.ZodType<OptionsRequest> = z.object({
  * (an unknown id is refused before an answer that does not fit).
  */
 const ANSWER_BODY = z.object({ id: z.string(), answer: z.unknown().optional() });
+
+/** The body of an answer to a channel request: its output of any shape, which the channel checks. */
+const RESPOND_BODY = z.object({ id: z.string(), output: z.unknown().optional() });
 
 /**
  * Reads a request's body as its route takes it, then answers with what the
@@ -536,4 +575,20 @@ function followAsks(socket: WebSocket, asks: FollowedAsks, scope: string): void 
     stopFollowing();
     stopTelling();
   });
+}
+
+/**
+ * Sends where the channel stands — the requests pending, then the
+ * settlements remembered — then each call accepted and each settlement,
+ * until the socket closes.
+ */
+function followChannel(socket: WebSocket, channel: FollowedChannel): void {
+  const send = (message: ChannelServerMessage): void => socket.send(JSON.stringify(message));
+  const { pending, settled } = channel.snapshot();
+  send({ type: 'channel', pending, settled });
+  const stop = channel.watch(
+    (call) => send({ type: 'channel-call', call }),
+    (each) => send({ type: 'channel-settled', ...each }),
+  );
+  socket.once('close', stop);
 }

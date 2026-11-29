@@ -12,6 +12,7 @@ export {
   type ChannelServerOptions,
   createChannelServer,
 } from './channel-server.js';
+export { declarationIssues } from './declaration-check.js';
 export { ChannelClosedError } from './open-requests.js';
 export type {
   ChannelCall,

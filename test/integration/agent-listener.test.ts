@@ -47,7 +47,9 @@ afterEach(async () => {
 });
 
 async function open(
-  options: Partial<Pick<AgentListenerOptions, 'agentPort' | 'receive' | 'serverTimeouts'>> = {},
+  options: Partial<
+    Pick<AgentListenerOptions, 'agentPort' | 'receive' | 'serverTimeouts' | 'channel'>
+  > = {},
 ): Promise<AgentListener> {
   const listener = await openAgentListener({
     folder,
@@ -713,5 +715,64 @@ describe('the agent-facing listener', () => {
         ).status,
       ).toBe(403);
     });
+  });
+});
+
+describe('its channel', () => {
+  /** A listener with a channel handler that answers 299 and records every request it was handed. */
+  async function withChannel(): Promise<{ listener: AgentListener; handed: IncomingMessage[] }> {
+    const handed: IncomingMessage[] = [];
+    const listener = await open({
+      channel: (request, response) => {
+        handed.push(request);
+        request.resume();
+        response.writeHead(299).end();
+      },
+    });
+    return { listener, handed };
+  }
+
+  it.each([
+    ['no token', undefined],
+    ['a wrong token', 'x'.repeat(43)],
+  ])(
+    'hands POST /channel with %s to the channel, which checks the token itself',
+    async (_, token) => {
+      const { listener, handed } = await withChannel();
+
+      const answer = await post(listener, {
+        path: '/channel',
+        ...(token === undefined ? {} : { token }),
+      });
+
+      expect(answer.status).toBe(299);
+      expect(handed).toHaveLength(1);
+      expect(received).toEqual([]);
+    },
+  );
+
+  it('refuses a request to /channel with an Origin 403, never handing it on', async () => {
+    const { listener, handed } = await withChannel();
+    const request = httpRequest({
+      host: '127.0.0.1',
+      port: listener.port,
+      path: '/channel',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:8765' },
+    });
+    request.end('{}');
+    const [response] = (await once(request, 'response')) as [IncomingMessage];
+    response.resume();
+
+    expect(response.statusCode).toBe(403);
+    expect(handed).toEqual([]);
+  });
+
+  it('answers /channel as any path with no channel: 404 with a live token, 401 with none', async () => {
+    const listener = await open();
+    const { token } = listener.hooks.grant('a');
+
+    expect((await post(listener, { path: '/channel', token })).status).toBe(404);
+    expect((await post(listener, { path: '/channel' })).status).toBe(401);
   });
 });

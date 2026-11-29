@@ -60,6 +60,14 @@ export interface HookReceiver {
    * @returns The hook; a held one still waits for its answer.
    */
   next(event: string): Promise<ReceivedHook>;
+  /**
+   * Hands every request to `/channel` to a handler from now on, as the
+   * cockpit's listener hands its channel's: an MCP server on the same
+   * address as the hooks, the run's own.
+   */
+  serveChannel(handle: (request: IncomingMessage, response: ServerResponse) => void): void;
+  /** The address of the receiver, `http://127.0.0.1:<port>`. */
+  readonly address: string;
   /** Closes the server and every connection it holds. */
   close(): Promise<void>;
 }
@@ -136,7 +144,12 @@ export async function startHookReceiver(): Promise<HookReceiver> {
     if (!held.has(hook.event)) hook.answer({});
   }
 
+  let channel: ((request: IncomingMessage, response: ServerResponse) => void) | undefined;
   const server = createServer((request, response) => {
+    if (channel !== undefined && (request.url ?? '').startsWith('/channel')) {
+      channel(request, response);
+      return;
+    }
     void readHook(request, response).then(deliver);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -146,6 +159,10 @@ export async function startHookReceiver(): Promise<HookReceiver> {
     received,
     events: () => received.map((hook) => hook.event),
     settings: () => settingsFor(address),
+    address,
+    serveChannel(handle) {
+      channel = handle;
+    },
     hold: (event) => void held.add(event),
     unrecorded: (event) => void unrecorded.add(event),
     next(event) {
