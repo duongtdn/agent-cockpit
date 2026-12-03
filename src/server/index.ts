@@ -6,6 +6,13 @@
  */
 
 export type {
+  ActivityEvent,
+  ActivityGap,
+  ActivitySnapshot,
+  LiveActivityEvent,
+  PromptSource,
+} from '../shared/activity.js';
+export type {
   Ask,
   AskAnswer,
   AskSettled,

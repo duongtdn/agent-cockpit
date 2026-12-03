@@ -140,3 +140,13 @@ h3 {
   font-weight: normal;
   opacity: 0.7;
 }
+.activity ol {
+  margin: 0.25rem 0 0;
+  padding-left: 1.5rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  font-size: 0.85rem;
+}
+.activity li[data-type="gap"] {
+  font-style: italic;
+}

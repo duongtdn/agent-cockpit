@@ -1002,7 +1002,59 @@ says so in `channelDenied`, with the file and the rule to change. The
 
 ## The activity stream
 
-What a session did, as a stream an app can follow live and read back.
+What a session does, as events an app follows live: each prompt and who
+gave it, each text the agent showed, each tool call with a one-line summary
+and how it ended, each ask and its settlement, each call of the app's
+channel, each background task's start and finish, a compaction, the end of
+each turn (with its error when it failed) and an interruption. The events
+are the same whatever the agent; the [API reference](api.md#activity) has
+every field.
+
+On the server:
+
+```js
+const stop = cockpit.activity.follow(key, (event) => {
+  if (event.type === 'tool-started') log(`${event.tool}: ${event.summary}`);
+});
+```
+
+The handler gets the events the cockpit holds of the key, oldest first,
+then each new one, in the agent's own order: a reply's text before the
+tool it calls, the last text before the turn's end. The cockpit reads the
+texts from the agent's transcript and keeps that order by holding what the
+agent's hooks tell until the transcript catches up, so an event reaches the
+handler a moment after it happened (2 s at most), with `at` the time it
+happened. On the page, the client does the same over the wire:
+
+```js
+const stop = client.activity.follow(
+  key,
+  (event) => {
+    if (event.type === 'gap')
+      redraw(event.snapshot); // older events were let go
+    else pane.add(event);
+  },
+  (snapshot) => showWhereItStands(snapshot), // at each reconnection
+);
+```
+
+Across a dropped connection the client reconnects by itself after the last
+event it received, and the cockpit gives what the page missed. It holds the
+newest 1 MiB of each key's events, until the key is removed or the server
+stops; when it no longer holds all the page missed (a long absence, a
+removal, a restart of the app's server), the page gets a `gap` with where
+the key stands — its session, its pending asks and channel requests — and
+the events from then on. That snapshot is the present: an event the
+cockpit still holds for the agent's order may follow it, such as the
+`ask-opened` of an ask the snapshot already lists (the same ask, by its
+`id`). A history of earlier turns, read back from the
+agent's transcripts, is not built yet.
+
+A prompt's `source` says who began the turn: `app` for a prompt the
+cockpit gave the agent, `terminal` for one a person typed in its terminal,
+`agent` for a turn the agent began itself (a background task's
+notification). An ask is told opened once: who may answer it now is read
+from `asks.follow`.
 
 ## The one-shot call
 

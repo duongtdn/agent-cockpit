@@ -492,6 +492,51 @@ describe('a prompt withdrawn, as the screen shows it', () => {
 
     expect(courseWithdrawn(course, NOW)).toBe(course);
   });
+
+  it.each<[string, DriverEvent]>([
+    ['a message read from the record', { type: 'message', text: 'Fix…', turn: 'p1' }],
+    ['the record reaching an entry', { type: 'recorded', anchor: { call: 'toolu_1' } }],
+    [
+      'a call failed',
+      { type: 'call-ended', ref: 'toolu_1', outcome: 'failed', error: 'Exit code 3' },
+    ],
+    [
+      "a background task's call ended",
+      {
+        type: 'call-ended',
+        ref: 'toolu_t',
+        outcome: 'done',
+        task: { id: 'a1', type: 'general-purpose' },
+      },
+    ],
+  ])("is still read after %s: not past the prompt's withdrawal", (_title, fact) => {
+    const after = afterEvents({ session: idle }, [taken, fact]);
+
+    expect(after).toEqual(afterEvents({ session: idle }, [taken]));
+    expect(after.withdrawablePrompt).toBe('Fix the tests.');
+  });
+});
+
+describe("the activity's facts in the course", () => {
+  const facts: [string, DriverEvent][] = [
+    ['message', { type: 'message', text: 'Done.', recordedAt: NOW, turn: 'p1' }],
+    ['recorded', { type: 'recorded', anchor: { turnEnd: true } }],
+    ['call-ended', { type: 'call-ended', ref: 'toolu_1', outcome: 'done', durationMs: 12 }],
+  ];
+
+  it.each(
+    [
+      ['busy', busy],
+      ['idle', idle],
+      ['waiting', waiting],
+    ].flatMap(([title, session]) =>
+      facts.map(([fact, event]) => [title, fact, session, event] as const),
+    ),
+  )('moves nothing: %s, %s', (_title, _fact, session, event) => {
+    const course: SessionCourse = { session: session as SessionCourse['session'] };
+
+    expect(courseAfter(course, event, true, NOW)).toEqual(course);
+  });
 });
 
 describe('the background tasks across a turn that ends with no list of them', () => {
@@ -693,6 +738,18 @@ describe('a session whose agent asks a person', () => {
     expect('beneath' in asked).toBe(false);
     expect(courseSettled(asked, ['ask-1'], LATER).session).toEqual(waiting);
   });
+
+  it.each([
+    ['an ask', ask],
+    ['a channel request', { kind: 'request', id: 'request-1' } as const],
+  ])(
+    'waiting on a start-up dialog and %s, stays waiting on both through a concurrent call',
+    (_, pending) => {
+      const asked = courseAsked({ session: waiting }, pending, NOW);
+
+      expect(courseAfter(asked, { type: 'working' }, true, LATER).session).toBe(asked.session);
+    },
+  );
 });
 
 describe("a session beside a background task's ask", () => {
@@ -963,9 +1020,14 @@ describe('a channel request in the course', () => {
   ])('moves nothing as a call starts: %s', (_title, session) => {
     const course: SessionCourse = { session };
 
-    expect(courseAfter(course, { type: 'call-started', ref: 'toolu_1' }, false, NOW)).toEqual(
-      course,
-    );
+    const started: DriverEvent = {
+      type: 'call-started',
+      ref: 'toolu_1',
+      tool: 'Bash',
+      summary: '',
+    };
+
+    expect(courseAfter(course, started, false, NOW)).toEqual(course);
   });
 
   it("lists the session's own request waiting, then busy again once it is settled", () => {

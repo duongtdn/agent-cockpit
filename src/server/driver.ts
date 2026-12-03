@@ -212,6 +212,15 @@ export interface HookRequest {
 export type AgentEndReason = Extract<EndReason, 'agent-exit' | 'lost'>;
 
 /**
+ * An entry of the agent's record that a fact told earlier names: the
+ * prompt's of a turn, a call's, or a turn's end.
+ */
+export type RecordAnchor =
+  | { readonly prompt: string }
+  | { readonly call: string }
+  | { readonly turnEnd: true };
+
+/**
  * What a hook tells the core, in the cockpit's terms rather than the agent's.
  * The driver reports facts; the core decides the session's state from them
  * and from what it launched.
@@ -244,6 +253,40 @@ export type DriverEvent =
        * prompt the driver typed was the one taken.
        */
       readonly prompt?: string;
+      /** The agent's own id of the turn the prompt opens, when it says. */
+      readonly turn?: string;
+      /** Present when the agent began the turn itself (a background task's notification). */
+      readonly byAgent?: true;
+    }
+  | {
+      /**
+       * A text the agent wrote, read from its record: a whole block, or as
+       * far as it was written when an interruption cut it. It moves no
+       * state: the session's activity tells it.
+       */
+      readonly type: 'message';
+      /** The text. */
+      readonly text: string;
+      /** When the agent recorded it, an ISO 8601 time, when the record says. */
+      readonly recordedAt?: string;
+      /**
+       * The agent's own id of the turn the record writes it in, when known:
+       * read late, a text may belong to a turn before the one open.
+       */
+      readonly turn?: string;
+      /** The background task whose text it is; none for the session's own. */
+      readonly task?: AskingTask;
+    }
+  | {
+      /**
+       * The agent's record reached the entry a fact told earlier names: a
+       * prompt's, a call's, or a turn's end. It moves no state: the
+       * session's activity waits on it to tell the facts in the record's
+       * order.
+       */
+      readonly type: 'recorded';
+      /** Which entry. */
+      readonly anchor: RecordAnchor;
     }
   | {
       /** The agent works on its turn, a tool started or finished: `busy`. */
@@ -268,6 +311,8 @@ export type DriverEvent =
        * it is.
        */
       readonly at?: string;
+      /** The agent's own id of the turn it interrupted, when the record says. */
+      readonly turn?: string;
     }
   | {
       /** The turn ended on an error of the model's API, after the agent's own retries: `idle`. */
@@ -288,6 +333,8 @@ export type DriverEvent =
        * returns to the state it began in.
        */
       readonly type: 'compaction-ended';
+      /** Present when it was done, with what began it; absent when it failed or was interrupted. */
+      readonly done?: { readonly trigger: 'manual' | 'auto' };
     }
   | {
       /**
@@ -333,6 +380,8 @@ export type DriverEvent =
       readonly type: 'task-finished';
       /** The task's id. */
       readonly id: string;
+      /** The task's last message, when the agent gave one. */
+      readonly lastMessage?: string;
     }
   | {
       /** The agent is ending, and says why. */
@@ -349,6 +398,27 @@ export type DriverEvent =
       readonly type: 'call-started';
       /** The agent's own id of the call. */
       readonly ref: string;
+      /** The tool's name, as the agent calls it. */
+      readonly tool: string;
+      /** One line on what the call does, at most 200 characters; empty when the agent says none. */
+      readonly summary: string;
+      /** The background task that made it; none for the session's own. */
+      readonly task?: AskingTask;
+    }
+  | {
+      /**
+       * A call of a tool ended, run or failed. It moves no state: the
+       * session's activity tells it.
+       */
+      readonly type: 'call-ended';
+      /** The agent's own id of the call, as its start gave it. */
+      readonly ref: string;
+      /** Whether it ran or failed. */
+      readonly outcome: 'done' | 'failed';
+      /** The agent's text for a failure. */
+      readonly error?: string;
+      /** How long it ran, in milliseconds, when the agent says. */
+      readonly durationMs?: number;
       /** The background task that made it; none for the session's own. */
       readonly task?: AskingTask;
     }
@@ -370,6 +440,12 @@ export type DriverEvent =
        * open yet.
        */
       readonly type: 'batch-ended';
+      /**
+       * The batch's calls, each by the agent's own id, with the agent's
+       * response to it when it gave one: a call still open at its batch's
+       * end failed, its response the reason.
+       */
+      readonly calls?: readonly { readonly ref: string; readonly response?: string }[];
       /**
        * The background task whose own batch it is, by its id: only that
        * task's asks are settled. Absent: the session's own batch, whose
@@ -926,6 +1002,14 @@ export interface Driver {
    * @returns `true` when it fits the agent's command line.
    */
   promptFitsLaunch(prompt: string): boolean;
+  /**
+   * Gives a prompt the driver types as the agent will report it taken
+   * (`prompt-taken`'s `prompt`): what the core notes to tell the app's
+   * prompt from a person's. A prompt passed at launch is taken as given.
+   *
+   * @param prompt - The prompt, as `typePrompt` is given it.
+   */
+  promptAsTaken(prompt: string): string;
   /**
    * Gives what of the driver's would reach a launch with a job's part, as
    * data the core records and compares.

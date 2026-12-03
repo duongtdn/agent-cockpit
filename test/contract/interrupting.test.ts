@@ -213,7 +213,15 @@ it('95 — the interruption marker carries the time the agent recorded it, earli
   expect(await first.ended).toBe('client-gone');
   // The agent writes its transcript a moment behind its hooks: the prompt may follow the Stop.
   await eventually(() => expect(userTexts(session)).toEqual(['think', INTERRUPTED, NEXT_PROMPT]));
-  expect(told.told).toEqual([{ type: 'interrupted', at: expect.any(String) }]);
+  const thought = cockpit.timeline.find(
+    (moment: Moment) => 'hook' in moment && moment.hook.prompt === 'think',
+  );
+  const thinking = thought !== undefined && 'hook' in thought ? thought.hook.prompt_id : undefined;
+  expect(thinking).toEqual(expect.any(String));
+  // The same entries tell the record's own facts too: the activity's, row 188's to assert.
+  expect(
+    told.told.filter((event) => event.type !== 'message' && event.type !== 'recorded'),
+  ).toEqual([{ type: 'interrupted', at: expect.any(String), turn: thinking }]);
   expect(statesOfTheNewTurn).not.toContain('idle');
   expect(busyNow?.state).toBe('busy');
   expect(answered).toMatchObject({ state: 'idle', lastMessage: 'Going on.' });

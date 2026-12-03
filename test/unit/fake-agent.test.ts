@@ -33,7 +33,13 @@ it("leaves the call to the terminal on a reply with no decision: the person's am
     steps: [{ do: 'turn', reply: 'Done.', asks: [{ tool: 'Bash', input: { command: 'true' } }] }],
     hooks,
     recorded: (event, where) => recordedPayload(event, where),
-    transcript: { recordPrompt() {}, recordReply() {}, recordInterruption() {} },
+    transcript: {
+      recordPrompt() {},
+      recordCall() {},
+      recordText() {},
+      recordTurnEnd() {},
+      recordInterruption() {},
+    },
     released: () => Promise.resolve(),
     answeredInTerminal: () => answered,
     exit: (status) => {

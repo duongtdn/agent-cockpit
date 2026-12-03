@@ -231,6 +231,20 @@ describe('the jobs console, against the scripted API', () => {
     await card(GREET)
       .getByText(/run of explain .*"file":"greet.js".*: started, in conversation/)
       .waitFor();
+    const activity = card(GREET).locator('.activity li');
+    await activity.filter({ hasText: /^turn-ended · / }).waitFor({ state: 'attached' });
+    const lines = await activity.allTextContents();
+    const at = (pattern: RegExp) => lines.findIndex((line) => pattern.test(line));
+    expect(lines).toContainEqual(
+      expect.stringMatching(/^prompt · app · Explain the file src\/greet\.js /),
+    );
+    // The line holds the whole answer, which the test names by a part of it.
+    expect(lines).toContainEqual(
+      expect.stringMatching(new RegExp(`^message · .*${SCRIPTED_ANSWER}`)),
+    );
+    expect(lines).toContainEqual(expect.stringMatching(/^turn-ended · \d+(\.\d+)? s$/));
+    expect(at(/^prompt · /)).toBeLessThan(at(/^message · /));
+    expect(at(/^message · /)).toBeLessThan(at(/^turn-ended · /));
   });
 
   it('runs it again on the same file: the live session takes the prompt, and its record has the run', async () => {

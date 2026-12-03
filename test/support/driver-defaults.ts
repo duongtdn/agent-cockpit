@@ -21,6 +21,7 @@ export const DRIVER_DEFAULTS: Pick<
   | 'typePrompt'
   | 'clearInputBox'
   | 'promptFitsLaunch'
+  | 'promptAsTaken'
   | 'launchSettings'
   | 'ending'
   | 'interrupting'
@@ -41,6 +42,7 @@ export const DRIVER_DEFAULTS: Pick<
   typePrompt: async () => 'not-taken',
   clearInputBox: async () => 'no-input-box',
   promptFitsLaunch: () => true,
+  promptAsTaken: (prompt) => prompt,
   launchSettings: () => ({}),
   ending: { signal: 'SIGTERM', boundMs: 1_000 },
   interrupting: {

@@ -18,6 +18,7 @@ import type {
   Session,
 } from '../../shared/session.js';
 import {
+  type ActivityServerMessage,
   type AsksServerMessage,
   type ChannelServerMessage,
   EVERY_SESSION,
@@ -134,6 +135,21 @@ export interface FollowedChannel {
   ): () => void;
 }
 
+/** The activity as the wire follows it. */
+export interface FollowedActivity {
+  /**
+   * Opens a connection to a key's activity: the opening, then a replay or
+   * a gap after the cursor given, then each new event.
+   *
+   * @returns A function that stops it.
+   */
+  connect(
+    key: string,
+    after: string | undefined,
+    send: (message: ActivityServerMessage) => void,
+  ): () => void;
+}
+
 /** What the handler serves the browser's requests with. */
 export interface HandlerOptions {
   /** The app's token's constant-time comparison: a local request needs the token. */
@@ -149,6 +165,8 @@ export interface HandlerOptions {
   readonly asks: FollowedAsks;
   /** The app's channel, to follow. */
   readonly channel: FollowedChannel;
+  /** The sessions' activity, to follow. */
+  readonly activity: FollowedActivity;
   /** Where the pty bridge reaches a session. */
   readonly terminals: BridgedSessions;
   /** The driver's terminal keys. */
@@ -314,6 +332,10 @@ export function createHandler(options: HandlerOptions): Handler {
       }
       if (route.route === 'follow-channel') {
         followChannel(webSocket, options.channel);
+        return;
+      }
+      if (route.route === 'follow-activity') {
+        followActivity(webSocket, options.activity, route.key, route.after);
         return;
       }
       const bridge = bridgeTerminal(webSocket, route.key, options.terminals, options.keyRules);
@@ -575,6 +597,20 @@ function followAsks(socket: WebSocket, asks: FollowedAsks, scope: string): void 
     stopFollowing();
     stopTelling();
   });
+}
+
+/**
+ * Sends the key's activity, as the activity's connection gives it, until
+ * the socket closes.
+ */
+function followActivity(
+  socket: WebSocket,
+  activity: FollowedActivity,
+  key: string,
+  after: string | undefined,
+): void {
+  const stop = activity.connect(key, after, (message) => socket.send(JSON.stringify(message)));
+  socket.once('close', stop);
 }
 
 /**

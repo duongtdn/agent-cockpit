@@ -63,8 +63,10 @@ export interface FollowedTranscript extends TranscriptLookup {
 
 /**
  * Follows a conversation's transcript and reports what is written into it
- * that no hook tells: each interruption and each entry of a local
- * command's end, with when the agent recorded it. A conversation known to
+ * that no hook tells: each text the agent wrote, each interruption, each
+ * entry of a local command's end, with when the agent recorded it, and the
+ * entries the hooks' facts name (a prompt's, a call's, a turn's end), in
+ * the order the agent recorded them. A conversation known to
  * be new is read from its start; another's earlier entries are not
  * reported, so that a resumed conversation's past is not told again. The
  * transcript may not exist yet: a new conversation writes it with its first
@@ -85,6 +87,7 @@ export function followTranscript(
   let path: string | undefined;
   let offset = 0;
   let unread: Buffer = Buffer.alloc(0);
+  let reading: TranscriptReading = {};
 
   const find = transcriptSearch(transcript);
 
@@ -101,11 +104,12 @@ export function followTranscript(
     if (size < offset) {
       offset = 0;
       unread = Buffer.alloc(0);
+      reading = {};
     }
     if (size === offset) return;
     const read = await readBytes(path, offset, size);
     offset += read.length;
-    const { events, rest } = eventsIn(Buffer.concat([unread, read]));
+    const { events, rest } = eventsIn(Buffer.concat([unread, read]), reading);
     unread = rest;
     if (events.length > 0 && !stopped) report(events);
   }
@@ -142,28 +146,49 @@ async function readBytes(path: string, from: number, to: number): Promise<Buffer
 }
 
 /**
+ * What a reading of one transcript keeps from one round to the next: the
+ * turn of the last user entry read, which the agent's own entries do not
+ * carry.
+ */
+export interface TranscriptReading {
+  /** The agent's id of the turn the record is in, once a user entry named it. */
+  turn?: string;
+}
+
+/**
  * Reads the events in what was written into a transcript: one entry, as
  * JSON, a line. Cut at the last line end, so that a line, or a character,
  * written in two parts is read once whole.
  *
  * @param unread - What was written and not read yet.
+ * @param reading - What the reading of the same transcript kept so far; a
+ * new one by default. Updated as the entries are read.
  * @returns The events of its whole lines, in order, and what follows the
  * last of them, to read with what comes next. A line that is no JSON tells
  * nothing.
  */
-export function eventsIn(unread: Buffer): { events: DriverEvent[]; rest: Buffer } {
+export function eventsIn(
+  unread: Buffer,
+  reading: TranscriptReading = {},
+): { events: DriverEvent[]; rest: Buffer } {
   const end = unread.lastIndexOf(LINE_END) + 1;
   const events: DriverEvent[] = unread
     .subarray(0, end)
     .toString('utf8')
     .split('\n')
     .map(parsed)
-    .flatMap(eventsOfEntry);
+    .flatMap((entry) => eventsOfEntry(entry, reading));
   return { events, rest: unread.subarray(end) };
 }
 
-function eventsOfEntry(entry: unknown): DriverEvent[] {
-  if (isInterruption(entry)) return [{ type: 'interrupted', ...recordedAt(entry) }];
+function eventsOfEntry(entry: unknown, reading: TranscriptReading): DriverEvent[] {
+  if (!isRecord(entry)) return [];
+  if (entry.type === 'user' && isText(entry.promptId)) reading.turn = entry.promptId;
+  const ofTurn = reading.turn === undefined ? {} : { turn: reading.turn };
+  if (isInterruption(entry)) return [{ type: 'interrupted', ...recordedAt(entry), ...ofTurn }];
+  if (isPrompt(entry)) return [{ type: 'recorded', anchor: { prompt: entry.promptId } }];
+  if (entry.type === 'assistant') return eventsOfTheAgent(entry, ofTurn);
+  if (entry.type === 'system' && entry.subtype === 'stop_hook_summary') return [TURN_END];
   const commandEntry = commandEntryOf(entry);
   if (commandEntry !== undefined) {
     return [{ type: 'command-done', entry: commandEntry, ...recordedAt(entry) }];
@@ -171,11 +196,47 @@ function eventsOfEntry(entry: unknown): DriverEvent[] {
   return [];
 }
 
+/** The record reached a turn's end. */
+const TURN_END: DriverEvent = { type: 'recorded', anchor: { turnEnd: true } };
+
+/**
+ * The events of an entry of the agent's own: each text it wrote, as far as
+ * written (an interruption may have cut it), and each call it made, in the
+ * entry's order. An API error's entry is the failed turn's end: its text is
+ * the error's, not the agent's.
+ */
+function eventsOfTheAgent(
+  entry: Record<string, unknown>,
+  ofTurn: { turn?: string },
+): DriverEvent[] {
+  if (entry.isApiErrorMessage === true) return [TURN_END];
+  if (!isRecord(entry.message) || !Array.isArray(entry.message.content)) return [];
+  const { at } = recordedAt(entry);
+  const when = at === undefined ? {} : { recordedAt: at };
+  return entry.message.content.flatMap((block): DriverEvent[] => {
+    if (!isRecord(block)) return [];
+    if (block.type === 'text' && isText(block.text)) {
+      return [{ type: 'message', text: block.text, ...when, ...ofTurn }];
+    }
+    if (block.type === 'tool_use' && isText(block.id)) {
+      return [{ type: 'recorded', anchor: { call: block.id } }];
+    }
+    return [];
+  });
+}
+
 /** When the agent recorded an entry, when the entry says: an `at` to spread into its event. */
 function recordedAt(entry: unknown): { at?: string } {
   const { timestamp } = entry as { readonly timestamp?: unknown };
   const at = typeof timestamp === 'string' ? Date.parse(timestamp) : Number.NaN;
   return Number.isNaN(at) ? {} : { at: new Date(at).toISOString() };
+}
+
+/** Tells a prompt's entry: a person's, the launch's or a notification's, which names its turn. */
+function isPrompt(
+  entry: Record<string, unknown>,
+): entry is Record<string, unknown> & { readonly promptId: string } {
+  return entry.type === 'user' && entry.promptSource !== undefined && isText(entry.promptId);
 }
 
 function parsed(line: string): unknown {
@@ -236,4 +297,8 @@ function commandEntryTagged(text: string): CommandEntry | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value !== '';
 }

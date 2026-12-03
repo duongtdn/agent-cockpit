@@ -13,6 +13,7 @@
  * @packageDocumentation
  */
 
+import type { ActivityGap, ActivitySnapshot, LiveActivityEvent } from './activity.js';
 import type { Ask, AskAnswer, AskSettled } from './ask.js';
 import type { ChannelCall, ChannelRequest, ChannelSettled } from './channel.js';
 import type { CockpitErrorCode, CockpitErrorFields } from './cockpit-error.js';
@@ -161,6 +162,14 @@ export const CHANNEL_RESPOND_PATH = '/channel/respond';
  */
 export const FOLLOW_CHANNEL_PATH = '/follow/channel';
 
+/**
+ * The WebSocket that follows one key's activity: the server sends
+ * {@link ActivityServerMessage}s, the browser sends nothing. Its query
+ * names the key, and the cursor of the last message received on a
+ * reconnection (see {@link followActivityPath}).
+ */
+export const FOLLOW_ACTIVITY_PATH = '/follow/activity';
+
 /** The query parameter of {@link FOLLOW_ASKS_PATH} that names the one session followed. */
 export const FOLLOW_ASKS_KEY = 'key';
 
@@ -200,6 +209,52 @@ export function scopeOfFollowAsks(url: string): string | undefined {
   if (parameters.length !== 1 || only === undefined) return undefined;
   const [name, key] = only;
   return name === FOLLOW_ASKS_KEY && isSessionKey(key) ? key : undefined;
+}
+
+/** The query parameter of {@link FOLLOW_ACTIVITY_PATH} that names the key. */
+const FOLLOW_ACTIVITY_KEY = 'key';
+
+/** The query parameter of {@link FOLLOW_ACTIVITY_PATH} that carries the cursor to resume after. */
+const FOLLOW_ACTIVITY_AFTER = 'after';
+
+/**
+ * Gives the URL, relative to the mount, that follows a key's activity:
+ * {@link FOLLOW_ACTIVITY_PATH}, the key in its query, and the cursor to
+ * resume after when one is given.
+ *
+ * @param key - The key followed.
+ * @param after - The cursor of the last message received, on a reconnection.
+ * @returns The path, with its query.
+ * @throws `TypeError` for a text that is no session key.
+ */
+export function followActivityPath(key: string, after?: string): string {
+  if (!isSessionKey(key)) throw new TypeError(`${JSON.stringify(key)} is no session key.`);
+  const query = new URLSearchParams({ [FOLLOW_ACTIVITY_KEY]: key });
+  if (after !== undefined) query.set(FOLLOW_ACTIVITY_AFTER, after);
+  return `${FOLLOW_ACTIVITY_PATH}?${query}`;
+}
+
+/**
+ * Reads the key and the cursor from a URL that follows activity, as
+ * {@link followActivityPath} made it.
+ *
+ * @param url - A request's URL under the mount, its query included.
+ * @returns The key, and the cursor when one is given; `undefined` for
+ * another path, or a query that is not exactly one key and at most one
+ * non-empty cursor.
+ */
+export function followedActivityOf(url: string): { key: string; after?: string } | undefined {
+  const [path, query] = splitAtQuery(url);
+  if (path !== FOLLOW_ACTIVITY_PATH) return undefined;
+  const parameters = [...new URLSearchParams(query)];
+  const keys = parameters.filter(([name]) => name === FOLLOW_ACTIVITY_KEY);
+  const cursors = parameters.filter(([name]) => name === FOLLOW_ACTIVITY_AFTER);
+  if (keys.length !== 1 || cursors.length > 1) return undefined;
+  if (keys.length + cursors.length !== parameters.length) return undefined;
+  const key = keys[0]?.[1] ?? '';
+  const after = cursors[0]?.[1];
+  if (!isSessionKey(key) || after === '') return undefined;
+  return after === undefined ? { key } : { key, after };
 }
 
 /** A URL's path and its query, the `?` between them dropped. */
@@ -466,6 +521,33 @@ export interface ChannelSettledMessage extends ChannelSettled {
 
 /** What the server sends on {@link FOLLOW_CHANNEL_PATH}. */
 export type ChannelServerMessage = ChannelMessage | ChannelCallMessage | ChannelSettledMessage;
+
+/**
+ * The first message on {@link FOLLOW_ACTIVITY_PATH}, at each connection:
+ * the cursor the connection resumes from, which a follow that receives
+ * nothing more resumes after, so that a drop right after it loses nothing
+ * (the cursor given, on a replay; the place before the key's oldest event
+ * held, on a first connection; the cursor given again, as it came, before
+ * a gap: still not replayable, so a drop before the gap is told one
+ * again); on a reconnection with a cursor, where the key stands, before
+ * what it missed.
+ */
+export interface ActivityOpenedMessage {
+  readonly type: 'activity-opened';
+  /** The place the connection resumes from; before a gap, the cursor it came with, as it came. */
+  readonly cursor: string;
+  /** Where the key stands: only on a connection that resumes after a cursor. */
+  readonly snapshot?: ActivitySnapshot;
+}
+
+/** An event of the key's activity, or the gap in place of what the cockpit no longer holds. */
+export interface ActivityEventMessage {
+  readonly type: 'activity';
+  readonly event: LiveActivityEvent | ActivityGap;
+}
+
+/** What the server sends on {@link FOLLOW_ACTIVITY_PATH}. */
+export type ActivityServerMessage = ActivityOpenedMessage | ActivityEventMessage;
 
 /** A modifier key held with a key. */
 export type KeyModifier = 'shift' | 'ctrl' | 'alt' | 'meta';

@@ -20,9 +20,14 @@ function read(body: Payload, key = KEY) {
   return readHook({ key, path: HOOKS_PATH, body });
 }
 
-/** The events of a hook, leaving out `working`, which every call's hook told before asks. */
+/**
+ * The events of a hook, leaving out `working`, which every call's hook told before asks, and
+ * `call-ended`, which a call's end tells for the activity alone (its own tests are the hooks').
+ */
 function askEvents(body: Payload, key = KEY): DriverEvent[] {
-  return read(body, key).events.filter((event) => event.type !== 'working');
+  return read(body, key).events.filter(
+    (event) => event.type !== 'working' && event.type !== 'call-ended',
+  );
 }
 
 /** The ask a hook opens, failing the test when it opens none. */
@@ -123,6 +128,7 @@ describe('an ask settled by its call', () => {
 
     expect(read(finished(call)).events).toEqual([
       { type: 'working' },
+      { type: 'call-ended', ref: 'toolu_1', outcome: 'done', durationMs: expect.any(Number) },
       { type: 'call-finished', ref },
     ]);
   });
@@ -134,6 +140,13 @@ describe('an ask settled by its call', () => {
     const { ref } = askOf(asked);
 
     expect(read(finished(call, 'PostToolUseFailure')).events).toEqual([
+      {
+        type: 'call-ended',
+        ref: 'toolu_1',
+        outcome: 'failed',
+        error: expect.any(String),
+        durationMs: expect.any(Number),
+      },
       { type: 'call-finished', ref },
     ]);
   });
@@ -195,7 +208,8 @@ describe('an ask settled by its call', () => {
     askOf(asked);
     const tasksCall = { ...finished(started(asked, 'toolu_2')), agent_id: tasksAsk().agent_id };
 
-    expect(read(tasksCall).events).toEqual([]);
+    // Its end is told for the activity, the task's: nothing that settles.
+    expect(read(tasksCall).events.map((event) => event.type)).toEqual(['call-ended']);
   });
 
   it("an ask is matched to its call's PreToolUse of the same turn only (prompt_id)", () => {
@@ -221,7 +235,9 @@ describe('an ask settled by its call', () => {
 
 describe('the end of a batch', () => {
   it("PostToolBatch of the session's own: the batch ended", () => {
-    expect(read(batchEnded()).events).toEqual([{ type: 'batch-ended' }]);
+    expect(read(batchEnded()).events).toEqual([
+      { type: 'batch-ended', calls: [{ ref: expect.any(String), response: expect.any(String) }] },
+    ]);
   });
 
   it("a batch's asks end with it: a twin of the next batch settles its own ask", () => {
@@ -554,7 +570,7 @@ describe('a question in dontAsk, held on its PreToolUse', () => {
 
     expect(outcome.events).toEqual([
       { type: 'working' },
-      { type: 'call-started', ref: pre.tool_use_id },
+      { type: 'call-started', ref: pre.tool_use_id, tool: 'AskUserQuestion', summary: '' },
     ]);
     expect(outcome.ask).toEqual({
       ref: expect.any(String),
@@ -689,7 +705,14 @@ describe("a background task's asks", () => {
       read(call);
       const { ref } = askOf(asked);
 
-      expect(read(tasksCallFinished(call, event)).events).toEqual([{ type: 'call-finished', ref }]);
+      expect(read(tasksCallFinished(call, event)).events).toEqual([
+        expect.objectContaining({
+          type: 'call-ended',
+          ref: 'toolu_t1',
+          task: { id: asked.agent_id, type: 'general-purpose' },
+        }),
+        { type: 'call-finished', ref },
+      ]);
     },
   );
 
@@ -701,7 +724,13 @@ describe("a background task's asks", () => {
     (_case, batch) => {
       const payload = batch();
 
-      expect(read(payload).events).toEqual([{ type: 'batch-ended', task: payload.agent_id }]);
+      expect(read(payload).events).toEqual([
+        {
+          type: 'batch-ended',
+          calls: [{ ref: expect.any(String), response: expect.any(String) }],
+          task: payload.agent_id,
+        },
+      ]);
     },
   );
 
@@ -810,7 +839,12 @@ describe("a background task's asks", () => {
 
     const told = [call, asked, tasksCallFinished(call)].flatMap((hook) => read(hook).events);
 
-    expect(told.map((event) => event.type)).toEqual(['call-started', 'call-finished']);
+    // `call-ended` is the activity's alone, which no state follows.
+    expect(told.map((event) => event.type)).toEqual([
+      'call-started',
+      'call-ended',
+      'call-finished',
+    ]);
   });
 
   it("a task's turns are each session's own", () => {

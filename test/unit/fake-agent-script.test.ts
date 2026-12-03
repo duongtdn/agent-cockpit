@@ -25,6 +25,12 @@ describe("the fake agent's script", () => {
     expect(read(steps, 'Make a.txt and b.txt')).toEqual(steps);
   });
 
+  it('reads a turn that shows its texts on the way, before its reply', () => {
+    const steps = [{ do: 'turn', reply: 'Done.', texts: ['Looking.', 'Found it.'] }];
+
+    expect(read(steps, 'Find it')).toEqual(steps);
+  });
+
   it('reads a launch with no prompt that only waits, or no script at all', () => {
     expect(read([{ do: 'hold' }, { do: 'exit' }])).toEqual([{ do: 'hold' }, { do: 'exit' }]);
     expect(read([])).toEqual([]);
@@ -37,6 +43,8 @@ describe("the fake agent's script", () => {
     ['a step with a field of no use', [{ do: 'exit', status: 3 }], undefined, 'step 1 cannot'],
     ['a turn with a field of no use', [{ do: 'turn', reply: 'a', at: 1 }], 'hi', 'step 1 cannot'],
     ['asks that are no list', [{ do: 'turn', reply: 'a', asks: {} }], 'hi', 'step 1 cannot'],
+    ['texts that are no list', [{ do: 'turn', reply: 'a', texts: 'b' }], 'hi', 'step 1 cannot'],
+    ['texts that are not all text', [{ do: 'turn', reply: 'a', texts: ['b', 2] }], 'hi', 'step 1'],
     [
       'an ask with no tool',
       [{ do: 'turn', reply: 'a', asks: [{ input: {} }] }],

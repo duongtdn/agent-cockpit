@@ -4,7 +4,9 @@
 // (fresh or not), send it a prompt, stop its turn, end its session, remove
 // it. A card is kept from one list to the next, so that a prompt being
 // typed, an open history, a removal being confirmed or a result stays.
+// Each card follows its key's activity while it is listed.
 
+import { drawActivity } from './activity.js';
 import { showError, showPending, showResult, tasksNamed } from './results.js';
 
 /** The states a turn runs in, which Stop interrupts. */
@@ -55,6 +57,7 @@ export function createSessionsList(container, client, showTerminal, removals) {
     const listed = new Set(sessions.map((session) => session.key));
     for (const key of cards.keys()) {
       if (listed.has(key)) continue;
+      cards.get(key).stop();
       cards.delete(key);
       // A key run again after a remove is a new unit of work: its states start afresh.
       statesSeen.delete(key);
@@ -80,6 +83,7 @@ function drawCard(key, client, showTerminal, removalStatus) {
   const result = element('p', { className: 'result' });
   result.setAttribute('role', 'status');
   const history = element('details', { className: 'history' });
+  const activity = drawActivity(key, client);
 
   const terminal = button('Terminal', `Show the terminal of ${key}`);
   terminal.addEventListener('click', () => showTerminal(key));
@@ -150,10 +154,21 @@ function drawCard(key, client, showTerminal, removalStatus) {
 
   const head = element('div', { className: 'session-head' });
   head.append(element('h3', { textContent: key }), state, since);
-  card.append(head, seen, lastAnswer, actions, removal.element, sendForm, result, history);
+  card.append(
+    head,
+    seen,
+    lastAnswer,
+    actions,
+    removal.element,
+    sendForm,
+    result,
+    activity.element,
+    history,
+  );
 
   return {
     card,
+    stop: activity.stop,
     show(session, statesSeen) {
       state.textContent = stateOf(session);
       state.dataset.state = session.state;

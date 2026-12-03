@@ -23,9 +23,11 @@ function read(body: Payload, key = KEY) {
   return readHook({ key, path: HOOKS_PATH, body });
 }
 
-/** The events of a hook, leaving out `working`, which a call's hook tells beside its asks. */
+/** The events of a hook, leaving out `working`, which a call's hook tells beside its asks, and the activity's `call-ended`. */
 function askEvents(body: Payload, key = KEY): DriverEvent[] {
-  return read(body, key).events.filter((event) => event.type !== 'working');
+  return read(body, key).events.filter(
+    (event) => event.type !== 'working' && event.type !== 'call-ended',
+  );
 }
 
 /** The ask a hook opens, failing the test when it opens none. */

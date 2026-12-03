@@ -56,6 +56,15 @@
  * asks, and "no hook with a closing reply let go" but for a hand-over to
  * the terminal.
  *
+ * The activity of every key is followed from the open: (A1) each key's
+ * events come in cursor order, and a key never removed was given exactly
+ * what its buffer holds; (A2) a prompt the app sent and the agent took is
+ * told `app`, one typed in the terminal never; (A3) a marker or a text
+ * read from the record is told in its own turn, and no marker closes a
+ * newer turn: every other event of a turn open carries it; (A4) a follow
+ * opened once a key is removed holds nothing of before; (A5) once drained,
+ * nothing is held back, and every prompt taken was told once.
+ *
  * A failure prints its seed, its path and the shrunk sequence with its
  * `replayPath`; run it again with `INTERLEAVINGS_SEED`, `INTERLEAVINGS_PATH`
  * and `INTERLEAVINGS_REPLAY_PATH` set to them.
@@ -65,8 +74,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type Activity, createActivity } from '../../src/server/activity/activity.ts';
+import { ACTIVITY_RECORD_WAIT_MS } from '../../src/server/activity/order.ts';
 import type { HeldHook } from '../../src/server/agent-listener/agent-listener.ts';
 import type { Asks } from '../../src/server/asks/asks.ts';
+import type { DriverEvent } from '../../src/server/driver.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { ATTACH_INTERVAL_MS } from '../../src/server/sessions/attach-watch.ts';
 import type { JobRuns } from '../../src/server/sessions/job-runs.ts';
@@ -85,7 +97,8 @@ import {
 import { START_DEADLINE_MS } from '../../src/server/sessions/start-up-watch.ts';
 import { openUnitsOfWork, type UnitsOfWork } from '../../src/server/sessions/units-of-work.ts';
 import type { UnitRecord } from '../../src/server/state/records.ts';
-import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
+import { createTerminalHolds, type TerminalHolds } from '../../src/server/terminal-hold.ts';
+import type { LiveActivityEvent } from '../../src/shared/activity.ts';
 import type { Ask } from '../../src/shared/ask.ts';
 import type { ChannelSettled } from '../../src/shared/channel.ts';
 import { CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts';
@@ -122,11 +135,13 @@ import {
   stubFolders,
   stubScreen,
   TOOL_RAN_PATH,
+  TURN_PROMPT_PATH,
   TYPING_PATIENCE_MS,
   taskAskPath,
   taskBatchEndedPath,
   taskCallStartedPath,
   taskElicitedPath,
+  turnPromptPath,
   withdrawnScreen,
 } from '../support/sessions-doubles.ts';
 
@@ -137,6 +152,9 @@ type File = (typeof FILES)[number];
 const KEYS = FILES.map(keyOf);
 /** A prompt longer than the stub's command line takes: typed once the agent is ready. */
 const LONG_PROMPT = `Explain everything, at length: ${'every part. '.repeat(4)}`;
+
+/** A prompt a person types in the terminal: the cockpit never sends it. */
+const TERMINAL_PROMPT = 'Typed in the terminal.';
 /** The longest prompt the stub driver passes on the command line. */
 const COMMAND_LINE_LIMIT = 40;
 /** Longer than any bound of the core, of the driver's end, and of the stub's typing. */
@@ -700,12 +718,23 @@ class World {
   failNextStart = false;
   /** The keys whose agent the cockpit asked to end or killed, until their next start. */
   readonly #ending = new Set<string>();
+  /**
+   * The keys whose agent's process is gone, until their next start: the core
+   * ends the session once it sees so, and drops what it hears from then.
+   */
+  readonly #gone = new Set<string>();
   readonly #lastSeen = new Map<string, Session>();
   readonly #driver: StubDriver = createStubDriver();
   /** How many ends asked of the core run on each key, its own and its cap's or idle timeout's. */
   readonly #endsAsked = new Map<string, number>();
   /** The keys whose interrupt runs in the core, with how many times it pressed the interrupt's keys. */
   readonly #interrupting = new Map<string, number>();
+  /**
+   * How many holds of each key's page terminals the core has taken: it
+   * takes one while it types a prompt or clears the box (and while it
+   * awaits a first prompt's box), when keys of its own go in.
+   */
+  readonly #pageKeysHeld = new Map<string, number>();
   /** The keys an interrupt asked of the core (no end's) runs on: the mark of an interrupt under way. */
   readonly #interruptsRunning = new Set<string>();
   /** The keys whose interrupt runs in the core and saw its session listed `idle`. */
@@ -752,6 +781,58 @@ class World {
     },
   );
 
+  /** The activity of every key, followed from the open. */
+  readonly activity: Activity = createActivity({
+    session: (key) => this.sessions.session(key),
+    conversationOf: (key) => this.sessions.conversationOf(key),
+    asks: this.asks,
+    channel: this.channels,
+  });
+  /** Each key's activity as its follower from the open was given it. */
+  readonly #activityOf = new Map<string, LiveActivityEvent[]>();
+  /** The keys a remove was asked of: their follower's events no longer stand for what is held. */
+  readonly #everRemoved = new Set<string>();
+  /** The time each key's last prompt was told, since its last removal resolved. */
+  readonly #promptToldAt = new Map<string, string>();
+  /**
+   * How many events each key's follower was given when the app last ran
+   * it: a run's session reads its agent's record from where it stands, so
+   * none of the record of a session before is read late in it.
+   */
+  readonly #toldBeforeRun = new Map<string, number>();
+  /**
+   * When the host last started each key's agent: a session's record holds
+   * only its own turns, so a prompt told before is of a session before,
+   * even one whose prompts the order let out after the next run began.
+   */
+  readonly #startedAt = new Map<string, number>();
+  /**
+   * How many prompts each key's agent was heard taking, since its last
+   * forget, when the cockpit last handed it a prompt: on the command line
+   * it started, or typed, and the text it handed. Its prompts are told in
+   * the order heard, a moment later.
+   */
+  readonly #handedAt = new Map<string, { readonly heard: number; readonly text: string }>();
+  /** Each key's `prompt` events since its last forget, one per prompt its agent was heard taking. */
+  readonly #promptsOf = new Map<string, LiveActivityEvent[]>();
+  /**
+   * Each breach of the activity's rules, as it was seen: (a) a cursor not
+   * past the one before, (b) a prompt the cockpit never sent told `app`, or
+   * one it sent and the agent took told otherwise, (c) a marker or text of
+   * the record told in another turn than its own, or a marker closing a
+   * newer turn, (d) an event of before a removal held after it, (e) a fact
+   * still held once drained, or a prompt told other than once.
+   */
+  readonly activityBreaches: string[] = [];
+  /** The turn each key's activity has open, as its follower sees it; `null` for none. */
+  readonly #openTurnOf = new Map<string, string | undefined | null>();
+  /** How many prompts each key's agent took, as the sessions told the activity, since its last forget. */
+  readonly #promptsTaken = new Map<string, number>();
+  /** The turns the key's agent named its prompts, in order. */
+  readonly #turnsOf = new Map<string, string[]>();
+  /** How many turns the agents named. */
+  #turnsNamed = 0;
+
   constructor({ exitOnSignal, escWithdraws, slowness, idleTimeoutMs, elicitations }: Setting) {
     this.#idleTimeoutMs = idleTimeoutMs;
     this.#elicitationsOption = elicitations;
@@ -788,7 +869,7 @@ class World {
         appAddresses: [],
         listener: { host: '127.0.0.1', port: 4000 },
       }),
-      holds: createTerminalHolds(),
+      holds: this.#countedHolds(),
       asks: this.asks,
       signal: (pid) => {
         const key = KEYS.find((each) => this.host.pidOf(each) === pid);
@@ -799,8 +880,21 @@ class World {
         if (exitOnSignal) this.host.exit(key);
       },
       elicitations,
+      activity: {
+        ...this.activity,
+        told: (key, facts) => {
+          const taken = facts.filter((fact) => fact.type === 'prompt-taken').length;
+          this.#promptsTaken.set(key, (this.#promptsTaken.get(key) ?? 0) + taken);
+          this.activity.told(key, facts);
+        },
+        forget: (key) => {
+          this.#forgotten(key);
+          this.activity.forget(key);
+        },
+      },
     });
     this.channels.bind(this.sessions);
+    for (const key of KEYS) this.activity.follow(key, (event) => this.#seeActivity(key, event));
     this.sessions.follow((list) => {
       this.#seeEnds(list);
       this.#seeIdles(list);
@@ -855,19 +949,52 @@ class World {
     } else this.host.show(key, stubScreen(screen === 'dialog' ? 'onboarding' : 'input-box'));
   }
 
-  /** Makes the transcript of the key's session record an interruption, as the driver reports it. */
+  /**
+   * Makes the transcript of the key's session record an interruption, as the
+   * driver reports it. Nothing is recorded while no follow reads the
+   * session's transcript (its launch not yet started on the host): the core
+   * could not hear it, and its own turn goes on.
+   */
   recordInterruption(key: string): void {
     const conversationId = this.sessions.conversationOf(key);
     const following = this.#driver.follows.findLast(
       (each) => !each.stopped && each.conversation.conversationId === conversationId,
     );
+    if (following === undefined) return;
     this.#hearing = 'marker';
     try {
-      following?.report([{ type: 'interrupted' }]);
+      following.report([{ type: 'interrupted' }]);
     } finally {
       this.#hearing = undefined;
     }
     this.#ownTurnMoved(key, true);
+  }
+
+  /** The terminals' holds of the core, each counted while it lasts. */
+  #countedHolds(): TerminalHolds {
+    const holds = createTerminalHolds();
+    return {
+      ...holds,
+      hold: (key) => {
+        this.#pageKeysHeld.set(key, (this.#pageKeysHeld.get(key) ?? 0) + 1);
+        const release = holds.hold(key);
+        let released = false;
+        return () => {
+          if (!released) {
+            released = true;
+            this.#pageKeysHeld.set(key, (this.#pageKeysHeld.get(key) ?? 1) - 1);
+          }
+          release();
+        };
+      },
+    };
+  }
+
+  /** The agent's process of the key exits by itself, as the host will report it. */
+  processGone(key: string): void {
+    // What the core saw of its turn stands; what it may hear from now on is not sure.
+    this.#gone.add(key);
+    this.host.exit(key);
   }
 
   /** Makes a call, kept to see whether it settles. */
@@ -887,18 +1014,232 @@ class World {
 
   /** Runs a job, as the app asks. */
   run(job: string, file: File, fresh: boolean): void {
-    this.#removals.delete(keyOf(file));
-    this.call(`run ${job} ${file}`, this.unitsOfWork.run(job, { file }, { fresh }));
+    const key = keyOf(file);
+    this.#removals.delete(key);
+    const prompt = this.lastPrompt.get(key) ?? '';
+    const told = this.#toldOf(key);
+    this.#toldBeforeRun.set(key, this.#activityOf.get(key)?.length ?? 0);
+    // Its prompt is handed from now on, not before: one handed earlier was another call's.
+    this.#handedAt.delete(key);
+    const running = this.unitsOfWork.run(job, { file }, { fresh });
+    running.then(
+      ({ action }) => action === 'started' && this.#checkTheAppsPrompt(key, told, prompt),
+      () => {},
+    );
+    this.call(`run ${job} ${file}`, running);
+  }
+
+  /** Sends a prompt, as the app asks. */
+  send(file: File, prompt: string): void {
+    const key = keyOf(file);
+    const told = this.#toldOf(key);
+    this.#handedAt.delete(key);
+    const sending = this.unitsOfWork.send(key, prompt);
+    sending.then(
+      ({ action }) => action === 'sent' && this.#checkTheAppsPrompt(key, told, prompt),
+      () => {
+        // A prompt the agent did not take, its box cleared: a take of it heard later is none of the app's.
+        if (this.#handedAt.get(key)?.text === prompt) this.#handedAt.delete(key);
+      },
+    );
+    this.call(`send ${file}`, sending);
   }
 
   /** Removes a unit of work, as the app asks. */
   remove(key: string): void {
     const removal = { resolved: false };
     this.#removals.set(key, removal);
-    const removing = this.unitsOfWork.remove(key).then(() => {
+    this.#everRemoved.add(key);
+    const toldBefore = this.#activityOf.get(key)?.at(-1)?.cursor;
+    const removing = this.unitsOfWork.remove(key).then(({ action }) => {
       removal.resolved = true;
+      this.#promptToldAt.delete(key);
+      if (action === 'removed' && toldBefore !== undefined)
+        this.#checkNothingHeldOf(key, toldBefore);
     });
     this.call(`remove ${key}`, removing);
+  }
+
+  /** Records an event of a key's activity, and checks the cursor and the source rules on it. */
+  #seeActivity(key: string, event: LiveActivityEvent): void {
+    const told = this.#activityOf.get(key) ?? [];
+    const before = told.at(-1);
+    if (before !== undefined && placeOf(event.cursor) <= placeOf(before.cursor)) {
+      this.activityBreaches.push(`${key} cursor ${event.cursor} after ${before.cursor}`);
+    }
+    told.push(event);
+    this.#activityOf.set(key, told);
+    this.#seeTheTurn(key, event);
+    if (event.type !== 'prompt') return;
+    this.#promptsOf.set(key, [...(this.#promptsOf.get(key) ?? []), event]);
+    if (this.#removals.get(key)?.resolved !== false) this.#promptToldAt.set(key, event.at);
+    if (event.text === TERMINAL_PROMPT && event.source === 'app') {
+      this.activityBreaches.push(`${key} a prompt typed in the terminal told app`);
+    }
+  }
+
+  /**
+   * Checks the turn an event is told in: one of the record (a message, an
+   * interruption) is told in any turn, its own; every other event carries
+   * the turn open, as the prompts and the ends told it. A marker closes the
+   * open turn only when it is its own.
+   */
+  #seeTheTurn(key: string, event: LiveActivityEvent): void {
+    const open = this.#openTurnOf.get(key) ?? null;
+    if (event.type === 'prompt') {
+      this.#openTurnOf.set(key, event.turn);
+      return;
+    }
+    if (event.type === 'message') return;
+    if (event.type === 'interrupted') {
+      if (open !== null && event.turn === open) this.#openTurnOf.set(key, null);
+      return;
+    }
+    if (event.turn !== (open ?? undefined)) {
+      this.activityBreaches.push(
+        `${key} ${event.type} told in turn ${event.turn} while ${open} is open`,
+      );
+    }
+    if (event.type === 'turn-ended') this.#openTurnOf.set(key, null);
+  }
+
+  /** The key's activity forgotten: its mapping starts anew, and so do what the world counts of it. */
+  #forgotten(key: string): void {
+    this.#openTurnOf.delete(key);
+    this.#promptsTaken.delete(key);
+    this.#promptsOf.delete(key);
+    this.#handedAt.delete(key);
+  }
+
+  /** Names the next turn of the key's agent. */
+  nameTurn(key: string): string {
+    this.#turnsNamed += 1;
+    const turn = `turn-${this.#turnsNamed}`;
+    this.#turnsOf.set(key, [...(this.#turnsOf.get(key) ?? []), turn]);
+    return turn;
+  }
+
+  /** The record of the key's session reaches an entry: its last prompt's, its last call's, or its turn's end. */
+  recordEntry(key: string, entry: 'prompt' | 'call' | 'turnEnd'): void {
+    const anchor =
+      entry === 'turnEnd'
+        ? { turnEnd: true as const }
+        : entry === 'prompt'
+          ? { prompt: this.#turnsOf.get(key)?.at(-1) ?? 'turn-none' }
+          : { call: this.#calls.get(key)?.at(-1) ?? 'call-none' };
+    this.#reportFromTheRecord(key, [{ type: 'recorded', anchor }]);
+  }
+
+  /** Reports facts read from the record of the key's session, as the driver's transcript watch does. */
+  #reportFromTheRecord(key: string, facts: DriverEvent[]): void {
+    const conversationId = this.sessions.conversationOf(key);
+    const following = this.#driver.follows.findLast(
+      (each) => !each.stopped && each.conversation.conversationId === conversationId,
+    );
+    this.#hearing = 'marker';
+    try {
+      following?.report(facts);
+    } finally {
+      this.#hearing = undefined;
+    }
+  }
+
+  /**
+   * Checks A5 once drained: a fact told now to each key's activity is
+   * given at once (nothing is held back before it), and every prompt its
+   * agent took was told once.
+   */
+  checkNothingHeld(): void {
+    for (const key of KEYS) {
+      const told = this.#activityOf.get(key) ?? [];
+      const before = told.length;
+      this.activity.told(key, [{ type: 'compaction-ended', done: { trigger: 'manual' } }]);
+      const after = this.#activityOf.get(key) ?? [];
+      if (after.length !== before + 1 || after.at(-1)?.type !== 'compacted') {
+        this.activityBreaches.push(`${key} something still held once drained`);
+      }
+      if (this.#everRemoved.has(key)) continue;
+      const prompts = after.filter((event) => event.type === 'prompt').length;
+      const taken = this.#promptsTaken.get(key) ?? 0;
+      if (prompts !== taken) {
+        this.activityBreaches.push(`${key} ${taken} prompts taken, ${prompts} told`);
+      }
+    }
+  }
+
+  /** How many prompts the key's agent was heard taking since its last forget. */
+  #toldOf(key: string): number {
+    return this.#promptsTaken.get(key) ?? 0;
+  }
+
+  /**
+   * Checks the prompt of a run or send that the agent took: once a prompt
+   * with its text, heard since the cockpit handed it, was told (and no prompt with
+   * no text, which no note can match), one of them is the app's. One told
+   * before it was handed, a run's typed prompt still to type among them, is
+   * no prompt the app sent.
+   */
+  #checkTheAppsPrompt(key: string, told: number, prompt: string): void {
+    const handed = this.#handedAt.get(key);
+    // Handed before the call, or another prompt handed since (a send typed ahead of a run's).
+    if (handed === undefined || handed.heard < told) return;
+    if (handed.text.trimEnd() !== prompt.trimEnd()) return;
+    const prompts = (this.#promptsOf.get(key) ?? [])
+      .slice(handed.heard)
+      .flatMap((event) => (event.type === 'prompt' ? [event] : []));
+    if (prompts.some((event) => event.text === undefined || event.source === 'agent')) return;
+    const same = prompts.filter((event) => event.text === prompt);
+    if (same.length > 0 && !same.some((event) => event.source === 'app')) {
+      this.activityBreaches.push(
+        `${key} the app's prompt told ${same.map((e) => e.source).join(',')}`,
+      );
+    }
+  }
+
+  /** Checks a follow opened once a key was removed: nothing it holds was told before the remove was asked. */
+  #checkNothingHeldOf(key: string, toldBefore: string): void {
+    if (this.closed) return;
+    const held: LiveActivityEvent[] = [];
+    this.activity.follow(key, (event) => held.push(event))();
+    const old = held.filter((event) => placeOf(event.cursor) <= placeOf(toldBefore));
+    if (old.length > 0)
+      this.activityBreaches.push(`${key} held ${old.length} of before its removal`);
+  }
+
+  /** Checks each key never removed: its follower from the open was given what is held, no more, no less. */
+  checkTheActivityHeld(): void {
+    for (const key of KEYS) {
+      if (this.#everRemoved.has(key)) continue;
+      const held: LiveActivityEvent[] = [];
+      this.activity.follow(key, (event) => held.push(event))();
+      if (!isDeepStrictEqual(held, this.#activityOf.get(key) ?? [])) {
+        this.activityBreaches.push(`${key} its follower was given other than what is held`);
+      }
+    }
+  }
+
+  /**
+   * Makes the transcript of the key's session record, late, the
+   * interruption of the turn before the one last told in that session: it
+   * is told in its own turn, and the turn open goes on.
+   */
+  recordStaleInterruption(key: string): void {
+    const toldAt = this.#promptToldAt.get(key);
+    if (toldAt === undefined || this.#removals.get(key)?.resolved === false) return;
+    const prompts = (this.#activityOf.get(key) ?? [])
+      .slice(this.#toldBeforeRun.get(key) ?? 0)
+      .filter((event) => event.type === 'prompt')
+      .filter((event) => Date.parse(event.at) >= (this.#startedAt.get(key) ?? 0));
+    const earlier = prompts.at(-2)?.turn;
+    if (earlier === undefined) return;
+    const told = this.#activityOf.get(key)?.length ?? 0;
+    this.#reportFromTheRecord(key, [
+      { type: 'interrupted', at: new Date(Date.parse(toldAt) - 1).toISOString(), turn: earlier },
+    ]);
+    const markers = (this.#activityOf.get(key) ?? []).slice(told);
+    if (markers.some((event) => event.type !== 'interrupted' || event.turn !== earlier)) {
+      this.activityBreaches.push(`${key} a late marker of ${earlier} told otherwise`);
+    }
   }
 
   /** Each conversation of a removed record that the key's record names again: `<key> <conversation>`. */
@@ -936,6 +1277,7 @@ class World {
     this.call('close', this.unitsOfWork.close());
     this.channels.close();
     this.sessions.close();
+    this.activity.close();
   }
 
   /** The agent of the key calls `awaitReview`, its own call or a task's: only an agent on the host calls. */
@@ -974,6 +1316,8 @@ class World {
       for (const key of KEYS) this.host.exit(key);
       await vi.advanceTimersByTimeAsync(DRAIN_STEP_MS);
     }
+    // What the activity's order still holds waits for its record no longer than this.
+    await vi.advanceTimersByTimeAsync(ACTIVITY_RECORD_WAIT_MS);
   }
 
   /**
@@ -1023,8 +1367,9 @@ class World {
     this.#callOfHeld.set(hook, call);
     if (kind !== 'form') return;
     this.#closingHooks.push(hook);
-    // Held back while an interrupt of its session runs (I9), let go once it is over.
-    if (this.#elicitationsOption === 'terminal' && !this.#interrupting.has(key)) {
+    // Held back while the cockpit may press keys into its session, an interrupt or its own
+    // typing (I9), let go once they are over.
+    if (this.#elicitationsOption === 'terminal' && !this.#mayPressKeys(key)) {
       this.taskBreaches.push(`form ${call} held under elicitations: terminal`);
     }
   }
@@ -1126,8 +1471,8 @@ class World {
   /** Keeps whether the key's own turn is over: a turn's end or interruption, or a prompt or call of its. */
   #ownTurnMoved(key: string, over: boolean): void {
     if (over) this.#restSeenInTheInterrupt.add(key);
-    // Being ended, the session may hear its hooks or not (killed): nothing is sure of its turn.
-    if (this.#ending.has(key)) {
+    // Being ended, or its process gone, the session may hear its hooks or not: nothing is sure of its turn.
+    if (this.#ending.has(key) || this.#gone.has(key)) {
       this.#idleBeneath.delete(key);
       this.#ownTurnOver.delete(key);
       return;
@@ -1293,7 +1638,12 @@ class World {
     if (!this.#taskOfCall.has(call) || this.#askOfCall.has(call)) return false;
     const key = [...this.#taskCalls].find(([, calls]) => calls.includes(call))?.[0];
     if (key === undefined) return false;
-    return (this.#countsOut.get(key) ?? 0) > 0 || this.#interrupting.has(key);
+    return (this.#countsOut.get(key) ?? 0) > 0 || this.#mayPressKeys(key);
+  }
+
+  /** Whether the core may press keys into the key's session now: an interrupt, or its own typing. */
+  #mayPressKeys(key: string): boolean {
+    return this.#interrupting.has(key) || (this.#pageKeysHeld.get(key) ?? 0) > 0;
   }
 
   /**
@@ -1451,6 +1801,8 @@ class World {
     const start = host.start.bind(host);
     host.start = async (options) => {
       this.#ending.delete(options.name);
+      this.#gone.delete(options.name);
+      this.#startedAt.set(options.name, Date.now());
       this.channel.reopenedFor(options.name);
       this.#ownTurnMoved(options.name, false);
       this.#idleBeneath.delete(options.name);
@@ -1458,6 +1810,11 @@ class World {
         this.failNextStart = false;
         await elapsed(LAUNCH_FAILS_AFTER_MS);
         throw new SessionHostError('host-failed', 'tmux failed to start the session.');
+      }
+      // A prompt that fits the command line was handed with it.
+      const prompt = this.lastPrompt.get(options.name);
+      if (prompt !== undefined && this.#driver.promptFitsLaunch(prompt)) {
+        this.#handedAt.set(options.name, { heard: this.#toldOf(options.name), text: prompt });
       }
       await start(options);
     };
@@ -1489,6 +1846,7 @@ class World {
     const sendText = host.sendText.bind(host);
     host.sendText = async (name, text, pacing) => {
       this.#write(name, `text:${text}`);
+      this.#handedAt.set(name, { heard: this.#toldOf(name), text });
       await sendText(name, text, pacing);
     };
     const sendKeys = host.sendKeys.bind(host);
@@ -1764,6 +2122,7 @@ function ownTurnMove(path: string): boolean | undefined {
   if (path.startsWith('/turn-ended')) return true;
   const goesOn = [
     PROMPT_PATH,
+    TURN_PROMPT_PATH,
     '/start-and-take',
     '/working',
     ASK_PATH,
@@ -1773,6 +2132,11 @@ function ownTurnMove(path: string): boolean | undefined {
     TOOL_RAN_PATH,
   ];
   return goesOn.some((start) => path.startsWith(start)) ? false : undefined;
+}
+
+/** The place a cursor names in its stream. */
+function placeOf(cursor: string): number {
+  return Number(cursor.slice(cursor.lastIndexOf('.') + 1));
 }
 
 /** Whether an answer's refusal says the ask was settled before, by what settled it. */
@@ -1845,7 +2209,7 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
     arbitrary: fc.tuple(file, fc.constantFrom('Hello.', LONG_PROMPT)).map(([file, prompt]) =>
       command(`send ${file} ${prompt.length}`, (world) => {
         world.lastPrompt.set(keyOf(file), prompt);
-        world.call(`send ${file}`, world.unitsOfWork.send(keyOf(file), prompt));
+        world.send(file, prompt);
       }),
     ),
   },
@@ -1882,6 +2246,23 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
     arbitrary: file.map((file) =>
       command(`marker ${file}`, (world) => world.recordInterruption(keyOf(file))),
     ),
+  },
+  {
+    weight: 1,
+    arbitrary: file.map((file) =>
+      command(`stale-marker ${file}`, (world) => world.recordStaleInterruption(keyOf(file))),
+    ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc
+      .tuple(
+        file,
+        fc.constantFrom('prompt', 'call', 'turnEnd') as fc.Arbitrary<'prompt' | 'call' | 'turnEnd'>,
+      )
+      .map(([file, entry]) =>
+        command(`recorded ${file} ${entry}`, (world) => world.recordEntry(keyOf(file), entry)),
+      ),
   },
   {
     weight: 2,
@@ -1999,13 +2380,21 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           'turn-ended-with-a-task',
           'turn-ended-with-no-task',
           'task-finished',
+          'message',
+          'call-ended',
+          'terminal-prompt',
         ),
       )
       .map(([file, hook]) =>
         command(`hook ${file} ${hook}`, (world) => {
           const key = keyOf(file);
           const prompt = world.lastPrompt.get(key) ?? '';
-          const path = hook === 'prompt' ? `${PROMPT_PATH}${prompt}` : `/${hook}`;
+          const path =
+            hook === 'prompt'
+              ? turnPromptPath(world.nameTurn(key), prompt)
+              : hook === 'terminal-prompt'
+                ? turnPromptPath(world.nameTurn(key), TERMINAL_PROMPT)
+                : `/${hook}`;
           world.receive(key, path);
         }),
       ),
@@ -2143,7 +2532,9 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
   },
   {
     weight: 2,
-    arbitrary: file.map((file) => command(`gone ${file}`, (world) => world.host.exit(keyOf(file)))),
+    arbitrary: file.map((file) =>
+      command(`gone ${file}`, (world) => world.processGone(keyOf(file))),
+    ),
   },
   {
     weight: 2,
@@ -2211,7 +2602,7 @@ afterEach(() => {
 
 describe('the sessions, whatever the order of what happens to them', () => {
   it(
-    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close',
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once',
     async () => {
       const { parameters, replayPath } = replay();
       await fc.assert(
@@ -2250,6 +2641,9 @@ describe('the sessions, whatever the order of what happens to them', () => {
               expect(world.askBreaches).toEqual([]);
               expect(world.writesWhileAsked).toEqual([]);
               expect(world.repliesToAsksByKeys).toEqual([]);
+              if (!world.closed) world.checkNothingHeld();
+              if (!world.closed) world.checkTheActivityHeld();
+              expect(world.activityBreaches).toEqual([]);
               if (!world.closed) {
                 expect(world.sessions.liveKeys()).toEqual([]);
                 const notEnded = world.sessions.list().filter((each) => each.state !== 'ended');

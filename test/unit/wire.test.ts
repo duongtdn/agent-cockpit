@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { activityMessageOf } from '../../src/client/follow-activity.ts';
 import {
+  FOLLOW_ACTIVITY_PATH,
   FOLLOW_ASKS_PATH,
+  followActivityPath,
   followAsksPath,
+  followedActivityOf,
   freshOf,
   isWireToken,
   keyOfTerminalPath,
@@ -175,5 +179,105 @@ describe('the `fresh` a request carries', () => {
     ['it left undefined', { fresh: undefined }],
   ])('carries nothing for %s', (_, options) => {
     expect(freshOf(options)).toStrictEqual({});
+  });
+});
+
+describe('the path that follows activity', () => {
+  it('follows a key with its key in the query, and no cursor on a first connection', () => {
+    expect(followActivityPath('chapter-1')).toBe(`${FOLLOW_ACTIVITY_PATH}?key=chapter-1`);
+    expect(followedActivityOf(followActivityPath('chapter-1'))).toStrictEqual({
+      key: 'chapter-1',
+    });
+  });
+
+  it.each([
+    ['dots', 'f3a9c2d1.42'],
+    ['a dash', 'f3a9-c2d1.7'],
+    ['an underscore', 'f3a9_c2d1.0'],
+    ['characters a query must encode', 'a b&c=d.3'],
+  ])('carries a cursor of %s after the key, read back as it was given', (_, cursor) => {
+    const path = followActivityPath('chapter-1', cursor);
+
+    expect(path).toBe(
+      `${FOLLOW_ACTIVITY_PATH}?${new URLSearchParams({ key: 'chapter-1', after: cursor })}`,
+    );
+    expect(followedActivityOf(path)).toStrictEqual({ key: 'chapter-1', after: cursor });
+  });
+
+  it.each([
+    ['another path', '/follow/asks?key=a'],
+    ['a path below it', `${FOLLOW_ACTIVITY_PATH}/a?key=a`],
+    ['no query', FOLLOW_ACTIVITY_PATH],
+    ['no key', `${FOLLOW_ACTIVITY_PATH}?after=e.1`],
+    ['an empty key', `${FOLLOW_ACTIVITY_PATH}?key=`],
+    ['a key that is no key', `${FOLLOW_ACTIVITY_PATH}?key=Chapter%201`],
+    ['a key of 101 characters', `${FOLLOW_ACTIVITY_PATH}?key=${'a'.repeat(101)}`],
+    ['two keys', `${FOLLOW_ACTIVITY_PATH}?key=a&key=b`],
+    ['two cursors', `${FOLLOW_ACTIVITY_PATH}?key=a&after=e.1&after=e.2`],
+    ['an empty cursor', `${FOLLOW_ACTIVITY_PATH}?key=a&after=`],
+    ['another parameter beside the key', `${FOLLOW_ACTIVITY_PATH}?key=a&x=1`],
+    ['another parameter beside both', `${FOLLOW_ACTIVITY_PATH}?key=a&after=e.1&x=1`],
+  ])('reads nothing from %s: a path the cockpit does not know', (_, url) => {
+    expect(followedActivityOf(url)).toBeUndefined();
+  });
+
+  it.each([
+    ['empty', ''],
+    ['an upper-case letter', 'A'],
+    ['a space', 'a b'],
+    ['a climb out of the folder', '../x'],
+    ['of 101 characters', 'a'.repeat(101)],
+  ])('refuses a key that is no key: %s', (_, key) => {
+    expect(() => followActivityPath(key)).toThrow(TypeError);
+    expect(() => followActivityPath(key, 'e.1')).toThrow(TypeError);
+  });
+
+  it('takes a key of exactly 100 characters', () => {
+    const key = 'a'.repeat(100);
+
+    expect(followedActivityOf(followActivityPath(key))).toStrictEqual({ key });
+  });
+});
+
+describe("the client's reading of the activity stream's messages", () => {
+  const snapshot = { key: 'chapter-1', at: '2026-12-03T10:00:00.000Z', asks: [], requests: [] };
+  const event = {
+    type: 'message',
+    key: 'chapter-1',
+    conversation: 'c1',
+    at: '2026-12-03T10:00:01.000Z',
+    text: 'Done.',
+    cursor: 'e.3',
+  };
+
+  it.each([
+    ['an opening', { type: 'activity-opened', cursor: 'e.2' }],
+    ['an opening with the snapshot', { type: 'activity-opened', cursor: 'e.2', snapshot }],
+    ['an event', { type: 'activity', event }],
+    [
+      'a gap',
+      {
+        type: 'activity',
+        event: { type: 'gap', key: 'chapter-1', at: snapshot.at, cursor: 'e.9', snapshot },
+      },
+    ],
+  ])('reads %s, each carrying the cursor the server gave', (_, message) => {
+    expect(activityMessageOf(JSON.stringify(message))).toEqual(message);
+  });
+
+  it.each([
+    ['an opening with no cursor', { type: 'activity-opened' }],
+    ['an opening whose cursor is no string', { type: 'activity-opened', cursor: 3 }],
+    ['an event with no cursor', { type: 'activity', event: { ...event, cursor: undefined } }],
+    ['an event whose cursor is no string', { type: 'activity', event: { ...event, cursor: 3 } }],
+    ['an event that is no object', { type: 'activity', event: 'message' }],
+    ['a message of another type', { type: 'asks', pending: [], settled: [] }],
+  ])('skips %s', (_, message) => {
+    expect(activityMessageOf(JSON.stringify(message))).toBeUndefined();
+  });
+
+  it('skips binary data and what is no JSON', () => {
+    expect(activityMessageOf(new ArrayBuffer(4))).toBeUndefined();
+    expect(activityMessageOf('{"type":')).toBeUndefined();
   });
 });

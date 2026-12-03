@@ -36,6 +36,7 @@ import {
 } from '../shared/wire.js';
 import { callEach } from './app-handlers.js';
 import { createConnection } from './connection.js';
+import { type ActivityFollowing, createActivityFollowing } from './follow-activity.js';
 import { createAsksFollowing } from './follow-asks.js';
 import { createChannelFollowing } from './follow-channel.js';
 import { followSessions } from './follow-sessions.js';
@@ -267,7 +268,18 @@ export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape
    */
   readonly channel: ChannelMembersOf<C>;
   /**
-   * Tells why one of the client's streams (`sessions.follow`, `asks.follow`, `channel`) could not
+   * A unit of work's activity, as the server's `cockpit.activity`, over the
+   * wire: `follow(key, handler, snapshot?)` gives each event the cockpit
+   * holds of the key, then each new one. Across a drop it reconnects after
+   * the last cursor it received, and the cockpit replays what the page
+   * missed, or gives a `gap` (with where the key stands) when it no longer
+   * holds it; the snapshot handler is given where the key stands at each
+   * reconnection, before its events. A key that is no key throws
+   * `TypeError`, and opens no socket.
+   */
+  readonly activity: ActivityFollowing;
+  /**
+   * Tells why one of the client's streams (`sessions.follow`, `asks.follow`, `channel`, `activity.follow`) could not
    * connect: the server's refusal (`no-token`, `refused`) or `unreachable`,
    * once per failed attempt. The stream goes on trying, and its handler
    * receives what it follows once connected. A connection that drops and
@@ -307,6 +319,7 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
   const report = (error: CockpitError): void => callEach(errorHandlers, error);
   const asks = createAsksFollowing(connection, report);
   const channelFollowing = createChannelFollowing(connection, channel, report);
+  const activity = createActivityFollowing(connection, report);
   const postKey = (path: string, key: string): Promise<unknown> => {
     const body: KeyRequest = { key };
     return connection.request(path, { method: 'POST', body });
@@ -345,6 +358,7 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
       on: asks.on,
     },
     channel: channelFollowing as unknown as ChannelMembersOf<C>,
+    activity,
     on: (_event, handler) => {
       // A handler given twice is two subscriptions, each removed by its own function.
       const subscription = (error: CockpitError): void => handler(error);

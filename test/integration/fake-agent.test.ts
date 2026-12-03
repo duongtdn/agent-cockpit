@@ -155,17 +155,35 @@ const decision = (decided: Record<string, unknown>) => ({
   hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: decided },
 });
 
-/** The texts of the transcript's entries, in order. */
-function transcriptTexts(agent: Run): string[] {
-  return readFileSync(valuesOf(agent).transcriptPath, 'utf8')
+/** The transcript's entries, parsed, in order; none before the file is written. */
+function transcriptEntries(agent: Run): Record<string, unknown>[] {
+  const path = valuesOf(agent).transcriptPath;
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8')
     .trim()
     .split('\n')
-    .map((line) => {
-      const { content } = (JSON.parse(line) as { message: { content: unknown } }).message;
-      return typeof content === 'string'
-        ? content
-        : ((content as { text: string }[])[0]?.text ?? '');
-    });
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** The texts of the transcript's entries of text, in order: a prompt, a text, a marker. */
+function transcriptTexts(agent: Run): string[] {
+  return transcriptEntries(agent).flatMap((entry) => {
+    const content = (entry.message as { content?: unknown } | undefined)?.content;
+    if (typeof content === 'string') return [content];
+    const [block] = Array.isArray(content) ? (content as { type: string; text?: string }[]) : [];
+    return block?.type === 'text' && block.text !== undefined ? [block.text] : [];
+  });
+}
+
+/** What each entry of the transcript is: `user`, `assistant text`, `assistant tool_use`, `system <subtype>`. */
+function transcriptKinds(agent: Run): string[] {
+  return transcriptEntries(agent).map((entry) => {
+    if (entry.type === 'system') return `system ${entry.subtype}`;
+    const content = (entry.message as { content?: unknown }).content;
+    const [block] = Array.isArray(content) ? (content as { type: string }[]) : [];
+    return entry.type === 'assistant' ? `assistant ${block?.type}` : 'user';
+  });
 }
 
 /** Runs a script that asks, its `PermissionRequest` held, and gives the held hook. */
@@ -323,6 +341,74 @@ describe('the fake agent', () => {
         'Stop',
         'SessionEnd',
       ]);
+    });
+
+    it("writes a turn's texts after its asks and before its end's entry: one assistant text entry each, whole; no MessageDisplay", async () => {
+      const texts = ['Made it.', 'Checked it.'];
+      const { agent, permission } = await asking([{ ...ASKING_TURN, texts }, { do: 'exit' }]);
+
+      permission.answer(decision({ behavior: 'allow' }));
+
+      expect((await agent.ended).status).toBe(0);
+      expect(transcriptKinds(agent)).toEqual([
+        'user',
+        'assistant tool_use',
+        'assistant text',
+        'assistant text',
+        'assistant text',
+        'system stop_hook_summary',
+      ]);
+      expect(transcriptTexts(agent)).toEqual(['Make b.txt', ...texts, 'Made b.txt.']);
+      expect(postedEvents().slice(3)).toEqual([
+        'PostToolUse',
+        'PostToolBatch',
+        'Stop',
+        'SessionEnd',
+      ]);
+    });
+
+    it('writes the entries the order waits on, each after its hook: the prompt with its id, the call with its id, the end', async () => {
+      receiver.hold('UserPromptSubmit');
+      receiver.hold('PreToolUse');
+      receiver.hold('PermissionRequest');
+      receiver.hold('Stop');
+      const agent = run({ script: ASK_THEN_EXIT, prompt: 'Make b.txt' });
+
+      const submitted = await receiver.next('UserPromptSubmit');
+      expect(transcriptEntries(agent)).toEqual([]);
+      submitted.answer({});
+      const before = await receiver.next('PreToolUse');
+      const [prompt] = transcriptEntries(agent);
+      expect(prompt).toMatchObject({
+        type: 'user',
+        promptId: (submitted.payload as Record<string, unknown>).prompt_id,
+        promptSource: 'typed',
+        message: { role: 'user', content: 'Make b.txt' },
+      });
+      expect(transcriptKinds(agent)).toEqual(['user']);
+      before.answer({});
+      const permission = await receiver.next('PermissionRequest');
+      expect(transcriptEntries(agent)[1]).toMatchObject({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: (before.payload as Record<string, unknown>).tool_use_id,
+              name: CALL.tool,
+              input: CALL.input,
+            },
+          ],
+        },
+      });
+      permission.answer(decision({ behavior: 'allow' }));
+      const stop = await receiver.next('Stop');
+      expect(transcriptKinds(agent).at(-1)).toBe('assistant text');
+      stop.answer({});
+
+      expect((await agent.ended).status).toBe(0);
+      expect(transcriptKinds(agent).at(-1)).toBe('system stop_hook_summary');
     });
 
     it.each([

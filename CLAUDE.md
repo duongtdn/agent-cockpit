@@ -354,7 +354,12 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   timeout; 175 interrupt over a request; 176 end while a call blocks; 177 a
   denied channel reported with its source; 178 a background task's
   request; 179 a call in the first reply, held until the channel is
-  listed, then delivered).
+  listed, then delivered), `activity` (180–188, through the cockpit's
+  `activity.follow`: 180 a run's prompt, texts, calls and end in the
+  agent's order; 181 a prompt typed in the terminal, a send typed by the
+  driver; 182 a denied call; 183 an ask; 184 the channel's calls; 185 a
+  background task; 186 `/compact`; 187 a failed turn; 188 Esc while a
+  text streams).
 - **A behavior that does not hold is a finding**: the test keeps stating the
   behavior and fails; it is never bent to pass.
 - **A test is written with `test/contract/harness.ts`**:
@@ -406,7 +411,9 @@ real screens kept as fixtures (`test/fixtures/screens`,
 without `CLAUDE_CONFIG_DIR` (it never writes the person's configuration).
 It fires `SessionStart` once started; then a script's steps: `turn` (the
 launch prompt's `UserPromptSubmit`, its `asks`, then `Stop` with the
-reply; each ask a tool and input: `PreToolUse`, then `PermissionRequest`
+reply, its `texts` and reply written to the transcript first; each
+transcript entry written once its hook was posted, as the agent records
+a moment behind its hooks; each ask a tool and input: `PreToolUse`, then `PermissionRequest`
 held for its reply — `allow` fires `PostToolUse` then `PostToolBatch`,
 `deny` the denied call's `PostToolBatch` (its message the call's result),
 `deny` with `interrupt` ends the turn with the transcript's interruption

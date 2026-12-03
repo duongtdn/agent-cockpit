@@ -39,7 +39,8 @@ const TERMINAL_ANSWERS: readonly string[] = ['esc', 'yes', 'amended-no'] satisfi
 
 /**
  * Take the launch's prompt and answer it: `UserPromptSubmit` with the
- * prompt, each ask in order, then `Stop` with the reply. An ask that ends
+ * prompt, each ask in order, then `Stop` with the reply; its texts and its
+ * reply are written to the transcript, each whole, after its asks. An ask that ends
  * the turn as an interruption leaves the rest of it unplayed, `Stop` too.
  */
 export interface TurnStep {
@@ -48,6 +49,8 @@ export interface TurnStep {
   readonly reply: string;
   /** The calls it asks for on the way; none by default. */
   readonly asks?: readonly AskedCall[];
+  /** The texts it writes after its asks, each whole in one transcript entry; none by default. */
+  readonly texts?: readonly string[];
 }
 
 /** Take the launch's prompt, then work on it until killed: `UserPromptSubmit`, then nothing. */
@@ -126,8 +129,11 @@ function isStep(step: unknown): step is Step {
   switch (candidate.do) {
     case 'turn':
       return (
-        hasOnly(candidate, ['do', 'reply', 'asks']) &&
+        hasOnly(candidate, ['do', 'reply', 'asks', 'texts']) &&
         typeof candidate.reply === 'string' &&
+        (candidate.texts === undefined ||
+          (Array.isArray(candidate.texts) &&
+            candidate.texts.every((text) => typeof text === 'string'))) &&
         (candidate.asks === undefined ||
           (Array.isArray(candidate.asks) && candidate.asks.every(isAskedCall)))
       );

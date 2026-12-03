@@ -398,6 +398,7 @@ export const STUB_EVENTS: Readonly<Record<string, readonly DriverEvent[]>> = {
   '/working': [{ type: 'working' }],
   '/turn-ended': [{ type: 'turn-ended', lastMessage: 'Done.' }],
   '/turn-ended-silently': [{ type: 'turn-ended' }],
+  '/recorded-turn-end': [{ type: 'recorded', anchor: { turnEnd: true } }],
   '/agent-exit': [{ type: 'ending', reason: 'agent-exit' }],
   '/ending': [{ type: 'ending', reason: 'lost' }],
   '/start-and-take': [{ type: 'ready' }, { type: 'prompt-taken' }],
@@ -415,6 +416,8 @@ export const STUB_EVENTS: Readonly<Record<string, readonly DriverEvent[]>> = {
   '/compaction-ended': [{ type: 'compaction-ended' }],
   '/turn-failed': [{ type: 'turn-failed', error: { kind: 'server', message: 'Overloaded.' } }],
   '/batch-ended': [{ type: 'batch-ended' }],
+  '/message': [{ type: 'message', text: 'Working on it.' }],
+  '/call-ended': [{ type: 'call-ended', ref: 'toolu_stub', outcome: 'done', durationMs: 12 }],
 };
 
 /**
@@ -611,10 +614,12 @@ function readCallHook(path: string): HookOutcome | undefined {
   }
   if (path.startsWith(TASK_CALL_STARTED_PATH)) {
     const [id, ref] = taskAndRef(path.slice(TASK_CALL_STARTED_PATH.length));
-    return { events: [{ type: 'call-started', ref, task: { id, type: STUB_TASK_TYPE } }] };
+    const task = { id, type: STUB_TASK_TYPE };
+    return { events: [{ type: 'call-started', ref, tool: 'Bash', summary: '', task }] };
   }
   if (path.startsWith(CALL_STARTED_PATH)) {
-    return { events: [{ type: 'call-started', ref: path.slice(CALL_STARTED_PATH.length) }] };
+    const ref = path.slice(CALL_STARTED_PATH.length);
+    return { events: [{ type: 'call-started', ref, tool: 'Bash', summary: '' }] };
   }
   if (path.startsWith(TASK_BATCH_ENDED_PATH)) {
     return { events: [{ type: 'batch-ended', task: path.slice(TASK_BATCH_ENDED_PATH.length) }] };
@@ -665,6 +670,16 @@ export function stubScreen(
  * text: the text follows it.
  */
 export const PROMPT_PATH = '/prompt:';
+/**
+ * The stub's hook of a prompt taken in a turn the agent names:
+ * `<turn>:<prompt>` follows it (see {@link turnPromptPath}).
+ */
+export const TURN_PROMPT_PATH = '/prompt-in-turn:';
+
+/** The stub's hook path of a prompt taken in a named turn. */
+export function turnPromptPath(turn: string, prompt: string): string {
+  return `${TURN_PROMPT_PATH}${turn}:${prompt}`;
+}
 
 /** The start of a screen a stub driver reads as an input box holding a prompt an early Esc withdrew. */
 const WITHDRAWN = 'withdrawn:';
@@ -817,6 +832,12 @@ export function createStubDriver(): StubDriver {
         : undefined;
       if (conversationId !== undefined) {
         return { events: [{ type: 'conversation', conversationId }] };
+      }
+      if (request.path.startsWith(TURN_PROMPT_PATH)) {
+        const named = request.path.slice(TURN_PROMPT_PATH.length);
+        const colon = named.indexOf(':');
+        const [turn, prompt] = [named.slice(0, colon), named.slice(colon + 1)];
+        return { events: [{ type: 'prompt-taken', prompt, turn }] };
       }
       if (request.path.startsWith(PROMPT_PATH)) {
         return {

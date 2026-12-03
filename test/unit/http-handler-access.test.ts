@@ -138,6 +138,7 @@ async function serve(
       },
     },
     asks: { follow: () => () => {}, on: () => () => {}, settled: () => [] },
+    activity: { connect: () => () => {} },
     terminals: {
       attach: async () => {
         const attachment = new QuietAttachment();

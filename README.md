@@ -31,7 +31,9 @@ checked against it, a task's ask held for the app until a terminal
 attaches. The app's channel reaches the agent as tools of the cockpit's
 own MCP server: notices the app is told of, requests the agent waits on
 until the app answers, settled by an interrupt or the session's end, a
-denied channel reported on the session. Still to come: activity.
+denied channel reported on the session. What each session does is told as
+events an app follows live, from its server or its page, across a dropped
+connection. Still to come: the activity's history.
 Nothing is published to npm so far.
 
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"

@@ -28,7 +28,14 @@ const APP_NAME = 'jobs-console';
 const here = dirname(fileURLToPath(import.meta.url));
 
 /** The page's own files, beside `index.html`: its style sheet and its modules. */
-const PAGE_FILES = ['page.css', 'page.js', 'launcher.js', 'sessions-list.js', 'results.js'];
+const PAGE_FILES = [
+  'page.css',
+  'page.js',
+  'launcher.js',
+  'sessions-list.js',
+  'activity.js',
+  'results.js',
+];
 
 const { values: options } = parseArgs({
   options: {

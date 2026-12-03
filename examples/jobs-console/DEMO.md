@@ -99,6 +99,13 @@ Open http://127.0.0.1:4310/#cockpit=…
    `starting → busy → idle`, its last answer begins "This is the scripted
    answer of the fake API", and _History (1)_ holds
    `run of explain {"folder":"src","file":"greet.js","detail":"brief"}: started`.
+   Open its _Activity_: one line per event of the session, in the agent's order —
+   `prompt · app · Explain the file src/greet.js …`, `message · This is the
+   scripted answer …`, then `turn-ended · 0.4 s` (the turn's time). A tool
+   call shows as `tool-started · Bash · <what it does>` and its
+   `tool-finished`; an ask as `ask-opened` and `ask-settled`. Should the
+   page miss events the server no longer holds, a line says `gap · older
+   events were let go`.
 4. **Run it again** on the same file once it is `idle`: `sent → busy: the
    session took the prompt.`, and the card goes `busy`, then `idle`;
    _History (2)_ adds `run of explain …: sent`.
@@ -179,8 +186,8 @@ Open http://127.0.0.1:4310/#cockpit=…
     it. When no
     live session can be ended (each busy, or shown in a terminal), a start is
     refused, the cap and the live keys named.
-15. **Reload the page** (no link needed): the cards and their histories come
-    back, and the terminal of the session you chose (its key is in the
+15. **Reload the page** (no link needed): the cards, their histories and
+    their activity come back, and the terminal of the session you chose (its key is in the
     address, `?session=…`) reconnects and shows the same screen. Edit the
     address to `?session=Not a key`: the terminal's place says "The terminal
     needs a session key."

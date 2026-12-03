@@ -316,13 +316,38 @@ export function asksSettledBy(
 }
 
 /**
+ * The facts read only for the session's activity: a text and an entry
+ * reached, read from the agent's record a moment late, and a call's end.
+ * They move no state: they neither prove the agent heard, nor tell of the
+ * open turn past its prompt.
+ */
+const OF_THE_ACTIVITY: ReadonlySet<DriverEvent['type']> = new Set([
+  'message',
+  'recorded',
+  'call-ended',
+]);
+
+/**
+ * Tells a fact read only for the session's activity, which moves no state.
+ *
+ * @param event - A fact a driver told of a session.
+ * @returns `true` for a text, an entry of the record reached, or a call's end.
+ */
+export function isOfTheActivityOnly(event: DriverEvent): boolean {
+  return OF_THE_ACTIVITY.has(event.type);
+}
+
+/**
  * Whether an event tells something of the open turn, past its prompt: the
  * prompt was no longer withdrawable by then. A background task's end is
  * not of the turn, nor an interruption recorded before the turn's prompt
- * was taken, which ended an earlier one.
+ * was taken, which ended an earlier one. Neither are the facts read from
+ * the record (a text, an entry reached), told late, nor a call's end: a
+ * failed call gives no `working`, and a task's never moves the session's
+ * own course.
  */
 function isOfTheTurn(course: SessionCourse, event: DriverEvent): boolean {
-  if (event.type === 'task-finished') return false;
+  if (event.type === 'task-finished' || isOfTheActivityOnly(event)) return false;
   return !(event.type === 'interrupted' && endsAnEarlierTurn(course, event.at));
 }
 
@@ -386,7 +411,10 @@ function nextCourse(
       );
     case 'conversation':
     case 'ending':
+    case 'message':
+    case 'recorded':
     case 'call-started':
+    case 'call-ended':
     case 'call-finished':
     case 'batch-ended':
     case 'asked-in-terminal':
@@ -422,12 +450,13 @@ function withSession(course: SessionCourse, session: Session): SessionCourse {
  * The course of a session whose turn shows: `busy`, its `since` kept when
  * it was already; a compaction that began idle is now inside the turn. The
  * tasks the `idle` session listed are set aside for the turn. A session
- * waiting on an ask stays so: its turn goes on underneath (a concurrent
- * call's hooks) while the ask is pending.
+ * waiting on an ask or a channel request stays so: its turn goes on
+ * underneath (a concurrent call's hooks) while either is pending, a
+ * start-up dialog listed before them too.
  */
 function inTurn(course: SessionCourse, now: string): SessionCourse {
   const { session, compactingFrom } = course;
-  if (waitsOnAnAsk(session)) return course;
+  if (waitsOnItsAgent(session)) return course;
   const resting = compactingFrom ?? (session.state === 'idle' ? session : undefined);
   const turn =
     session.state === 'busy' && compactingFrom === undefined
@@ -446,6 +475,11 @@ function inTurn(course: SessionCourse, now: string): SessionCourse {
  */
 export function waitsOnAnAsk(session: Session): boolean {
   return session.state === 'waiting' && session.pending.some(isAsk);
+}
+
+/** Whether the session lists something its agent waits on: an ask, or a channel request. */
+function waitsOnItsAgent(session: Session): boolean {
+  return session.state === 'waiting' && session.pending.some((pending) => pending.id !== undefined);
 }
 
 /** Whether a pending entry is an ask of the agent's: one with an id, not a channel request. */

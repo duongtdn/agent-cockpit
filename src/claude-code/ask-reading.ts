@@ -220,7 +220,7 @@ function readOwn(
     case 'PostToolBatch':
       // The next batch's calls come only after this hook's reply: whatever is open is this batch's.
       forget(turn);
-      return { events: [{ type: 'batch-ended' }] };
+      return { events: [{ type: 'batch-ended', calls: batchCalls(payload.tool_calls) }] };
     case 'Stop':
       forgetTasksNotListed(turns, payload.background_tasks);
       forget(turn);
@@ -259,13 +259,29 @@ function readTasks(
       return callFinished(turn, payload);
     case 'PostToolBatch':
       turns.tasks.delete(task.id);
-      return { events: [{ type: 'batch-ended', task: task.id }] };
+      return {
+        events: [{ type: 'batch-ended', calls: batchCalls(payload.tool_calls), task: task.id }],
+      };
     case 'SubagentStop':
       turns.tasks.delete(task.id);
       return NOTHING;
     default:
       return NOTHING;
   }
+}
+
+/**
+ * The calls a `PostToolBatch` lists, each by its `tool_use_id`, with the
+ * agent's response when it is a text: a call no other hook ended (denied,
+ * refused) failed, its response the reason.
+ */
+function batchCalls(listed: unknown): { ref: string; response?: string }[] {
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.tool_use_id !== 'string') return [];
+    const { tool_use_id: ref, tool_response: response } = entry;
+    return [typeof response === 'string' ? { ref, response } : { ref }];
+  });
 }
 
 /**

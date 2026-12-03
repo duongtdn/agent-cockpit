@@ -23,6 +23,7 @@ import {
   type Pending,
   type Session,
 } from '../../shared/session.js';
+import type { SessionsActivity } from '../activity/activity.js';
 import type { HeldHook, HookHold } from '../agent-listener/agent-listener.js';
 import type { Answering, Asks, SettledByAgent } from '../asks/asks.js';
 import {
@@ -67,6 +68,7 @@ import {
   courseSettled,
   courseTaskAsked,
   courseWithdrawn,
+  isOfTheActivityOnly,
   ownTurnOf,
   type SessionCourse,
   tasksKnown,
@@ -242,6 +244,12 @@ export interface SessionsOptions {
   readonly elicitations?: 'terminal' | 'app';
   /** The app's channel; none with no channel. */
   readonly channel?: SessionsChannel;
+  /**
+   * The activity the sessions feed: the facts they heard, the prompts they
+   * send (noted before the agent can take them), their withdrawals and
+   * their removals. None in a core that keeps no activity.
+   */
+  readonly activity?: SessionsActivity;
 }
 
 /** One launch of a session's agent, what the units of work decided: which conversation, where, with what. */
@@ -673,15 +681,15 @@ interface Entry {
    */
   readonly closingRefs: Map<string, () => void>;
   /**
-   * How many interrupts of its turn are under way: none of a background
-   * task's asks moves to the terminal meanwhile, where a key the interrupt
-   * presses could land on it.
+   * How many interrupts of its turn are under way: as while it types, none
+   * of a background task's asks moves to the terminal meanwhile, where a
+   * key the interrupt presses could land on it.
    */
   interrupting: number;
   /**
    * The background tasks' asks that would have gone to the terminal at once
-   * while an interrupt was under way, their requests held, in the order
-   * they came: let go once the last interrupt is over.
+   * while the core pressed keys (an interrupt, its typing), their requests
+   * held, in the order they came: let go once the last key is pressed.
    */
   readonly heldBackFromTheTerminal: HeldBack[];
   /** The host's kill of the session while it is out: settled, whether it killed or failed. */
@@ -809,6 +817,8 @@ class SessionRegistry implements Sessions {
     const typed = prompt !== undefined && !this.#options.driver.promptFitsLaunch(prompt);
     const entry = this.#newEntry(launch, typed ? prompt : undefined, existing);
     this.#launches.reserve(entry);
+    // Noted before the agent can take it: a prompt on the command line is taken as given.
+    if (prompt !== undefined && !typed) this.#options.activity?.noted(key, prompt);
     try {
       const command = await this.#launches.start(entry, {
         prompt: typed ? undefined : prompt,
@@ -818,6 +828,7 @@ class SessionRegistry implements Sessions {
       this.#denyChannel(entry, command.channelDenied);
     } catch (error) {
       this.#launchFailed(entry);
+      this.#options.activity?.dropNote(key);
       throw error;
     }
     this.#watchLive(entry);
@@ -1022,8 +1033,8 @@ class SessionRegistry implements Sessions {
 
   /**
    * Interrupts a session's turn once the end under way, if any, settled.
-   * No background task's ask moves to the terminal meanwhile; once it is
-   * over, the terminals are counted at once for those held.
+   * No background task's ask moves to the terminal meanwhile (see
+   * `#pressesKeys`).
    */
   async #interruptTurn(entry: Entry, target: InterruptedSession): Promise<InterruptResult> {
     entry.interrupting += 1;
@@ -1038,11 +1049,27 @@ class SessionRegistry implements Sessions {
       });
     } finally {
       entry.interrupting -= 1;
-      if (entry.interrupting === 0) {
-        this.#letGoTheHeldBack(entry);
-        this.#attachWatch.checkNow(entry.key);
-      }
+      this.#keysOver(entry);
     }
+  }
+
+  /**
+   * Whether the cockpit may be pressing keys into the session now: an
+   * interrupt under way, or a prompt typed or a box cleared. No background
+   * task's ask moves to the terminal meanwhile, where a key would answer it.
+   */
+  #pressesKeys(entry: Entry): boolean {
+    return entry.interrupting > 0 || entry.typing !== undefined;
+  }
+
+  /**
+   * Once the cockpit presses no more keys into the session: the tasks' asks
+   * held back are let go, and the terminals counted at once for those held.
+   */
+  #keysOver(entry: Entry): void {
+    if (this.#pressesKeys(entry)) return;
+    this.#letGoTheHeldBack(entry);
+    this.#attachWatch.checkNow(entry.key);
   }
 
   /** The session as an interrupt works with it, which clears no input box. */
@@ -1136,10 +1163,14 @@ class SessionRegistry implements Sessions {
 
   forget(key: string): boolean {
     const entry = this.#entries.get(key);
-    if (entry === undefined) return false;
+    if (entry === undefined) {
+      this.#options.activity?.forget(key);
+      return false;
+    }
     if (!entry.lifecycle.isEnded) throw wrongState(entry.session);
     this.#entries.delete(key);
     this.#options.asks.forget(key);
+    this.#options.activity?.forget(key);
     this.#notify();
     return true;
   }
@@ -1190,10 +1221,15 @@ class SessionRegistry implements Sessions {
    * driver let through, is `no-input-box`: the session showed or told
    * something else.
    */
-  #type(entry: Entry, prompt: string): Promise<TypingOutcome> {
-    return this.#throughTypingTerminal(entry, (terminal) =>
-      this.#options.driver.typePrompt(prompt, terminal),
+  async #type(entry: Entry, prompt: string): Promise<TypingOutcome> {
+    const { activity, driver } = this.#options;
+    // Noted before the first key: the agent may report it taken before the typing resolves.
+    activity?.noted(entry.key, driver.promptAsTaken(prompt));
+    const outcome = await this.#throughTypingTerminal(entry, (terminal) =>
+      driver.typePrompt(prompt, terminal),
     );
+    if (outcome !== 'taken') activity?.dropNote(entry.key);
+    return outcome;
   }
 
   /**
@@ -1225,6 +1261,7 @@ class SessionRegistry implements Sessions {
       terminal.close();
       if (entry.typing === terminal) delete entry.typing;
       release();
+      this.#keysOver(entry);
     }
   }
 
@@ -1237,7 +1274,7 @@ class SessionRegistry implements Sessions {
     const route = this.#routeOf(ask);
     if (route === 'by-terminal') this.#openTaskAsk(entry, ask, hold);
     // An ask the core lets go holds no request: the listener answers it at once, the terminal shows it.
-    else if (route === 'let-go' && ask.content.task !== undefined && entry.interrupting > 0) {
+    else if (route === 'let-go' && ask.content.task !== undefined && this.#pressesKeys(entry)) {
       this.#holdBack(entry, ask, hold);
     } else if (route === 'let-go') this.#openAsk(entry, ask);
     else {
@@ -1288,7 +1325,7 @@ class SessionRegistry implements Sessions {
           closeHeld(openAskOf(ask, held));
           return;
         }
-        if (attached > 0 && entry.interrupting === 0) {
+        if (attached > 0 && !this.#pressesKeys(entry)) {
           held.release();
           this.#openAsk(entry, ask);
         } else this.#openAsk(entry, ask, { held, opening });
@@ -1297,8 +1334,9 @@ class SessionRegistry implements Sessions {
 
   /**
    * Holds back a background task's ask that would go to the terminal at
-   * once, while an interrupt of the session is under way: its request held,
-   * no ask opened, so that no key the interrupt presses lands on its dialog.
+   * once, while the cockpit presses keys into the session (an interrupt, a
+   * prompt typed, a box cleared): its request held, no ask opened, so that
+   * no key lands on its dialog.
    */
   #holdBack(entry: Entry, ask: AskOfCall, hold: HookHold): void {
     const closed = { closed: false };
@@ -1310,7 +1348,7 @@ class SessionRegistry implements Sessions {
 
   /**
    * Lets go, in the order they came, the background tasks' asks held back
-   * while the interrupts ran: each released `{}` and opened answerable in
+   * while keys were pressed: each released `{}` and opened answerable in
    * the terminal. Nothing opens for a request the agent closed meanwhile;
    * one whose session no longer opens asks is closed with its closing
    * reply, as an ask settled by anything but the app's answer; at the
@@ -1333,7 +1371,7 @@ class SessionRegistry implements Sessions {
   /** A terminal was counted attached to the session: each background task's ask it holds for the app goes to it. */
   #terminalAttached(key: string): void {
     const entry = this.#entries.get(key);
-    if (entry === undefined || entry.interrupting > 0) return;
+    if (entry === undefined || this.#pressesKeys(entry)) return;
     for (const [id, open] of [...entry.asks]) {
       if (isTasksHeld(open)) this.#letGoToTerminal(entry, id, open);
     }
@@ -1371,7 +1409,7 @@ class SessionRegistry implements Sessions {
       // The agent says it ends, the session goes on until its process is
       // gone: declining a dialog may say so too, before any other hook.
       if (event.type === 'ending') entry.agentSaid = event.reason;
-      else this.#hear(entry);
+      else if (!isOfTheActivityOnly(event)) this.#hear(entry);
       if (event.type === 'conversation') this.#moveTo(entry, event.conversationId);
       keepCallTasks(entry, event);
       const settled = this.#settledBy(entry, course, event);
@@ -1388,6 +1426,7 @@ class SessionRegistry implements Sessions {
     // Told once the session changed: what a handler does then starts from it.
     for (const settlement of settlements) this.#tellSettled(settlement);
     for (const ask of asked) this.#openAsk(entry, ask);
+    this.#options.activity?.told(entry.key, events);
     entry.typing?.heard(events);
     if (events.some((event) => event.type === 'ready')) this.#awaitPrompt(entry);
   }
@@ -1691,7 +1730,10 @@ class SessionRegistry implements Sessions {
         // Not while the cockpit kills it: its hooks are not heard either.
         onWithdrawn: () => {
           if (!entry.lifecycle.isListened) return;
-          this.#take(entry, courseWithdrawn(courseOf(entry), now()));
+          const course = courseOf(entry);
+          const withdrawn = courseWithdrawn(course, now());
+          this.#take(entry, withdrawn);
+          if (withdrawn !== course) this.#options.activity?.withdrawn(key);
         },
       }),
       lifecycle: new SessionLifecycle('reserved', () => this.#closeChannel(entry)),
@@ -1925,6 +1967,7 @@ class SessionRegistry implements Sessions {
       return () => {
         this.#update(entry, { key, state: 'ended', since: now(), canResume, ...endOf(entry) });
         this.#cancelAsks(entry);
+        this.#options.activity?.gone(key);
         this.#attachWatch.unwatch(key);
       };
     });

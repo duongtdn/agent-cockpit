@@ -4,6 +4,7 @@ import {
   END_PATH,
   FOLLOW_CHANNEL_PATH,
   FOLLOW_SESSIONS_PATH,
+  followedActivityOf,
   INTERRUPT_PATH,
   JOBS_PATH,
   keyOfTerminalPath,
@@ -51,6 +52,8 @@ export type SocketRoute =
   /** `scope`: the session's key, or `'*'` for every session. */
   | { readonly route: 'follow-asks'; readonly scope: string }
   | { readonly route: 'follow-channel' }
+  /** `after`: the cursor of the last message the page received, on a reconnection. */
+  | { readonly route: 'follow-activity'; readonly key: string; readonly after?: string }
   | { readonly route: 'terminal'; readonly key: string };
 
 /** The HTTP paths, each with the one method it takes. */
@@ -105,6 +108,8 @@ export function socketRouteOf(url: string): SocketRoute | undefined {
   if (path === FOLLOW_CHANNEL_PATH) return { route: 'follow-channel' };
   const scope = scopeOfFollowAsks(url);
   if (scope !== undefined) return { route: 'follow-asks', scope };
+  const activity = followedActivityOf(url);
+  if (activity !== undefined) return { route: 'follow-activity', ...activity };
   const key = keyOfTerminalPath(path);
   return key === undefined ? undefined : { route: 'terminal', key };
 }

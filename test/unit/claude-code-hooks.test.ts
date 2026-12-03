@@ -73,41 +73,57 @@ describe("what Claude Code's hooks tell the core", () => {
   });
 
   it('UserPromptSubmit: a prompt was taken, as the agent took it', () => {
-    const body = { ...payload('UserPromptSubmit'), prompt: 'Explain a.ts\nthen b.ts' };
+    const recorded = payload('UserPromptSubmit');
+    const body = { ...recorded, prompt: 'Explain a.ts\nthen b.ts' };
 
     expect(eventsOfPayload(body)).toEqual([
-      { type: 'prompt-taken', prompt: 'Explain a.ts\nthen b.ts' },
+      { type: 'prompt-taken', prompt: 'Explain a.ts\nthen b.ts', turn: recorded.prompt_id },
     ]);
   });
 
   it('UserPromptSubmit with no prompt of text: a prompt was taken, its text untold', () => {
     const { prompt: _, ...body } = payload('UserPromptSubmit');
+    const turn = body.prompt_id;
 
-    expect(eventsOfPayload(body)).toEqual([{ type: 'prompt-taken' }]);
-    expect(eventsOfPayload({ ...body, prompt: 42 })).toEqual([{ type: 'prompt-taken' }]);
+    expect(eventsOfPayload(body)).toEqual([{ type: 'prompt-taken', turn }]);
+    expect(eventsOfPayload({ ...body, prompt: 42 })).toEqual([{ type: 'prompt-taken', turn }]);
   });
 
   it('PreToolUse and PostToolUse of the session: it works on its turn, and PreToolUse tells the call started', () => {
-    const pre = payload('PreToolUse');
+    const pre = payload('PreToolUse', { tool_name: 'Bash' });
     expect(eventsOfPayload(pre)).toEqual([
       { type: 'working' },
-      { type: 'call-started', ref: pre.tool_use_id },
+      { type: 'call-started', ref: pre.tool_use_id, tool: 'Bash', summary: 'Nothing' },
     ]);
-    expect(eventsOfPayload(payload('PostToolUse', { tool_name: 'Read' }))).toEqual([
+    const post = payload('PostToolUse', { tool_name: 'Read' });
+    expect(eventsOfPayload(post)).toEqual([
       { type: 'working' },
+      { type: 'call-ended', ref: post.tool_use_id, outcome: 'done', durationMs: post.duration_ms },
     ]);
   });
 
-  it("a background task's hooks change nothing: they carry its agent_id, its PreToolUse telling only its call started", () => {
+  it("a background task's hooks change nothing: they carry its agent_id, its PreToolUse and PostToolUse telling only its call started and ended", () => {
     const pre = payload('PreToolUse', ofATask);
+    const task = { id: pre.agent_id, type: pre.agent_type };
     expect(eventsOfPayload(pre)).toEqual([
       {
         type: 'call-started',
         ref: pre.tool_use_id,
-        task: { id: pre.agent_id, type: pre.agent_type },
+        tool: 'Bash',
+        summary: 'touch inner.txt',
+        task,
       },
     ]);
-    expect(eventsOfPayload(payload('PostToolUse', ofATask))).toEqual([]);
+    const post = payload('PostToolUse', ofATask);
+    expect(eventsOfPayload(post)).toEqual([
+      {
+        type: 'call-ended',
+        ref: post.tool_use_id,
+        outcome: 'done',
+        durationMs: post.duration_ms,
+        task,
+      },
+    ]);
   });
 
   it('Stop: the turn ended, with its last message, and no task runs in the background', () => {
@@ -203,13 +219,17 @@ describe("what Claude Code's hooks tell the core", () => {
 
   it('PreCompact and PostCompact: a compaction begins and ends', () => {
     expect(eventsOfPayload(payload('PreCompact'))).toEqual([{ type: 'compaction-began' }]);
-    expect(eventsOfPayload(payload('PostCompact'))).toEqual([{ type: 'compaction-ended' }]);
+    expect(eventsOfPayload(payload('PostCompact'))).toEqual([
+      { type: 'compaction-ended', done: { trigger: 'manual' } },
+    ]);
   });
 
   it("SubagentStop: a background task finished, named by its agent_id, though it is the task's hook", () => {
     const body = subagentStop();
 
-    expect(eventsOfPayload(body)).toEqual([{ type: 'task-finished', id: body.agent_id }]);
+    expect(eventsOfPayload(body)).toEqual([
+      { type: 'task-finished', id: body.agent_id, lastMessage: body.last_assistant_message },
+    ]);
   });
 
   it('PostToolUse of an Agent launched in the background: a background task started, as the end of a turn lists it', () => {
@@ -221,6 +241,7 @@ describe("what Claude Code's hooks tell the core", () => {
     expect(eventsOfPayload(body)).toEqual([
       { type: 'working' },
       { type: 'task-started', task: listed?.type === 'tasks' ? listed.running[0] : undefined },
+      { type: 'call-ended', ref: body.tool_use_id, outcome: 'done', durationMs: body.duration_ms },
     ]);
   });
 
@@ -231,7 +252,10 @@ describe("what Claude Code's hooks tell the core", () => {
       tool_response: { ...(body.tool_response as object), isAsync: false },
     };
 
-    expect(eventsOfPayload(ranInTheForeground)).toEqual([{ type: 'working' }]);
+    expect(eventsOfPayload(ranInTheForeground)).toEqual([
+      { type: 'working' },
+      { type: 'call-ended', ref: body.tool_use_id, outcome: 'done', durationMs: body.duration_ms },
+    ]);
   });
 
   it("SubagentStop tells only that the task finished, and its turn is forgotten: its asked call's end settles nothing after it", () => {
@@ -260,8 +284,10 @@ describe("what Claude Code's hooks tell the core", () => {
     eventsOfPayload(call);
     eventsOfPayload(asked);
 
-    expect(eventsOfPayload(stop)).toEqual([{ type: 'task-finished', id: stop.agent_id }]);
-    expect(eventsOfPayload(ran)).toEqual([]);
+    expect(eventsOfPayload(stop)).toEqual([
+      { type: 'task-finished', id: stop.agent_id, lastMessage: stop.last_assistant_message },
+    ]);
+    expect(eventsOfPayload(ran).map((event) => event.type)).toEqual(['call-ended']);
   });
 
   it('SubagentStart, and a SubagentStop that names no task, tell nothing', () => {
@@ -269,18 +295,15 @@ describe("what Claude Code's hooks tell the core", () => {
     expect(eventsOfPayload({ ...subagentStop(), agent_id: 7 })).toEqual([]);
   });
 
-  it("a background task's own hooks tell nothing of the session: its tool calls (their start alone told, as the task's), its StopFailure", () => {
+  it("a background task's own hooks tell nothing of the session: its tool calls (their start and end alone told, as the task's), its StopFailure", () => {
     const task = subagentStart();
     eventsOfPayload(task);
 
-    for (const body of [
-      payload('PostToolUse', ofATask),
-      { ...compactionFailure(), agent_id: task.agent_id },
-    ]) {
-      expect(eventsOfPayload({ ...body, agent_id: task.agent_id })).toEqual([]);
-    }
+    expect(eventsOfPayload({ ...compactionFailure(), agent_id: task.agent_id })).toEqual([]);
     const pre = { ...payload('PreToolUse', ofATask), agent_id: task.agent_id };
     expect(eventsOfPayload(pre).map((event) => event.type)).toEqual(['call-started']);
+    const post = { ...payload('PostToolUse', ofATask), agent_id: task.agent_id };
+    expect(eventsOfPayload(post).map((event) => event.type)).toEqual(['call-ended']);
   });
 
   it('StopFailure carrying an agent_id that no SubagentStart named: the compaction failed, and ended', () => {
@@ -357,7 +380,7 @@ describe("what Claude Code's hooks tell the core", () => {
   });
 
   it('the events the driver does not configure tell nothing', () => {
-    expect(eventsOfPayload(payload('MessageDisplay'))).toEqual([]);
+    expect(eventsOfPayload(payload('PostModelSwitch'))).toEqual([]);
   });
 
   it('a request on another path, or with a body that is no payload, tells nothing', () => {
@@ -376,7 +399,7 @@ describe("the start of a call, which a channel request's task is read from", () 
 
     expect(eventsOfPayload(body)).toEqual([
       { type: 'working' },
-      { type: 'call-started', ref: body.tool_use_id },
+      { type: 'call-started', ref: body.tool_use_id, tool: 'mcp__house__awaitReview', summary: '' },
     ]);
   });
 
@@ -387,6 +410,8 @@ describe("the start of a call, which a channel request's task is read from", () 
       {
         type: 'call-started',
         ref: body.tool_use_id,
+        tool: 'mcp__house__awaitReview',
+        summary: '',
         task: { id: body.agent_id, type: body.agent_type },
       },
     ]);
@@ -395,7 +420,12 @@ describe("the start of a call, which a channel request's task is read from", () 
   it('tells any call started, a Bash one too: the event is the hook’s, not the channel’s', () => {
     const body = payload('PreToolUse', { tool_name: 'Bash' });
 
-    expect(eventsOfPayload(body)).toContainEqual({ type: 'call-started', ref: body.tool_use_id });
+    expect(eventsOfPayload(body)).toContainEqual({
+      type: 'call-started',
+      ref: body.tool_use_id,
+      tool: 'Bash',
+      summary: 'Nothing',
+    });
   });
 
   it("reads the agent's own id of a channel call from its _meta, a string only", () => {
@@ -406,3 +436,113 @@ describe("the start of a call, which a channel request's task is read from", () 
     expect(callRefOf({ 'claudecode/toolUseId': 7 })).toBeUndefined();
   });
 });
+
+describe('what the hooks tell of the activity', () => {
+  it("UserPromptSubmit: the prompt taken carries the agent's id of its turn, the prompt_id", () => {
+    const body = payload('UserPromptSubmit');
+
+    expect(eventsOfPayload(body)).toEqual([
+      { type: 'prompt-taken', prompt: body.prompt, turn: body.prompt_id },
+    ]);
+    expect(body.prompt_id).not.toBe(body.session_id);
+  });
+
+  it('a prompt that begins <task-notification> is the agent’s own; one that only holds it is not', () => {
+    const body = payload('UserPromptSubmit');
+    const own = '<task-notification>\n<task-id>a1</task-id>\n</task-notification>';
+    const turn = body.prompt_id;
+
+    expect(eventsOfPayload({ ...body, prompt: own })).toEqual([
+      { type: 'prompt-taken', prompt: own, turn, byAgent: true },
+    ]);
+    for (const typed of [` ${own}`, `Explain ${own}`]) {
+      expect(eventsOfPayload({ ...body, prompt: typed })).toEqual([
+        { type: 'prompt-taken', prompt: typed, turn },
+      ]);
+    }
+  });
+
+  it("PostToolUseFailure: the call ended, failed, with the agent's error and the time it took", () => {
+    const body = payload('PostToolUseFailure');
+
+    expect(eventsOfPayload(body)).toEqual([
+      {
+        type: 'call-ended',
+        ref: body.tool_use_id,
+        outcome: 'failed',
+        error: 'Exit code 3',
+        durationMs: 41,
+      },
+    ]);
+  });
+
+  it('a call whose end says no time ended with none', () => {
+    const { duration_ms: _, ...body } = payload('PostToolUse', { tool_name: 'Bash' });
+
+    const [ended] = eventsOfPayload(body).filter((event) => event.type === 'call-ended');
+    expect(ended).toEqual({ type: 'call-ended', ref: body.tool_use_id, outcome: 'done' });
+    expect(ended).not.toHaveProperty('durationMs');
+  });
+
+  it.each([
+    ['denied by the hook', 'denied'],
+    ['refused in the terminal', 'refused'],
+    ['run', 'ran'],
+  ])(
+    "PostToolBatch of a call %s: the batch's calls, each with the agent's response",
+    (_, outcome) => {
+      const body = payload('PostToolBatch', batchOf(outcome));
+      const [call] = body.tool_calls as Record<string, unknown>[];
+
+      expect(eventsOfPayload(body)).toEqual([
+        {
+          type: 'batch-ended',
+          calls: [{ ref: call?.tool_use_id, response: call?.tool_response }],
+        },
+      ]);
+    },
+  );
+
+  it('MessageDisplay is no hook the driver configures: posted anyway, it tells nothing', () => {
+    expect(HTTP_HOOK_EVENTS).not.toContain('MessageDisplay');
+    expect(eventsOfPayload(payload('MessageDisplay'))).toEqual([]);
+  });
+
+  it('PostCompact of an automatic compaction (derived: the scripted API makes none): its trigger', () => {
+    expect(eventsOfPayload({ ...payload('PostCompact'), trigger: 'auto' })).toEqual([
+      { type: 'compaction-ended', done: { trigger: 'auto' } },
+    ]);
+  });
+
+  it('the failed compaction ended, and was not done', () => {
+    const [ended] = eventsOfPayload(compactionFailure());
+
+    expect(ended).toEqual({ type: 'compaction-ended' });
+    expect(ended).not.toHaveProperty('done');
+  });
+
+  it("SubagentStop of a task: its last message; with none, none; a compaction's helper's tells nothing", () => {
+    const stop = subagentStop();
+    const { last_assistant_message: _, ...silent } = stop;
+    const helpers = payload('SubagentStop', { agent_type: '' });
+
+    expect(eventsOfPayload(stop)).toEqual([
+      { type: 'task-finished', id: stop.agent_id, lastMessage: 'Counted.' },
+    ]);
+    expect(eventsOfPayload(silent)).toEqual([{ type: 'task-finished', id: stop.agent_id }]);
+    expect(eventsOfPayload(helpers)).toEqual([]);
+  });
+});
+
+/** The recorded `PostToolBatch` of the session's own call that ended one way. */
+function batchOf(outcome: string): ShapeChoice {
+  return (each) => !('agent_id' in each) && shapeIs(each, outcome);
+}
+
+function shapeIs(each: Readonly<Record<string, unknown>>, outcome: string): boolean {
+  const [call] = each.tool_calls as { tool_response?: unknown }[];
+  const response = String(call?.tool_response);
+  if (outcome === 'denied') return response === 'Permission denied by hook';
+  if (outcome === 'refused') return response.startsWith("The user doesn't want to proceed");
+  return response === '(Bash completed with no output)';
+}

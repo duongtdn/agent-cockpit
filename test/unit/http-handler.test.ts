@@ -1,9 +1,11 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type ActivityStream, createActivityStream } from '../../src/server/activity/stream.ts';
 import { createHandler, type Handler, MAX_BODY_BYTES } from '../../src/server/http/handler.ts';
 import type { Attachment, TerminalSize } from '../../src/server/session-host/session-host.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
+import type { ActivityEvent, ActivitySnapshot } from '../../src/shared/activity.ts';
 import type { Ask, AskSettled } from '../../src/shared/ask.ts';
 import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
@@ -13,9 +15,11 @@ import {
   ASKS_ANSWER_PATH,
   CHANNEL_RESPOND_PATH,
   END_PATH,
+  FOLLOW_ACTIVITY_PATH,
   FOLLOW_ASKS_PATH,
   FOLLOW_CHANNEL_PATH,
   FOLLOW_SESSIONS_PATH,
+  followActivityPath,
   INTERRUPT_PATH,
   JOBS_PATH,
   OPEN_PATH,
@@ -64,6 +68,9 @@ let askFollowers: Set<{ scope: string; handler: (ask: Ask) => void }>;
 let settledHandlers: Set<(settled: AskSettled) => void>;
 let respondOutcome: () => Promise<void>;
 let channelPending: ChannelRequest[];
+/** The activity the wire follows: a real stream, the snapshot of a key as the test sets it. */
+let activityStream: ActivityStream;
+let activitySnapshot: ActivitySnapshot;
 let channelSettled: ChannelSettled[];
 let channelWatchers: Set<{
   onCall: (call: ChannelCall) => void;
@@ -96,6 +103,10 @@ beforeEach(async () => {
   channelPending = [];
   channelSettled = [];
   channelWatchers = new Set();
+  activityStream = createActivityStream({
+    handlerThrew: (thrown) => failures.push({ where: 'activity', cause: thrown }),
+  });
+  activitySnapshot = { key: 'explain-a', at: '2026-12-03T10:00:00.000Z', asks: [], requests: [] };
   attachOutcome = async () => new FakeAttachment();
   handler = createHandler({
     tokenMatches: (candidate) => candidate === TOKEN,
@@ -146,6 +157,10 @@ beforeEach(async () => {
         return () => void channelWatchers.delete(watcher);
       },
     },
+    activity: {
+      connect: (key, after, send) =>
+        activityStream.connect(key, after, () => activitySnapshot, send),
+    },
     sessions: {
       list: () => [idle],
       follow(listener) {
@@ -189,6 +204,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await handler.close();
+  activityStream.close();
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
 });
@@ -215,6 +231,7 @@ describe('the handler’s request checks', () => {
     ['GET', FOLLOW_SESSIONS_PATH],
     ['GET', FOLLOW_ASKS_PATH],
     ['GET', FOLLOW_CHANNEL_PATH],
+    ['GET', followActivityPath(idle.key)],
     ['GET', terminalPath(idle.key)],
     ['GET', '/nothing'],
   ])(
@@ -715,6 +732,114 @@ describe('following the asks', () => {
     expect(await openSocket(ws(`${FOLLOW_ASKS_PATH}?key=A`), { token: TOKEN })).toMatchObject({
       refused: { status: 404 },
     });
+  });
+});
+
+describe('following the activity', () => {
+  /** A message of the key's activity, a text. */
+  const message = (text: string): ActivityEvent => ({
+    type: 'message',
+    key: 'explain-a',
+    conversation: 'c1',
+    at: '2026-12-03T10:00:00.000Z',
+    text,
+  });
+
+  /** Follows a path; gives the messages received, parsed, once there are as many. */
+  async function activityFollower(path: string) {
+    const opened = await openedSocket(ws(path), { token: TOKEN });
+    return {
+      opened,
+      next: async (count: number) => {
+        await opened.next(() => opened.messages.length >= count);
+        return opened.messages.slice(0, count).map((each) => JSON.parse(String(each)) as unknown);
+      },
+    };
+  }
+
+  it("opens a first follow with the place before the key's oldest held event and no snapshot, then each held event, then each new one", async () => {
+    const first = activityStream.append(message('first'));
+    const follower = await activityFollower(followActivityPath('explain-a'));
+    expect(await follower.next(2)).toEqual([
+      { type: 'activity-opened', cursor: `${activityStream.epoch}.0` },
+      { type: 'activity', event: first },
+    ]);
+
+    const later = activityStream.append(message('later'));
+
+    expect((await follower.next(3))[2]).toEqual({ type: 'activity', event: later });
+    follower.opened.socket.close();
+  });
+
+  it('resumes after a held cursor: the opening with that cursor and the snapshot, the events after it, then each new one', async () => {
+    const first = activityStream.append(message('first'));
+    const second = activityStream.append(message('second'));
+    const follower = await activityFollower(followActivityPath('explain-a', first?.cursor));
+    expect(await follower.next(2)).toEqual([
+      { type: 'activity-opened', cursor: first?.cursor, snapshot: activitySnapshot },
+      { type: 'activity', event: second },
+    ]);
+
+    const later = activityStream.append(message('later'));
+
+    expect((await follower.next(3))[2]).toEqual({ type: 'activity', event: later });
+    follower.opened.socket.close();
+  });
+
+  it('tells a gap after a cursor let go: the opening, then the gap carrying the same snapshot, nothing older, then each new one', async () => {
+    const first = activityStream.append(message('first'));
+    activityStream.remove('explain-a');
+    const kept = activityStream.append(message('kept'));
+    const follower = await activityFollower(followActivityPath('explain-a', first?.cursor));
+    const [opened, gap] = await follower.next(2);
+
+    expect(opened).toEqual({
+      type: 'activity-opened',
+      cursor: first?.cursor,
+      snapshot: activitySnapshot,
+    });
+    expect(gap).toEqual({
+      type: 'activity',
+      event: {
+        type: 'gap',
+        key: 'explain-a',
+        at: expect.any(String),
+        cursor: kept?.cursor,
+        snapshot: activitySnapshot,
+      },
+    });
+    const later = activityStream.append(message('later'));
+    expect((await follower.next(3))[2]).toEqual({ type: 'activity', event: later });
+    follower.opened.socket.close();
+  });
+
+  it.each([
+    ['no key', FOLLOW_ACTIVITY_PATH],
+    ['a key that is no key', `${FOLLOW_ACTIVITY_PATH}?key=A`],
+    ['a second key', `${FOLLOW_ACTIVITY_PATH}?key=explain-a&key=explain-b`],
+    ['another parameter', `${FOLLOW_ACTIVITY_PATH}?key=explain-a&since=1`],
+  ])('refuses a handshake with %s, 404', async (_, path) => {
+    expect(await openSocket(ws(path), { token: TOKEN })).toMatchObject({
+      refused: { status: 404 },
+    });
+  });
+
+  it('closes the activity socket at a renewal of the token, as the others', async () => {
+    const follower = await activityFollower(followActivityPath('explain-a'));
+    await follower.next(1);
+
+    await handler.renewToken(async () => {});
+
+    expect(await follower.opened.closed).toBe(1006);
+  });
+
+  it("closes the activity socket at the handler's close", async () => {
+    const follower = await activityFollower(followActivityPath('explain-a'));
+    await follower.next(1);
+
+    await handler.close();
+
+    expect(await follower.opened.closed).toEqual(expect.any(Number));
   });
 });
 

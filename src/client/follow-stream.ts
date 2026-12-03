@@ -16,7 +16,9 @@ export interface StreamReader<Message> {
  * longer after each failure. A link that gives the page a new token
  * reconnects it at once, with it.
  *
- * @param path - The socket's path, relative to the mount, its query included.
+ * @param path - The socket's path, relative to the mount, its query included;
+ * or a function that gives it anew for each connection, for a stream whose
+ * reconnection carries what it received (the activity's cursor).
  * @param report - Told why a connection could not be made, once per failed
  * attempt, after the next attempt is set; a drop that only needs a
  * reconnection is not reported, nor a handshake the server asked to be
@@ -25,7 +27,7 @@ export interface StreamReader<Message> {
  */
 export function followStream<Message>(
   connection: Connection,
-  path: string,
+  path: string | (() => string),
   reader: StreamReader<Message>,
   report: (error: CockpitError) => void,
 ): () => void {
@@ -39,8 +41,10 @@ export function followStream<Message>(
     failures += 1;
   };
 
-  const explainThenReconnect = async (failed: WebSocket): Promise<void> => {
-    const error = await connection.explainFailedSocket(path);
+  const pathNow = typeof path === 'string' ? () => path : path;
+
+  const explainThenReconnect = async (failed: WebSocket, failedPath: string): Promise<void> => {
+    const error = await connection.explainFailedSocket(failedPath);
     // Stopped, or replaced by a socket with a new token: this failure is no longer the page's.
     if (stopped || socket !== failed) return;
     reconnectLater();
@@ -49,7 +53,8 @@ export function followStream<Message>(
   };
 
   function connect(): void {
-    const current = connection.openSocket(path);
+    const currentPath = pathNow();
+    const current = connection.openSocket(currentPath);
     socket = current;
     const isCurrent = (): boolean => !stopped && socket === current;
     let opened = false;
@@ -65,7 +70,7 @@ export function followStream<Message>(
     current.addEventListener('close', () => {
       if (!isCurrent()) return;
       if (opened) reconnectLater();
-      else void explainThenReconnect(current);
+      else void explainThenReconnect(current, currentPath);
     });
   }
 

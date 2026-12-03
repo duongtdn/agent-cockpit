@@ -407,6 +407,18 @@ describe('a launch whose agent never reports', () => {
     expect(access.revoked).toEqual([KEY]);
   });
 
+  it("is ended so though facts only the activity reads came: the record's text, an entry reached, a call's end", async () => {
+    const { result } = await launched();
+    hook('/message');
+    hook('/recorded-turn-end');
+    hook('/call-ended');
+
+    await vi.advanceTimersByTimeAsync(START_DEADLINE_MS);
+
+    await expect(result).rejects.toSatisfy((error) => isCockpitError(error, 'unobservable'));
+    expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'unobservable' });
+  });
+
   it('counts the wait from the start on the host, not from the run', async () => {
     const held = host.holdNextStart();
     const result = launch({ key: KEY, directory: DIRECTORY, prompt: 'Hi' });

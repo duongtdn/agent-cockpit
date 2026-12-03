@@ -316,3 +316,29 @@ describe('sessions.follow, across drops', () => {
     expect(() => stop()).not.toThrow();
   });
 });
+
+describe("a follow whose path moves with what it received (the activity's cursor)", () => {
+  it('asks the explaining request about the path of the attempt it made, not the first one', async () => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (url: string | URL) => {
+      asked.push(String(url));
+      return noTokenAnswer();
+    });
+    const stopActivity = client.activity.follow('explain-a', () => {});
+    const activity = FakeWebSocket.last();
+    activity.accept();
+    activity.deliver(JSON.stringify({ type: 'activity-opened', cursor: 'e1.4' }));
+    activity.drop();
+    await vi.advanceTimersByTimeAsync(FIRST_DELAY_MS);
+
+    await refuseHandshake();
+
+    expect(FakeWebSocket.last().url).toBe(
+      'ws://127.0.0.1:8765/cockpit/follow/activity?key=explain-a&after=e1.4',
+    );
+    expect(asked).toEqual([
+      'http://127.0.0.1:8765/cockpit/follow/activity?key=explain-a&after=e1.4',
+    ]);
+    stopActivity();
+  });
+});

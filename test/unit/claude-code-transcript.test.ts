@@ -115,29 +115,49 @@ function transcript(name: string): Buffer {
 }
 
 describe('the end of a command of the agent’s own, in a transcript', () => {
+  /** What the turn before a `/compact` tells: its prompt's entry, its text, its end's entry. */
+  const TURN_BEFORE = ['recorded', 'message', 'recorded'];
+
   it.each([
     // The command's output; `/context` writes no caveat.
-    ['launch-context', ['result']],
+    ['launch-context', [], ['result']],
     // The caveat, then the output.
-    ['launch-clear', ['caveat', 'result']],
-    ['launch-compact', ['caveat', 'result']],
+    ['launch-clear', [], ['caveat', 'result']],
+    ['launch-compact', [], ['caveat', 'result']],
     // The unknown command's own entry.
-    ['launch-nosuchcommand', ['result']],
-    ['compact-completes', ['caveat', 'result']],
-    ['compact-fails', ['caveat', 'result']],
+    ['launch-nosuchcommand', [], ['result']],
+    ['compact-completes', TURN_BEFORE, ['caveat', 'result']],
+    ['compact-fails', TURN_BEFORE, ['caveat', 'result']],
     // The caveat alone: no command name, no output.
-    ['compact-interrupted', ['caveat']],
-  ])('is read in %s, each entry told as the caveat or the result', (name, entries) => {
-    const { events } = eventsIn(transcript(name));
+    ['compact-interrupted', TURN_BEFORE, ['caveat']],
+  ])(
+    'is read in %s, each entry told as the caveat or the result, after the turn before it',
+    (name, before, entries) => {
+      const { events } = eventsIn(transcript(name));
 
-    expect(events.map((event) => event.type)).toEqual(entries.map(() => 'command-done'));
-    expect(events.map((event) => event.type === 'command-done' && event.entry)).toEqual(entries);
-  });
+      expect(events.map((event) => event.type)).toEqual([
+        ...before,
+        ...entries.map(() => 'command-done'),
+      ]);
+      expect(
+        events.flatMap((event) => (event.type === 'command-done' ? [event.entry] : [])),
+      ).toEqual(entries);
+    },
+  );
 
   it('tells when the agent recorded each entry, as the entry says', () => {
     const { events } = eventsIn(transcript('compact-interrupted'));
 
+    const turn = '29388b6e-53da-4269-94a9-1ebca27a3256';
     expect(events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn } },
+      {
+        type: 'message',
+        text: 'Something to compact.',
+        recordedAt: '2026-11-27T03:48:36.804Z',
+        turn,
+      },
+      { type: 'recorded', anchor: { turnEnd: true } },
       { type: 'command-done', entry: 'caveat', at: '2026-11-27T03:48:38.003Z' },
     ]);
   });
@@ -181,14 +201,150 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
       'an entry of the agent’s that quotes the tag inside',
       { type: 'system', subtype: 'local_command', content: 'see <local-command-stdout>' },
     ],
-    [
-      'an answer of the agent’s',
-      {
-        type: 'assistant',
-        message: { role: 'assistant', content: [{ type: 'text', text: '<local-command-caveat>' }] },
-      },
-    ],
   ])('is not read in %s', (_, entry) => {
     expect(eventsIn(Buffer.from(`${JSON.stringify(entry)}\n`)).events).toEqual([]);
+  });
+
+  it('is not read in an answer of the agent’s that opens with the tag: that is its message', () => {
+    const answer = {
+      type: 'assistant',
+      message: { role: 'assistant', content: [{ type: 'text', text: '<local-command-caveat>' }] },
+    };
+
+    expect(eventsIn(Buffer.from(`${JSON.stringify(answer)}\n`)).events).toEqual([
+      { type: 'message', text: '<local-command-caveat>' },
+    ]);
+  });
+});
+
+describe('what a transcript tells of a turn, in the order the agent recorded it', () => {
+  /** A kept transcript's entries, parsed. */
+  const entries = (name: string) =>
+    transcript(name)
+      .toString('utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  /** Entries written as lines, as the agent writes them. */
+  const written = (...each: readonly unknown[]) =>
+    Buffer.from(`${each.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+
+  it('tells the prompt’s entry, the text an interruption cut as far as it was written, when the agent recorded it, then the interruption, each in its turn', () => {
+    const [, , cut, marker] = entries('interrupted-mid-stream');
+    const message = cut?.message as { content: { text: string }[] };
+    const turn = 'ff7bf074-03df-481b-b593-067ed33fd54b';
+
+    expect(eventsIn(transcript('interrupted-mid-stream')).events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn } },
+      {
+        type: 'message',
+        text: message.content[0]?.text,
+        recordedAt: '2026-12-03T03:50:22.636Z',
+        turn,
+      },
+      { type: 'interrupted', at: marker?.timestamp, turn },
+    ]);
+    expect(message.content[0]?.text).toMatch(
+      /^Writing a long answer that will be cut\. .*Writing a long a$/,
+    );
+  });
+
+  it('tells every text of a turn, and the entries the hooks wait on: the prompt, each call, the end', () => {
+    const turn = '0209caf1-a1fc-44fd-b536-0dfb03def675';
+
+    expect(eventsIn(transcript('turn-with-calls')).events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn } },
+      {
+        type: 'message',
+        text: 'First text of the reply.',
+        recordedAt: '2026-12-03T05:23:17.640Z',
+        turn,
+      },
+      { type: 'recorded', anchor: { call: 'toolu_fake_1_1' } },
+      { type: 'message', text: 'Two tools now.', recordedAt: '2026-12-03T05:23:17.750Z', turn },
+      { type: 'recorded', anchor: { call: 'toolu_fake_2_1' } },
+      { type: 'recorded', anchor: { call: 'toolu_fake_2_2' } },
+      { type: 'message', text: 'The last text.', recordedAt: '2026-12-03T05:23:17.841Z', turn },
+      { type: 'recorded', anchor: { turnEnd: true } },
+    ]);
+  });
+
+  it('tells a failed turn’s end from the API error’s entry, and its text as no message', () => {
+    expect(eventsIn(transcript('turn-failed')).events).toEqual([
+      { type: 'recorded', anchor: { prompt: '82f2821e-a173-4a05-9b00-893bef56d738' } },
+      { type: 'recorded', anchor: { turnEnd: true } },
+    ]);
+  });
+
+  it('tells a text in the turn of the last user entry read, and in none before any', () => {
+    const [prompt, , , , toolResult] = entries('turn-with-calls');
+    const [, firstText] = entries('turn-with-calls');
+    const turn = '0209caf1-a1fc-44fd-b536-0dfb03def675';
+
+    const before = eventsIn(written(firstText)).events;
+    expect(before).toEqual([
+      { type: 'message', text: 'First text of the reply.', recordedAt: '2026-12-03T05:23:17.640Z' },
+    ]);
+    expect(before[0]).not.toHaveProperty('turn');
+
+    // The tool's result is a user entry of the same turn: a text after it stays in the turn.
+    expect(eventsIn(written(prompt, toolResult, firstText)).events.slice(1)).toEqual([
+      {
+        type: 'message',
+        text: 'First text of the reply.',
+        recordedAt: '2026-12-03T05:23:17.640Z',
+        turn,
+      },
+    ]);
+  });
+
+  it('keeps the turn across what is read in later rounds', () => {
+    const [prompt, firstText] = entries('turn-with-calls');
+    const reading = {};
+    eventsIn(written(prompt), reading);
+
+    expect(eventsIn(written(firstText), reading).events).toEqual([
+      {
+        type: 'message',
+        text: 'First text of the reply.',
+        recordedAt: '2026-12-03T05:23:17.640Z',
+        turn: '0209caf1-a1fc-44fd-b536-0dfb03def675',
+      },
+    ]);
+  });
+
+  it('tells the text of an entry that thinks before it writes, and not the thinking (derived: a thinking block added to a kept entry)', () => {
+    const [prompt, firstText] = entries('turn-with-calls');
+    const message = firstText?.message as { content: unknown[] };
+    const thinking = {
+      ...firstText,
+      message: {
+        ...message,
+        content: [
+          { type: 'thinking', thinking: 'Let me look first.', signature: '' },
+          ...message.content,
+        ],
+      },
+    };
+
+    expect(eventsIn(written(prompt, thinking)).events.slice(1)).toEqual([
+      {
+        type: 'message',
+        text: 'First text of the reply.',
+        recordedAt: '2026-12-03T05:23:17.640Z',
+        turn: '0209caf1-a1fc-44fd-b536-0dfb03def675',
+      },
+    ]);
+  });
+
+  it('tells no text for an interruption that cut none', () => {
+    const [prompt, reminder, , marker] = entries('interrupted-mid-stream');
+    const turn = 'ff7bf074-03df-481b-b593-067ed33fd54b';
+
+    expect(eventsIn(written(prompt, reminder, marker)).events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn } },
+      { type: 'interrupted', at: marker?.timestamp, turn },
+    ]);
   });
 });

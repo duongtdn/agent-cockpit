@@ -566,6 +566,21 @@ Nothing is published yet.
   review there, or asks for it later and ends its turn; a review given
   later goes through the app's own route, which sends it as a prompt,
   resuming an ended session. The guide's "The channel" is taught from it.
+- The activity stream. `cockpit.activity.follow(key, handler)` and the
+  client's `activity.follow(key, handler, snapshot?)` give each event of a
+  session's activity (`prompt` with its source, `message`, `tool-started`,
+  `tool-finished`, `ask-opened`, `ask-settled`, `channel-call`,
+  `task-started`, `task-finished`, `compacted`, `turn-ended`,
+  `interrupted`), each with its cursor; the cockpit holds the newest 1 MiB
+  of each key's events until the key is removed, a follow beginning with
+  them. The client reconnects after its last cursor: the events missed, or
+  a `gap` with an `ActivitySnapshot` when they were let go. Both entries
+  export the types `ActivityEvent`, `LiveActivityEvent`, `ActivityGap`,
+  `ActivitySnapshot` and `PromptSource`. The wire gains
+  `/follow/activity`. The events come in the agent's own order, a moment
+  after they happen (2 s at most); the agent's texts are read from its
+  transcript. `examples/jobs-console` shows each card's activity in a
+  pane.
 
 ### Not yet: refused or missing in this version
 
@@ -580,7 +595,7 @@ Nothing is published yet.
   wire, `unreachable` in the client). Such sessions are not listed as
   live: a restarted server lists the recorded keys `ended`.
 - `createCockpit` checks the platform and tmux, not Node's version.
-- The client has no `sessions.list()`; no activity events are built.
+- The client has no `sessions.list()`; activity has no history yet.
 - An ask pending when the server stops is not offered again after a
   restart: the agent keeps its dialog in the terminal. Nor is a channel
   request: the agent waits on its call until its own idle limit, and no

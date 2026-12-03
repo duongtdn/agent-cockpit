@@ -8,6 +8,7 @@ import type { AskingTask } from '../shared/ask.js';
 import type { BackgroundTask, TurnError } from '../shared/session.js';
 import { createAskReader } from './ask-reading.js';
 import { CLEARED, endsTheProcess, LAUNCH_SOURCES, startsAProcess } from './process-hooks.js';
+import { toolSummary } from './tool-summary.js';
 
 /** The events posted to the cockpit as HTTP hooks: every one the driver reads but `SessionStart`. */
 export const HTTP_HOOK_EVENTS: readonly string[] = [
@@ -61,6 +62,12 @@ const ERROR_KINDS: ReadonlyMap<unknown, TurnError['kind']> = new Map([
   ['rate_limit', 'rate-limit'],
 ]);
 
+/** What begins the prompt of a turn the agent began itself: a background task's notification. */
+const AGENTS_OWN_PROMPT = '<task-notification>';
+
+/** The triggers of a compaction the agent names. */
+const COMPACTION_TRIGGERS: readonly unknown[] = ['manual', 'auto'];
+
 /** Reads a hook request of one of a driver's sessions as the core's events. */
 export type HookReader = (request: HookRequest) => HookOutcome;
 
@@ -101,17 +108,22 @@ export function createHookReader(): HookReader {
       return NOTHING;
     }
     if (agentId !== undefined) {
-      const compactionFailed = name === 'StopFailure' && !tasksOf(key).has(agentId as string);
+      const known = tasksOf(key).has(agentId as string);
+      const compactionFailed = name === 'StopFailure' && !known;
       if (compactionFailed) return { events: [{ type: 'compaction-ended' }] };
       if (!isText(agentId))
-        return name === 'SubagentStop' ? { events: taskFinished(agentId) } : NOTHING;
+        return name === 'SubagentStop' ? { events: taskFinished(agentId, body) } : NOTHING;
       const task = taskOf(agentId, body);
       // Read for its asks first, a SubagentStop too: the reader forgets the task's turn then.
       const read = readAsks(key, body, task);
-      if (name === 'SubagentStop') return { events: taskFinished(agentId) };
-      // A task's call started: what a channel request of it is told apart from the session's own by.
-      const started = name === 'PreToolUse' ? callStarted(body.tool_use_id, task) : [];
-      return { ...read, events: [...started, ...read.events] };
+      if (name === 'SubagentStop') {
+        // The agent's own helpers (a compaction's) start with no SubagentStart and name no type.
+        const helper = !known && task.type === '';
+        return { events: helper ? [] : taskFinished(agentId, body) };
+      }
+      // A task's call started and ended: what a channel request of it is told apart from the
+      // session's own by, and what its activity leaves out.
+      return { ...read, events: [...callOfATask(body, task), ...read.events] };
     }
     if (startsAProcess(body) || endsTheProcess(body)) tasksBySession.delete(key);
     const { events, ask } = readAsks(key, body);
@@ -133,11 +145,13 @@ function eventsOf(payload: Record<string, unknown>): DriverEvent[] {
         ...conversation(payload.session_id),
       ];
     case 'UserPromptSubmit':
-      return [promptTaken(payload.prompt)];
+      return [promptTaken(payload.prompt, payload.prompt_id)];
     case 'PreToolUse':
-      return [{ type: 'working' }, ...callStarted(payload.tool_use_id)];
+      return [{ type: 'working' }, ...callStarted(payload)];
     case 'PostToolUse':
-      return [{ type: 'working' }, ...backgroundAgentStarted(payload)];
+      return [{ type: 'working' }, ...backgroundAgentStarted(payload), ...callEnded(payload)];
+    case 'PostToolUseFailure':
+      return callEnded(payload);
     case 'Stop':
       return [turnEnded(payload.last_assistant_message), ...tasks(payload.background_tasks)];
     case 'StopFailure':
@@ -145,7 +159,7 @@ function eventsOf(payload: Record<string, unknown>): DriverEvent[] {
     case 'PreCompact':
       return [{ type: 'compaction-began' }];
     case 'PostCompact':
-      return [{ type: 'compaction-ended' }];
+      return [compactionEnded(payload.trigger)];
     case 'SessionEnd':
       return ending(payload.reason);
     default:
@@ -161,9 +175,23 @@ function conversation(id: unknown): DriverEvent[] {
   return isText(id) ? [{ type: 'conversation', conversationId: id }] : [];
 }
 
-/** A prompt taken, with its text when the payload carries it: what confirms a typed prompt. */
-function promptTaken(prompt: unknown): DriverEvent {
-  return typeof prompt === 'string' ? { type: 'prompt-taken', prompt } : { type: 'prompt-taken' };
+/**
+ * A prompt taken, with its text when the payload carries it (what confirms
+ * a typed prompt), the agent's id of the turn it opens, and whether the
+ * agent began it itself.
+ */
+function promptTaken(prompt: unknown, turn: unknown): DriverEvent {
+  const ofTurn = isText(turn) ? { turn } : {};
+  if (typeof prompt !== 'string') return { type: 'prompt-taken', ...ofTurn };
+  const byAgent = prompt.startsWith(AGENTS_OWN_PROMPT) ? { byAgent: true as const } : {};
+  return { type: 'prompt-taken', prompt, ...ofTurn, ...byAgent };
+}
+
+/** The compaction ended: done, with its trigger, when `PostCompact` names one. */
+function compactionEnded(trigger: unknown): DriverEvent {
+  return COMPACTION_TRIGGERS.includes(trigger)
+    ? { type: 'compaction-ended', done: { trigger: trigger as 'manual' | 'auto' } }
+    : { type: 'compaction-ended' };
 }
 
 function turnEnded(lastMessage: unknown): DriverEvent {
@@ -218,14 +246,62 @@ function backgroundAgentStarted(payload: Record<string, unknown>): DriverEvent[]
   }));
 }
 
-/** A call started, by the agent's own id of it, of a background task's or the session's own; none without an id. */
-function callStarted(ref: unknown, task?: AskingTask): DriverEvent[] {
-  if (!isText(ref)) return [];
-  return [task === undefined ? { type: 'call-started', ref } : { type: 'call-started', ref, task }];
+/** A background task's call started or ended, as the session's would be told, with its task. */
+function callOfATask(payload: Record<string, unknown>, task: AskingTask): DriverEvent[] {
+  switch (payload.hook_event_name) {
+    case 'PreToolUse':
+      return callStarted(payload, task);
+    case 'PostToolUse':
+    case 'PostToolUseFailure':
+      return callEnded(payload, task);
+    default:
+      return [];
+  }
 }
 
-function taskFinished(id: unknown): DriverEvent[] {
-  return isText(id) ? [{ type: 'task-finished', id }] : [];
+/**
+ * A call started, by the agent's own id of it, its tool and one line on
+ * what it does, of a background task's or the session's own; none without
+ * an id.
+ */
+function callStarted(payload: Record<string, unknown>, task?: AskingTask): DriverEvent[] {
+  const { tool_use_id: ref, tool_name: tool, tool_input: input } = payload;
+  if (!isText(ref)) return [];
+  const name = isText(tool) ? tool : '';
+  const summary = toolSummary(name, isRecord(input) ? input : {});
+  return [
+    { type: 'call-started', ref, tool: name, summary, ...(task === undefined ? {} : { task }) },
+  ];
+}
+
+/**
+ * A call ended, run (`PostToolUse`) or failed (`PostToolUseFailure`, with
+ * the agent's error), with how long it ran when the agent says; none
+ * without an id.
+ */
+function callEnded(payload: Record<string, unknown>, task?: AskingTask): DriverEvent[] {
+  const { tool_use_id: ref, duration_ms: duration, error } = payload;
+  if (!isText(ref)) return [];
+  const failed = payload.hook_event_name === 'PostToolUseFailure';
+  return [
+    {
+      type: 'call-ended',
+      ref,
+      outcome: failed ? 'failed' : 'done',
+      ...(failed && typeof error === 'string' ? { error } : {}),
+      ...(typeof duration === 'number' && Number.isFinite(duration)
+        ? { durationMs: duration }
+        : {}),
+      ...(task === undefined ? {} : { task }),
+    },
+  ];
+}
+
+/** A task finished, with its last message when the agent gave one. */
+function taskFinished(id: unknown, payload: Record<string, unknown>): DriverEvent[] {
+  if (!isText(id)) return [];
+  const { last_assistant_message: lastMessage } = payload;
+  return [{ type: 'task-finished', id, ...(isText(lastMessage) ? { lastMessage } : {}) }];
 }
 
 function ending(reason: unknown): DriverEvent[] {

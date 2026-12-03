@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PROJECTS_FOLDER } from '../transcript-files.ts';
@@ -21,14 +22,18 @@ export function transcriptPathFor(configFolder: string, cwd: string, sessionId: 
   );
 }
 
-/** The file a conversation is written to, an entry a line. */
+/** The file a conversation is written to, an entry a line, in the shapes Claude Code writes. */
 export interface Transcript {
-  /** Records a prompt that was taken. */
-  recordPrompt(prompt: string): void;
-  /** Records a text the agent answered. */
-  recordReply(text: string): void;
+  /** Records a prompt that was taken, with the id of the turn it opens. */
+  recordPrompt(prompt: string, promptId: unknown): void;
+  /** Records a call the agent made: its `tool_use`. */
+  recordCall(id: unknown, tool: string, input: unknown): void;
+  /** Records a text the agent wrote. */
+  recordText(text: string): void;
+  /** Records the turn's end, as the agent does once its `Stop` hooks ran. */
+  recordTurnEnd(): void;
   /** Records that the person interrupted the turn while a call was open, as no hook tells. */
-  recordInterruption(): void;
+  recordInterruption(promptId: unknown): void;
 }
 
 /** What Claude Code writes when a person interrupts a turn while a tool call is open. */
@@ -37,26 +42,36 @@ const INTERRUPTED_FOR_TOOL_USE = '[Request interrupted by user for tool use]';
 /**
  * Opens a conversation's transcript for writing. The file appears with its
  * first entry, as Claude Code's does with the first prompt: a conversation
- * that took one is kept, and can be resumed.
+ * that took one is kept, and can be resumed. Each entry has the fields the
+ * kept transcripts of the pinned agent show that the driver reads.
  *
  * @param path - The file's path.
  * @param sessionId - The conversation's id, which each entry carries.
  */
 export function openTranscript(path: string, sessionId: string): Transcript {
-  function record(type: 'user' | 'assistant', content: unknown): void {
+  function record(entry: Record<string, unknown>): void {
     mkdirSync(dirname(path), { recursive: true });
-    const entry = {
-      type,
+    const written = {
+      ...entry,
+      uuid: randomUUID(),
       sessionId,
       timestamp: new Date().toISOString(),
-      message: { role: type, content },
     };
-    appendFileSync(path, `${JSON.stringify(entry)}\n`);
+    appendFileSync(path, `${JSON.stringify(written)}\n`);
   }
+  const ofTheUser = (content: unknown, more: Record<string, unknown>) =>
+    record({ type: 'user', ...more, message: { role: 'user', content } });
+  const ofTheAgent = (block: Record<string, unknown>) =>
+    record({ type: 'assistant', message: { role: 'assistant', content: [block] } });
 
   return {
-    recordPrompt: (prompt) => record('user', prompt),
-    recordReply: (text) => record('assistant', [{ type: 'text', text }]),
-    recordInterruption: () => record('user', [{ type: 'text', text: INTERRUPTED_FOR_TOOL_USE }]),
+    recordPrompt: (prompt, promptId) =>
+      ofTheUser(prompt, { promptId, promptSource: 'typed', origin: { kind: 'human' } }),
+    recordCall: (id, name, input) => ofTheAgent({ type: 'tool_use', id, name, input }),
+    recordText: (text) => ofTheAgent({ type: 'text', text }),
+    recordTurnEnd: () =>
+      record({ type: 'system', subtype: 'stop_hook_summary', hookCount: 1, hookErrors: [] }),
+    recordInterruption: (promptId) =>
+      ofTheUser([{ type: 'text', text: INTERRUPTED_FOR_TOOL_USE }], { promptId }),
   };
 }

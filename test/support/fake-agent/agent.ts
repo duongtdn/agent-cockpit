@@ -131,25 +131,31 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
     await hooks.fire(payload);
   }
 
-  /** Takes the prompt, and gives the prompt's id, which every hook of its turn carries. */
+  /**
+   * Takes the prompt, and gives the prompt's id, which every hook of its
+   * turn carries. Its entry is written once its hook was posted, as the
+   * agent records a moment behind its hooks.
+   */
   async function takePrompt(prompt: string): Promise<unknown> {
-    // Written first: a conversation that took a prompt is kept, however soon the process is killed.
-    transcript.recordPrompt(prompt);
     const submitted: Record<string, unknown> = {
       ...recorded('UserPromptSubmit', OF_THE_SESSION),
       prompt,
     };
     await fire(submitted);
+    transcript.recordPrompt(prompt, submitted.prompt_id);
     return submitted.prompt_id;
   }
 
   async function turn(prompt: string, step: TurnStep): Promise<void> {
     const promptId = await takePrompt(prompt);
     for (const call of step.asks ?? []) {
-      if ((await ask(hooksOfCall(call, promptId))) === 'interrupted') return;
+      if ((await ask(hooksOfCall(call, promptId), promptId)) === 'interrupted') return;
     }
-    transcript.recordReply(step.reply);
+    // Each whole in one entry: the real agent writes a text block once it ends.
+    for (const text of step.texts ?? []) transcript.recordText(text);
+    transcript.recordText(step.reply);
     await fire({ ...recorded('Stop', STOP_WITH_NO_TASK), last_assistant_message: step.reply });
+    transcript.recordTurnEnd();
   }
 
   /**
@@ -176,7 +182,10 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
       });
     };
     return {
-      before: () => fire(before),
+      before: async () => {
+        await fire(before);
+        transcript.recordCall(tool_use_id, call.tool, call.input);
+      },
       permission: () => ofThisCall('PermissionRequest'),
       ran: async () => {
         await fire({ ...ofThisCall('PostToolUse'), tool_use_id });
@@ -189,17 +198,17 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
   }
 
   /** Asks for a call and follows the answer, the hook's or the person's in the terminal. */
-  async function ask(hooksOf: CallHooks): Promise<AskOutcome> {
+  async function ask(hooksOf: CallHooks, promptId: unknown): Promise<AskOutcome> {
     await hooksOf.before();
     const letGo = new AbortController();
     const holding = hooks.fire(hooksOf.permission(), letGo.signal);
     const first = await firstAnswer(holding);
-    if (first.by === 'hook') return followDecision(first.decision, hooksOf);
+    if (first.by === 'hook') return followDecision(first.decision, hooksOf, promptId);
     switch (first.answer) {
       case 'esc':
         letGo.abort();
         await holding;
-        return interrupted();
+        return interrupted(promptId);
       case 'yes':
         await hooksOf.ran();
         return 'went-on';
@@ -212,9 +221,10 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
   async function followDecision(
     decision: PermissionDecision,
     hooksOf: CallHooks,
+    promptId: unknown,
   ): Promise<AskOutcome> {
     if (decision.behavior === 'allow') await hooksOf.ran();
-    else if (decision.interrupt === true) return interrupted();
+    else if (decision.interrupt === true) return interrupted(promptId);
     else await hooksOf.denied(decision.message);
     return 'went-on';
   }
@@ -244,8 +254,8 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
     }
   }
 
-  function interrupted(): AskOutcome {
-    transcript.recordInterruption();
+  function interrupted(promptId: unknown): AskOutcome {
+    transcript.recordInterruption(promptId);
     return 'interrupted';
   }
 

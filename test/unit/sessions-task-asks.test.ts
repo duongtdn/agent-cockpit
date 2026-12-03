@@ -879,6 +879,24 @@ describe("an interrupt of a session beside a background task's ask", () => {
     expect(pendingAsk(task.id)?.answerable).toBe('terminal');
   });
 
+  it('holds for the app a task’s ask opened with a terminal attached while a send’s keys are being pressed; hands it over once the typing is over', async () => {
+    await idleSession();
+    host.show(KEY, stubScreen('input-box'));
+    const pressed = host.holdNextSendKeys();
+    const sending = sessions.send(KEY, 'Go on.');
+    sending.catch(() => {});
+    await settle();
+
+    const task = await taskAsked('call-t', { attached: 1 });
+    expect(pendingAsk(task.id)?.answerable).toBe('app');
+    pressed.open();
+    // The ask made the session wait: the typing stops there, its keys over.
+    await sending.catch(() => {});
+    await settle();
+
+    expect(pendingAsk(task.id)?.answerable).toBe('terminal');
+  });
+
   it('hands nothing over between the two presses of closing an own form; the second press goes in; handed over after', async () => {
     await busySession();
     ownElicitedInTerminal('el-1');

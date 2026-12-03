@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { LiveActivityEvent } from '../shared/activity.js';
 import type { Ask, AskAnswer, AskSettled } from '../shared/ask.js';
 import type { ChannelMembers, ChannelMembersOf } from '../shared/channel.js';
 import type { ChannelShape } from '../shared/channel-shape.js';
@@ -16,6 +17,7 @@ import type {
   SendResult,
   Session,
 } from '../shared/session.js';
+import { createActivity } from './activity/activity.js';
 import { openAgentListener } from './agent-listener/agent-listener.js';
 import {
   type AgentStatus,
@@ -365,6 +367,23 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
      */
     on(event: 'settled', handler: (settled: AskSettled) => void): () => void;
   };
+  /** What each session does, told as events: its prompts, messages, tool calls, asks, tasks and turns. */
+  readonly activity: {
+    /**
+     * Follows one key's activity: the handler gets each event the cockpit
+     * holds of the key (the newest 1 MiB of them, oldest first), then each
+     * new one; never a gap. A key with no session is followed all the
+     * same, and a follow goes on across the key's later sessions. The
+     * events held of a key are let go when it is removed.
+     *
+     * @param key - The key followed.
+     * @param handler - Receives each event, with its cursor; what it
+     * throws goes to `console.error`, and it stays subscribed.
+     * @returns A function that stops following.
+     * @throws `TypeError` for a text that is no session key.
+     */
+    follow(key: string, handler: (event: LiveActivityEvent) => void): () => void;
+  };
   /**
    * The app's channel, as its declaration types it: every call the agents
    * make (`on`), the requests pending and new (`follow`, with each
@@ -574,6 +593,14 @@ async function openCockpit(
       clock: () => new Date(),
       answerIssues: answerRulesOf(checked.driver, checked.authorize),
     });
+    // The sessions and their units are made after it: it reads them once they exist.
+    const read: { sessions?: Sessions; units?: { list(): readonly Session[] } } = {};
+    const activity = createActivity({
+      session: (key) => read.units?.list().find((each) => each.key === key),
+      conversationOf: (key) => read.sessions?.conversationOf(key),
+      asks,
+      ...(channels === undefined ? {} : { channel: channels }),
+    });
     const sessions = createSessions({
       host,
       driver: checked.driver,
@@ -591,8 +618,10 @@ async function openCockpit(
       asks,
       elicitations: checked.elicitations,
       ...(channels === undefined ? {} : { channel: channels }),
+      activity,
     });
     receiver.sessions = sessions;
+    read.sessions = sessions;
     channels?.bind(sessions);
     const channel: UntypedChannelMembers = channels ?? noChannel();
     const jobs = new Map<string, Job>(checked.jobs.map((job) => [job.id, job]));
@@ -609,6 +638,7 @@ async function openCockpit(
       folders: folder.sessions,
       ...unitsOfWorkLimits(checked),
     });
+    read.units = units;
     const descriptions = checked.jobs.map(describeJob);
     const operations = {
       run: (jobId: string, args: unknown, options?: RunOptions): Promise<RunResult> =>
@@ -636,6 +666,7 @@ async function openCockpit(
       sessions: units,
       asks,
       channel: channels ?? NO_FOLLOWED_CHANNEL,
+      activity,
       terminals: {
         attach: (key, size) => sessions.attach(key, size),
         isLive: (key) => host.isLive(key),
@@ -663,6 +694,7 @@ async function openCockpit(
         answer: (id, answer) => asks.answer(id, answer),
         on: (event, handler) => asks.on(event, handler),
       },
+      activity: { follow: (key, handler) => activity.follow(key, handler) },
       // Typed by the declaration only here: the core holds them by name and value.
       channel: channel as unknown as ChannelMembers<ChannelShape>,
       link: (pageUrl) => linkTo(pageUrl, appToken.value),
@@ -683,6 +715,7 @@ async function openCockpit(
           const unitsClosed = units.close();
           asks.close();
           channels?.close();
+          activity.close();
           // A renewal under way writes the token's file: it ends before the lock is released.
           await renewing;
           await handler.close();
