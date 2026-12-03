@@ -38,6 +38,7 @@ import {
   type PermissionRules,
 } from './options.js';
 import { personsFolderIssues, personsStartUpFiles } from './persons-files.js';
+import { readRecord } from './record-reading.js';
 import { sandboxChecker } from './sandbox-check.js';
 import { readInputBox, readScreen, SCREEN_STATE_SIGNS } from './screen-reading.js';
 import { settingsDocument } from './settings-document.js';
@@ -295,6 +296,7 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     follow: (conversation, report) =>
       followTranscript({ ...lookupOf(conversation), isNew: conversation.isNew }, report).stop,
     canResume: (conversation) => keepsConversation(lookupOf(conversation)),
+    readRecord: (conversation, options) => readRecord(lookupOf(conversation), options),
   };
 }
 

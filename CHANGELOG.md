@@ -581,6 +581,26 @@ Nothing is published yet.
   after they happen (2 s at most); the agent's texts are read from its
   transcript. `examples/jobs-console` shows each card's activity in a
   pane.
+- The activity's history: `cockpit.activity.history(key, options?)` and
+  the client's `activity.history(key, options?)` read a page of a key's
+  history from the agent's own record of its conversations, the same
+  events a follow gives, in the same order, newest page first (256 KiB
+  at most, `before` reaching the next older one). `before` takes a live
+  cursor (an event's, a snapshot's, a gap's): the page holds what the
+  stream told through it, so a page joins its follow with nothing told
+  twice. `conversation` reads one conversation alone, `task` a background
+  task's own activity. A `conversation-began` event, live and in history,
+  tells each move of a key to a new conversation with its reason
+  (`fresh`, `fresh-on-request`, `conversation-gone`, `cleared`); a
+  history item `conversation-gone` stands for a conversation the agent no
+  longer keeps. Every follow, the server's and the client's, gives the
+  snapshot as each connection opens, the first included, with the
+  `cursor` its events follow. Both entries export the types
+  `ActivityHistoryOptions`, `ActivityPage`, `HistoryItem`,
+  `ConversationBegan`, `ConversationGone` and `ConversationReason`. The
+  wire gains `/activity/history`. `examples/jobs-console` reads a card's
+  history into its pane, and older pages on demand.
+- The client's `sessions.list()`: the sessions, once, as the server's.
 
 ### Not yet: refused or missing in this version
 
@@ -595,7 +615,6 @@ Nothing is published yet.
   wire, `unreachable` in the client). Such sessions are not listed as
   live: a restarted server lists the recorded keys `ended`.
 - `createCockpit` checks the platform and tmux, not Node's version.
-- The client has no `sessions.list()`; activity has no history yet.
 - An ask pending when the server stops is not offered again after a
   restart: the agent keeps its dialog in the terminal. Nor is a channel
   request: the agent waits on its call until its own idle limit, and no

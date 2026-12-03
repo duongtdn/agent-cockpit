@@ -1,4 +1,5 @@
 import {
+  ACTIVITY_HISTORY_PATH,
   ASKS_ANSWER_PATH,
   CHANNEL_RESPOND_PATH,
   END_PATH,
@@ -28,6 +29,7 @@ type OperationRoute =
   | 'jobs'
   | 'options'
   | 'sessions'
+  | 'history'
   | 'answer'
   | 'respond';
 
@@ -67,6 +69,7 @@ const REQUEST_PATHS: Readonly<Record<string, { method: string; route: OperationR
   [JOBS_PATH]: { method: 'GET', route: 'jobs' },
   [OPTIONS_PATH]: { method: 'POST', route: 'options' },
   [SESSIONS_PATH]: { method: 'GET', route: 'sessions' },
+  [ACTIVITY_HISTORY_PATH]: { method: 'POST', route: 'history' },
   [ASKS_ANSWER_PATH]: { method: 'POST', route: 'answer' },
   [CHANNEL_RESPOND_PATH]: { method: 'POST', route: 'respond' },
 };

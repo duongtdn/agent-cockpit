@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   ACTIVITY_BUFFER_BYTES,
+  type ActivityPresent,
   type ActivityStream,
   createActivityStream,
 } from '../../src/server/activity/stream.ts';
@@ -47,8 +48,13 @@ function texts(events: readonly LiveActivityEvent[]): string[] {
   return events.map((event) => (event.type === 'message' ? event.text : event.type));
 }
 
-function snapshotOf(key: string): ActivitySnapshot {
+function snapshotOf(key: string): ActivityPresent {
   return { key, at: AT, asks: [], requests: [] };
+}
+
+/** The snapshot a connection opens with: where the key stands, and the place its events follow. */
+function snapshotAt(key: string, cursor: string): ActivitySnapshot {
+  return { ...snapshotOf(key), cursor };
 }
 
 /** Connects to a key's stream as the wire does, the messages kept in order. */
@@ -127,7 +133,7 @@ describe('the bound of a key’s buffer', () => {
 });
 
 describe('a first connection, with no cursor', () => {
-  it("opens with the place before the key's oldest event held, then gives the held events oldest first, then each new one; no snapshot, no gap", () => {
+  it("opens with the place before the key's oldest event held, and the snapshot at that place, then gives the held events oldest first, then each new one; no gap", () => {
     append('a', 'j');
     append('b', 'k');
     append('c', 'j');
@@ -135,7 +141,11 @@ describe('a first connection, with no cursor', () => {
     const later = append('d', 'k');
 
     expect(messages).toEqual([
-      { type: 'activity-opened', cursor: `${stream.epoch}.0` },
+      {
+        type: 'activity-opened',
+        cursor: `${stream.epoch}.0`,
+        snapshot: snapshotAt('k', `${stream.epoch}.0`),
+      },
       { type: 'activity', event: stream.held('k')[0] },
       { type: 'activity', event: later },
     ]);
@@ -148,11 +158,17 @@ describe('a first connection, with no cursor', () => {
     append('last');
     const { messages } = connect('k');
 
-    expect(quiet[0]).toEqual({ type: 'activity-opened', cursor: `${stream.epoch}.1` });
+    expect(quiet[0]).toEqual({
+      type: 'activity-opened',
+      cursor: `${stream.epoch}.1`,
+      snapshot: snapshotAt('k', `${stream.epoch}.1`),
+    });
     expect(stream.droppedUpTo('k')).toBeGreaterThan(0);
+    const from = `${stream.epoch}.${stream.droppedUpTo('k')}`;
     expect(messages[0]).toEqual({
       type: 'activity-opened',
-      cursor: `${stream.epoch}.${stream.droppedUpTo('k')}`,
+      cursor: from,
+      snapshot: snapshotAt('k', from),
     });
     expect(
       messages.slice(1).map((sent) => sent.type === 'activity' && sent.event.type),
@@ -181,7 +197,11 @@ describe('a reconnection, with the last cursor received', () => {
     const [opened, ...rest] = messages;
     const events = rest.map((sent) => (sent.type === 'activity' ? sent.event : undefined));
     const gap = events[0]?.type === 'gap';
-    expect(opened).toEqual({ type: 'activity-opened', cursor: after, snapshot: snapshotOf('k') });
+    expect(opened).toEqual({
+      type: 'activity-opened',
+      cursor: after,
+      snapshot: snapshotAt('k', gap ? newest : after),
+    });
     if (gap) {
       expect(events[0]?.cursor).toBe(newest);
       return 'gap';
@@ -254,7 +274,7 @@ describe('a reconnection, with the last cursor received', () => {
           key: 'k',
           at: expect.any(String),
           cursor: `${stream.epoch}.6`,
-          snapshot: snapshotOf('k'),
+          snapshot: snapshotAt('k', `${stream.epoch}.6`),
         },
       },
       { type: 'activity', event: later },

@@ -19,13 +19,16 @@ const KEY = 'explain-a';
 const EPOCH = 'q7f3';
 const BASE = 'ws://127.0.0.1:8765/cockpit/follow/activity';
 
-const snapshot: ActivitySnapshot = {
+/** The key's snapshot at a place of the stream: every opening carries one. */
+const snapshotAt = (place: number): ActivitySnapshot => ({
   key: KEY,
   at: '2026-12-03T10:00:00.000Z',
   session: { key: KEY, state: 'busy', since: '2026-12-03T09:59:00.000Z' },
   asks: [],
   requests: [],
-};
+  cursor: `${EPOCH}.${place}`,
+});
+const snapshot = snapshotAt(40);
 
 /** An event of the key's at a place of the stream. */
 function event(place: number, text = `text ${place}`): LiveActivityEvent {
@@ -39,11 +42,11 @@ function event(place: number, text = `text ${place}`): LiveActivityEvent {
   };
 }
 
-const opened = (place: number, withSnapshot?: ActivitySnapshot) =>
+const opened = (place: number) =>
   JSON.stringify({
     type: 'activity-opened',
     cursor: `${EPOCH}.${place}`,
-    ...(withSnapshot === undefined ? {} : { snapshot: withSnapshot }),
+    snapshot: snapshotAt(place),
   });
 const told = (each: LiveActivityEvent | object) =>
   JSON.stringify({ type: 'activity', event: each });
@@ -83,7 +86,7 @@ function follow(withSnapshot = true): void {
         events.push(each);
         given.push(each.type === 'message' ? each.text : each.type);
       },
-      withSnapshot ? (taken) => given.push(`snapshot ${taken.key}`) : undefined,
+      withSnapshot ? (taken) => given.push(`snapshot ${taken.cursor}`) : undefined,
     ),
   );
 }
@@ -107,15 +110,15 @@ describe('activity.follow', () => {
     ]);
   });
 
-  it('gives each event as sent, its cursor included; not the opening; no snapshot on a first connection', () => {
+  it("gives a first connection's snapshot, at the place before its oldest event, before any event; then each event as sent, its cursor included", () => {
     follow();
     FakeWebSocket.last().accept();
-    FakeWebSocket.last().deliver(opened(1));
+    FakeWebSocket.last().deliver(opened(0));
     FakeWebSocket.last().deliver(told(event(1)));
     FakeWebSocket.last().deliver(told(event(2)));
 
     expect(events).toEqual([event(1), event(2)]);
-    expect(given).toEqual(['text 1', 'text 2']);
+    expect(given).toEqual([`snapshot ${EPOCH}.0`, 'text 1', 'text 2']);
   });
 
   it('reconnects after a drop with the last event’s cursor', async () => {
@@ -136,8 +139,14 @@ describe('activity.follow', () => {
 
     const next = await dropAndReconnect();
     next.accept();
-    const gap = { type: 'gap', key: KEY, at: snapshot.at, cursor: `${EPOCH}.9`, snapshot };
-    next.deliver(opened(9, snapshot));
+    const gap = {
+      type: 'gap',
+      key: KEY,
+      at: snapshot.at,
+      cursor: `${EPOCH}.9`,
+      snapshot: snapshotAt(9),
+    };
+    next.deliver(opened(9));
     next.deliver(told(gap));
 
     expect(next.url).toBe(`${BASE}?key=${KEY}&after=${EPOCH}.7`);
@@ -152,11 +161,17 @@ describe('activity.follow', () => {
 
     const next = await dropAndReconnect();
     next.accept();
-    next.deliver(opened(3, snapshot));
+    next.deliver(opened(1));
     next.deliver(told(event(2)));
     next.deliver(told(event(3)));
 
-    expect(given).toEqual(['text 1', `snapshot ${KEY}`, 'text 2', 'text 3']);
+    expect(given).toEqual([
+      `snapshot ${EPOCH}.1`,
+      'text 1',
+      `snapshot ${EPOCH}.1`,
+      'text 2',
+      'text 3',
+    ]);
   });
 
   it('gives a gap’s snapshot, then the gap; the next reconnection is after the gap’s cursor', async () => {
@@ -166,11 +181,11 @@ describe('activity.follow', () => {
 
     const next = await dropAndReconnect();
     next.accept();
-    next.deliver(opened(40, snapshot));
+    next.deliver(opened(40));
     next.deliver(told({ type: 'gap', key: KEY, at: snapshot.at, cursor: `${EPOCH}.40`, snapshot }));
     const third = await dropAndReconnect();
 
-    expect(given).toEqual([`snapshot ${KEY}`, 'gap']);
+    expect(given).toEqual([`snapshot ${EPOCH}.1`, `snapshot ${EPOCH}.40`, 'gap']);
     expect(third.url).toBe(`${BASE}?key=${KEY}&after=${EPOCH}.40`);
   });
 
@@ -181,7 +196,7 @@ describe('activity.follow', () => {
 
     const next = await dropAndReconnect();
     next.accept();
-    next.deliver(opened(40, snapshot));
+    next.deliver(opened(40));
     next.deliver(told({ type: 'gap', key: KEY, at: snapshot.at, cursor: `${EPOCH}.40`, snapshot }));
 
     expect(events).toEqual([
@@ -246,11 +261,17 @@ describe('activity.follow', () => {
     FakeWebSocket.last().deliver(told(event(1)));
     const next = await dropAndReconnect();
     next.accept();
-    next.deliver(opened(2, snapshot));
+    next.deliver(opened(2));
     next.deliver(told(event(2)));
 
     expect(given).toEqual(['text 1', 'text 2']);
-    expect(logged.mock.calls.map(([, thrown]) => thrown)).toEqual([failure, failure, failure]);
+    // Each opening's snapshot and each event: the first connection's snapshot is given too.
+    expect(logged.mock.calls.map(([, thrown]) => thrown)).toEqual([
+      failure,
+      failure,
+      failure,
+      failure,
+    ]);
     expect(errors).toEqual([]);
   });
 

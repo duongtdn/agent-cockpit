@@ -1,11 +1,12 @@
 import type {
   ActivityEvent,
   ChannelCallEvent,
+  ConversationReason,
   PromptSource,
   ToolFinishedEvent,
 } from '../../shared/activity.js';
 import type { Ask, AskSettled } from '../../shared/ask.js';
-import type { BackgroundTask, TurnError } from '../../shared/session.js';
+import type { BackgroundTask, HistoryEntry, TurnError } from '../../shared/session.js';
 import type { DriverEvent } from '../driver.js';
 import type { ChannelRecord } from '../sessions/session-channels.js';
 
@@ -15,11 +16,53 @@ import type { ChannelRecord } from '../sessions/session-channels.js';
  * channel).
  */
 export type ActivityFact =
-  | DriverEvent
+  | Exclude<DriverEvent, { readonly type: 'conversation' }>
+  | {
+      /** The agent works in a conversation; with the note of the launch that began it, when one did. */
+      readonly type: 'conversation';
+      readonly conversationId: string;
+      readonly began?: ConversationBeginning;
+    }
   | { readonly type: 'prompt-withdrawn' }
   | { readonly type: 'ask-opened'; readonly ask: Ask }
   | { readonly type: 'ask-closed'; readonly settled: AskSettled }
-  | { readonly type: 'channel-record'; readonly record: ChannelRecord };
+  | { readonly type: 'channel-record'; readonly record: ChannelRecord }
+  | { readonly type: 'session-ended' };
+
+/**
+ * What a launch in a new conversation notes of it, before its agent runs:
+ * the conversation it leaves, when the key had one, and the history entry
+ * it records for the new one (its reason, when it gives one, and its time).
+ */
+export interface ConversationBeginning {
+  /** The conversation the key worked in before: its live session's, else its record's. */
+  readonly left?: string;
+  /** Why the launch began a new conversation; none for the key's first. */
+  readonly reason?: HistoryEntry['reason'];
+  /** When the run or the open that launched it was asked, an ISO 8601 time. */
+  readonly at: string;
+}
+
+/**
+ * Why a conversation of a key began, from the first history entry the
+ * key's record keeps of it: a start gives its reason (every start but the
+ * key's first carries one); none, or a first entry that resumed or sent
+ * to it (the conversation was taken up after the agent moved to it), is
+ * the agent's own move.
+ *
+ * @param entry - The first history entry in the conversation, if any.
+ * @returns The reason.
+ */
+export function reasonOf(
+  entry: Pick<HistoryEntry, 'action' | 'reason'> | undefined,
+): ConversationReason {
+  if (entry?.action !== 'started') return 'cleared';
+  const { reason } = entry;
+  return reason === undefined || reason === 'settings-changed' ? 'fresh' : reason;
+}
+
+/** A prompt taken, as the mapping is given it. */
+export type PromptTakenFact = Extract<ActivityFact, { type: 'prompt-taken' }>;
 
 /**
  * Maps one key's facts to its activity events, in order: each fact with the
@@ -35,9 +78,16 @@ export interface ActivityMappingOptions {
   readonly conversation: string;
   /**
    * The source of a prompt the agent did not begin itself: the app's, or
-   * the terminal's, as the core's notes of what it sent tell.
+   * the terminal's, as the core's notes of what it sent tell (live), or the
+   * turns the key's record keeps as the app's (history).
    */
-  readonly sourceOf: (prompt: string | undefined) => Exclude<PromptSource, 'agent'>;
+  readonly sourceOf: (prompt: PromptTakenFact) => Exclude<PromptSource, 'agent'>;
+  /**
+   * The kind of a message of the app's channel, as its declaration gives
+   * it; `undefined` for one it does not declare. A channel call read from
+   * the record is told only with a kind; none is told without this.
+   */
+  readonly channelKind?: (message: string) => ChannelCallEvent['kind'] | undefined;
 }
 
 /** A call of the session's own told started and not yet finished. */
@@ -64,8 +114,11 @@ export function createActivityMapping({
   key,
   conversation: firstConversation,
   sourceOf,
+  channelKind = () => undefined,
 }: ActivityMappingOptions): ActivityMapping {
   let conversation = firstConversation;
+  /** The conversation the last marker told began: a fact naming it again tells nothing. */
+  let began: string | undefined;
   /** The open turn, `undefined` between turns; its id when the agent named it. */
   let turn: { readonly id?: string } | undefined;
   /** When the open turn's prompt was heard. */
@@ -126,16 +179,33 @@ export function createActivityMapping({
 
   return (fact, at) => {
     switch (fact.type) {
-      case 'conversation':
+      case 'conversation': {
+        const held = conversation;
         conversation = fact.conversationId;
-        return [];
+        if (fact.conversationId === began) return [];
+        const { began: note } = fact;
+        const moved =
+          note === undefined
+            ? held !== '' && held !== fact.conversationId
+            : note.left !== undefined && note.left !== fact.conversationId;
+        if (!moved) return [];
+        began = fact.conversationId;
+        const reason =
+          note === undefined
+            ? 'cleared'
+            : reasonOf({
+                action: 'started',
+                ...(note.reason === undefined ? {} : { reason: note.reason }),
+              });
+        return [{ type: 'conversation-began', key, conversation, reason, at: note?.at ?? at }];
+      }
       case 'prompt-taken': {
         closeTurn();
         turn = fact.turn === undefined ? {} : { id: fact.turn };
         promptHeardAt = at;
         if (fact.byAgent) return [{ type: 'prompt', ...base(at), source: 'agent' }];
         const text = fact.prompt === undefined ? {} : { text: fact.prompt };
-        return [{ type: 'prompt', ...base(at), source: sourceOf(fact.prompt), ...text }];
+        return [{ type: 'prompt', ...base(at), source: sourceOf(fact), ...text }];
       }
       case 'message':
         if (fact.task !== undefined) return [];
@@ -208,6 +278,13 @@ export function createActivityMapping({
       }
       case 'channel-record':
         return channelCall(fact.record, at);
+      case 'channel-called':
+        return channelCalled(fact, at);
+      case 'session-ended':
+        // What the session left open ends with it, told nothing: its next session starts from none.
+        closeTurn();
+        tasks.clear();
+        return [];
       default:
         return [];
     }
@@ -229,6 +306,26 @@ export function createActivityMapping({
         ...base(at),
         task,
         ...(lastMessage === undefined ? {} : { lastMessage }),
+      },
+    ];
+  }
+
+  /** A call of the channel read from the record: its declared kind, no id of the cockpit's. */
+  function channelCalled(
+    fact: Extract<ActivityFact, { type: 'channel-called' }>,
+    at: string,
+  ): ChannelCallEvent[] {
+    const kind = channelKind(fact.message);
+    if (kind === undefined) return [];
+    return [
+      {
+        type: 'channel-call',
+        ...base(at),
+        message: fact.message,
+        kind,
+        input: fact.input,
+        call: fact.ref,
+        ...(fact.task === undefined ? {} : { task: fact.task }),
       },
     ];
   }

@@ -133,7 +133,7 @@ function underTheAsks(
   course: SessionCourse,
   move: (own: SessionCourse) => SessionCourse,
 ): SessionCourse {
-  const { beneath, ...rest } = course;
+  const { beneath = turnBeneath(course.session), ...rest } = course;
   if (beneath === undefined) return move(course);
   // A session no longer waiting (a start-up dialog's wait read past) has nothing above its turn.
   if (course.session.state !== 'waiting') return move(rest);
@@ -141,6 +141,16 @@ function underTheAsks(
   const moved = move(own);
   if (moved === own) return course;
   return { ...moved, session: course.session, beneath: moved.session as IdleSession | BusySession };
+}
+
+/**
+ * The own turn beneath a session that waits with none kept: a turn, for
+ * one that lists an ask or a channel request of its agent's (a dialog it
+ * waited on first, a request opened above it), which goes on while they
+ * are pending; none for one that waits on a dialog alone.
+ */
+function turnBeneath(session: Session): BusySession | undefined {
+  return waitsOnItsAgent(session) ? busySince(session, session.since) : undefined;
 }
 
 /**
@@ -324,6 +334,8 @@ export function asksSettledBy(
 const OF_THE_ACTIVITY: ReadonlySet<DriverEvent['type']> = new Set([
   'message',
   'recorded',
+  'record-begun',
+  'channel-called',
   'call-ended',
 ]);
 
@@ -331,7 +343,8 @@ const OF_THE_ACTIVITY: ReadonlySet<DriverEvent['type']> = new Set([
  * Tells a fact read only for the session's activity, which moves no state.
  *
  * @param event - A fact a driver told of a session.
- * @returns `true` for a text, an entry of the record reached, or a call's end.
+ * @returns `true` for a text, an entry of the record reached, the
+ * record's reading begun, a channel's call read from it, or a call's end.
  */
 export function isOfTheActivityOnly(event: DriverEvent): boolean {
   return OF_THE_ACTIVITY.has(event.type);
@@ -413,6 +426,8 @@ function nextCourse(
     case 'ending':
     case 'message':
     case 'recorded':
+    case 'record-begun':
+    case 'channel-called':
     case 'call-started':
     case 'call-ended':
     case 'call-finished':
@@ -450,13 +465,12 @@ function withSession(course: SessionCourse, session: Session): SessionCourse {
  * The course of a session whose turn shows: `busy`, its `since` kept when
  * it was already; a compaction that began idle is now inside the turn. The
  * tasks the `idle` session listed are set aside for the turn. A session
- * waiting on an ask or a channel request stays so: its turn goes on
- * underneath (a concurrent call's hooks) while either is pending, a
- * start-up dialog listed before them too.
+ * waiting on an ask or a channel request stays so: the turn beneath it
+ * moves instead (a concurrent call's hooks), a start-up dialog listed
+ * before them too ({@link underTheAsks}).
  */
 function inTurn(course: SessionCourse, now: string): SessionCourse {
   const { session, compactingFrom } = course;
-  if (waitsOnItsAgent(session)) return course;
   const resting = compactingFrom ?? (session.state === 'idle' ? session : undefined);
   const turn =
     session.state === 'busy' && compactingFrom === undefined

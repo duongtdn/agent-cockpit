@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Activity, createActivity } from '../../src/server/activity/activity.ts';
+import { ACTIVITY_BUFFER_BYTES } from '../../src/server/activity/stream.ts';
 import type { AnswerHandOff, Asks } from '../../src/server/asks/asks.ts';
 import type { AskContent } from '../../src/server/driver.ts';
 import type { ChannelRecord } from '../../src/server/sessions/session-channels.ts';
@@ -161,6 +162,8 @@ describe('the channel', () => {
       meta: {},
     };
 
+    // The call's entry recorded first: a record of a call is held until its entry, as its start is.
+    activity.told(KEY, [{ type: 'recorded', anchor: { call: 'toolu_1' } }]);
     channel.record(call);
     channel.record(refused);
     channel.record({
@@ -266,5 +269,285 @@ describe('the close', () => {
 
     expect(events).toEqual([]);
     expect(channel.listening).toBe(0);
+  });
+});
+
+describe("a session's end closes what it left open (its next session's events carry nothing of it)", () => {
+  const TASK = { id: 'a1', type: 'general-purpose', description: 'Count files' };
+  /** Session 1: a prompt, a call and a task, each let out by its entry. */
+  function firstSession(): void {
+    activity.told(KEY, [
+      { type: 'prompt-taken', prompt: 'Go', turn: 'p1' },
+      { type: 'recorded', anchor: { prompt: 'p1' } },
+      { type: 'call-started', ref: 't1', tool: 'Bash', summary: 'Run' },
+      { type: 'recorded', anchor: { call: 't1' } },
+      { type: 'task-started', task: TASK, ref: 't0' },
+      { type: 'recorded', anchor: { result: 't0' } },
+    ]);
+  }
+
+  it("tells no stale turn and no finish of the last session's task in the next", () => {
+    const events = followed();
+    firstSession();
+    const told = events.length;
+
+    activity.gone(KEY);
+    activity.told(KEY, [
+      { type: 'conversation', conversationId: 'c-next' },
+      { type: 'compaction-ended', done: { trigger: 'manual' } },
+      { type: 'recorded', anchor: { compaction: true } },
+      { type: 'tasks', running: [] },
+      { type: 'call-ended', ref: 't1', outcome: 'done' },
+      { type: 'recorded', anchor: { result: 't1' } },
+    ]);
+
+    expect(events.slice(told)).toEqual([
+      {
+        type: 'conversation-began',
+        key: KEY,
+        conversation: 'c-next',
+        reason: 'cleared',
+        at: expect.any(String),
+        cursor: expect.any(String),
+      },
+      {
+        type: 'compacted',
+        key: KEY,
+        conversation: 'c-next',
+        at: expect.any(String),
+        cursor: expect.any(String),
+        trigger: 'manual',
+      },
+    ]);
+  });
+
+  it('lets out what was held first, under its turn, and tells nothing for what it closes', () => {
+    const events = followed();
+    firstSession();
+    activity.told(KEY, [{ type: 'call-started', ref: 't2', tool: 'Bash', summary: 'Run t2' }]);
+    const told = events.length;
+
+    activity.gone(KEY);
+
+    expect(events.slice(told)).toEqual([
+      expect.objectContaining({ type: 'tool-started', call: 't2', turn: 'p1' }),
+    ]);
+  });
+
+  it('keeps the asks told: one settled after it is still told settled', () => {
+    const events = followed();
+    firstSession();
+    const ask = asks.open(KEY, LIST, { answerable: 'app', handOff });
+
+    activity.gone(KEY);
+    asks.settle(ask.id, 'cancelled');
+
+    expect(events.map((event) => event.type).slice(-2)).toEqual(['ask-opened', 'ask-settled']);
+    expect(events.at(-1)).toMatchObject({ type: 'ask-settled', id: ask.id, by: 'cancelled' });
+  });
+
+  it("keeps the conversation: an event before the next session names its own is of the last one's", () => {
+    const events = followed();
+    firstSession();
+
+    activity.gone(KEY);
+    activity.told(KEY, [
+      { type: 'compaction-ended', done: { trigger: 'manual' } },
+      { type: 'recorded', anchor: { compaction: true } },
+    ]);
+
+    expect(events.at(-1)).toMatchObject({ type: 'compacted', conversation: CONVERSATION });
+  });
+});
+
+describe("the server's follow with a snapshot handler", () => {
+  it('is given the snapshot once, in the call, before the held events, at the place before the oldest held', () => {
+    activity.told(KEY, [
+      { type: 'prompt-taken', prompt: 'Go', turn: 'p1' },
+      { type: 'recorded', anchor: { prompt: 'p1' } },
+      { type: 'message', text: 'Hello.', turn: 'p1' },
+    ]);
+    const given: (['snapshot', unknown] | ['event', LiveActivityEvent])[] = [];
+
+    activity.follow(
+      KEY,
+      (event) => given.push(['event', event]),
+      (snapshot) => given.push(['snapshot', snapshot]),
+    );
+
+    const [first, ...rest] = given;
+    const oldest = rest[0]?.[1] as LiveActivityEvent;
+    const place = Number(oldest.cursor.slice(oldest.cursor.lastIndexOf('.') + 1));
+    expect(first).toEqual([
+      'snapshot',
+      {
+        key: KEY,
+        at: expect.any(String),
+        asks: [],
+        requests: [],
+        cursor: `${oldest.cursor.slice(0, oldest.cursor.lastIndexOf('.'))}.${place - 1}`,
+      },
+    ]);
+    expect(rest.map(([kind]) => kind)).toEqual(['event', 'event']);
+  });
+
+  it("of a quiet key: the snapshot at the stream's newest place; with no handler, the events alone", () => {
+    activity.told(OTHER, [
+      { type: 'compaction-ended', done: { trigger: 'manual' } },
+      { type: 'recorded', anchor: { compaction: true } },
+    ]);
+    const snapshots: unknown[] = [];
+
+    activity.follow(
+      KEY,
+      () => {},
+      (snapshot) => snapshots.push(snapshot),
+    );
+    const events = followed(OTHER);
+
+    expect(snapshots).toEqual([expect.objectContaining({ key: KEY, cursor: activity.cursor() })]);
+    expect(events.map((event) => event.type)).toEqual(['compacted']);
+  });
+});
+
+describe("a key's move to a new conversation, told live", () => {
+  const RUN_AT = '2026-12-03T09:59:00.000Z';
+  const note = { left: CONVERSATION, reason: 'fresh-on-request' as const, at: RUN_AT };
+  const markers = (events: readonly LiveActivityEvent[]) =>
+    events.flatMap((event) =>
+      event.type === 'conversation-began' ? [[event.conversation, event.reason]] : [],
+    );
+
+  it("tells the launch's reason for the conversation its note names", () => {
+    const events = followed();
+    activity.told(KEY, [{ type: 'message', text: 'Before.' }]);
+
+    activity.beginning(KEY, 'c2', note);
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+
+    expect(events.at(-1)).toEqual({
+      type: 'conversation-began',
+      key: KEY,
+      conversation: 'c2',
+      reason: 'fresh-on-request',
+      at: RUN_AT,
+      cursor: expect.any(String),
+    });
+  });
+
+  it("holds a launching session's facts until its start is confirmed; drops them, with the launch's note, when it fails", () => {
+    const events = followed();
+    activity.told(KEY, [{ type: 'message', text: 'Before.' }]);
+
+    activity.launching(KEY);
+    activity.beginning(KEY, 'c2', note);
+    activity.told(KEY, [
+      { type: 'conversation', conversationId: 'c2' },
+      { type: 'prompt-taken', prompt: 'Go' },
+    ]);
+    expect(events.map((event) => event.type)).toEqual(['message']);
+    activity.launchFailed(KEY, 'c2');
+
+    activity.launching(KEY);
+    activity.beginning(KEY, CONVERSATION, undefined);
+    activity.told(KEY, [{ type: 'conversation', conversationId: CONVERSATION }]);
+    activity.launched(KEY);
+    activity.told(KEY, [{ type: 'prompt-taken', prompt: 'Again' }]);
+
+    expect(events.map((event) => [event.type, event.conversation])).toEqual([
+      ['message', CONVERSATION],
+      ['prompt', CONVERSATION],
+    ]);
+  });
+
+  it("tells a launching session's facts, in order, once its start is confirmed", () => {
+    const events = followed();
+    activity.launching(KEY);
+    activity.beginning(KEY, 'c2', note);
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+    expect(events).toEqual([]);
+
+    activity.launched(KEY);
+
+    expect(markers(events)).toEqual([['c2', 'fresh-on-request']]);
+  });
+
+  it("drops a note at the key's next launch and at its removal: a later move is cleared", () => {
+    const events = followed();
+    activity.told(KEY, [{ type: 'message', text: 'Before.' }]);
+
+    // A launch in c2 that failed before its agent reported; the next launch resumes c1.
+    activity.beginning(KEY, 'c2', note);
+    activity.beginning(KEY, CONVERSATION, undefined);
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c3' }]);
+
+    expect(markers(events)).toEqual([
+      ['c2', 'cleared'],
+      ['c3', 'cleared'],
+    ]);
+
+    activity.beginning(KEY, 'c4', { ...note, left: 'c3' });
+    activity.forget(KEY);
+    const after = followed();
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c4' }]);
+
+    expect(markers(after)).toEqual([['c4', 'cleared']]);
+  });
+
+  it('waits behind a fact held for the record: after every event of the conversation left, before the new one’s', () => {
+    const events = followed();
+    activity.told(KEY, [
+      { type: 'prompt-taken', prompt: 'Go', turn: 'p1' },
+      { type: 'recorded', anchor: { prompt: 'p1' } },
+      { type: 'call-started', ref: 't1', tool: 'Bash', summary: 'Run' },
+    ]);
+    activity.beginning(KEY, 'c2', note);
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+    const before = events.length;
+
+    activity.told(KEY, [
+      { type: 'recorded', anchor: { call: 't1' } },
+      { type: 'message', text: 'In c2.' },
+    ]);
+
+    expect(events.slice(before).map((event) => [event.type, event.conversation])).toEqual([
+      ['tool-started', CONVERSATION],
+      ['conversation-began', 'c2'],
+      ['message', 'c2'],
+    ]);
+  });
+
+  it('is told at once when nothing is held', () => {
+    const events = followed();
+    activity.told(KEY, [{ type: 'message', text: 'Before.' }]);
+
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+
+    expect(events.at(-1)).toMatchObject({ type: 'conversation-began', conversation: 'c2' });
+  });
+
+  it("is held as any event: replayed after a cursor before it, kept past the session's end, counted in the key's bytes", () => {
+    const events = followed();
+    activity.told(KEY, [{ type: 'message', text: 'Before.' }]);
+    const beforeIt = events.at(-1)?.cursor as string;
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+    activity.gone(KEY);
+
+    const sent: ActivityServerMessage[] = [];
+    activity.connect(KEY, beforeIt, (message) => sent.push(message));
+    expect(
+      sent.flatMap((message) => (message.type === 'activity' ? [message.event.type] : [])),
+    ).toEqual(['conversation-began']);
+
+    const big = 'x'.repeat(Math.floor(ACTIVITY_BUFFER_BYTES / 3));
+    activity.told(KEY, [
+      { type: 'message', text: big },
+      { type: 'message', text: big },
+      { type: 'message', text: big },
+    ]);
+    const held: LiveActivityEvent[] = [];
+    activity.follow(KEY, (event) => held.push(event));
+    expect(held.map((event) => event.type)).toEqual(['message', 'message']);
   });
 });

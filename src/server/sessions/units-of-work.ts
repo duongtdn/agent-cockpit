@@ -27,6 +27,7 @@ import type {
   Session,
   SessionState,
 } from '../../shared/session.js';
+import type { ConversationBeginning } from '../activity/mapping.js';
 import type { Driver, DriverSettings } from '../driver.js';
 import { checkRecordedFolder, type JobFolder } from '../job-folders.js';
 import { refuseUnfitPrompt } from '../prompt-length.js';
@@ -256,6 +257,15 @@ export interface UnitsOfWork {
    */
   remove(key: string): Promise<RemoveResult>;
   /**
+   * Keeps a turn the app began in the key's record, by the agent's id of
+   * it, so that its history tells its prompt the app's: written in the
+   * key's turn among its operations; nothing for a key with no record by
+   * then (removed). Not public: no listing shows it.
+   */
+  appTurnTaken(key: string, turn: string): Promise<void>;
+  /** The turns the key's record keeps as the app's, with those taken and not yet written. */
+  appTurnsOf(key: string): ReadonlySet<string>;
+  /**
    * Lists the units of work: each recorded key's session with its record,
    * `ended` when no session of this process lives, in the order the keys
    * were first recorded; then any session not recorded yet.
@@ -385,6 +395,10 @@ class Units implements UnitsOfWork {
   readonly #jobs: JobRuns;
   readonly #options: UnitsOfWorkOptions;
   readonly #loaded: Map<string, EndedSession>;
+  /** The turns the app began, by key, taken and not yet written in the key's record. */
+  readonly #appTurnsHeld = new Map<string, Set<string>>();
+  /** How many times each key was removed: a turn taken before a removal is not written after it. */
+  readonly #removals = new Map<string, number>();
   /** Aborted by the close: one signal every wait of the queues races against. */
   readonly #closing = new AbortController();
   readonly #queue = new KeyQueue(this.#closing.signal, closedRefusal);
@@ -468,6 +482,36 @@ class Units implements UnitsOfWork {
     return this.#queue.run(key, () => this.#remove(key));
   }
 
+  appTurnTaken(key: string, turn: string): Promise<void> {
+    const held = this.#appTurnsHeld.get(key) ?? new Set();
+    held.add(turn);
+    this.#appTurnsHeld.set(key, held);
+    const removals = this.#removalsOf(key);
+    return this.#queue.run(key, async () => {
+      try {
+        const record = this.#records.get(key);
+        // A removal queued before it ended the turn's unit: a new run's record is another's.
+        if (record !== undefined && this.#removalsOf(key) === removals) {
+          await this.#write({ ...record, appTurns: [...record.appTurns, turn] });
+        }
+      } finally {
+        held.delete(turn);
+        if (held.size === 0 && this.#appTurnsHeld.get(key) === held) this.#appTurnsHeld.delete(key);
+      }
+    });
+  }
+
+  #removalsOf(key: string): number {
+    return this.#removals.get(key) ?? 0;
+  }
+
+  appTurnsOf(key: string): ReadonlySet<string> {
+    return new Set([
+      ...(this.#records.get(key)?.appTurns ?? []),
+      ...(this.#appTurnsHeld.get(key) ?? []),
+    ]);
+  }
+
   async #remove(key: string): Promise<RemoveResult> {
     if (this.#records.get(key) === undefined && this.#sessions.session(key) === undefined) {
       return { action: 'nothing-to-remove' };
@@ -478,6 +522,8 @@ class Units implements UnitsOfWork {
     );
     this.#loaded.delete(key);
     this.#idleTimeout?.forget(key);
+    this.#removals.set(key, this.#removalsOf(key) + 1);
+    this.#appTurnsHeld.delete(key);
     // The core tells its followers, these units of work among them, when it forgets a session.
     if (!this.#sessions.forget(key)) this.#notify();
     return {
@@ -768,10 +814,12 @@ class Units implements UnitsOfWork {
       await this.#makeRoom(plan.key);
       // Closed meanwhile: the sessions core is closed only once the close settled, and would still start one.
       this.#refuseIfClosed(plan.key);
+      const began = take.kind === 'new' ? this.#beginning(plan, take) : undefined;
       const launching = this.#sessions.launch({
         key: plan.key,
         directory: folder.path,
         conversationId,
+        ...(began === undefined ? {} : { began }),
         ...(take.kind === 'resume' ? { resume: true } : {}),
         ...(plan.prompt === undefined ? {} : { prompt: plan.prompt }),
         ...(plan.run.part === undefined ? {} : { part: plan.run.part }),
@@ -779,6 +827,22 @@ class Units implements UnitsOfWork {
       launching.catch(() => {});
       return { take, conversationId, before, stoppedTasks, launching };
     });
+  }
+
+  /**
+   * What a launch in a new conversation notes of it: the conversation the
+   * key leaves (its live session's, else its record's: read here, in the
+   * launch's step, so that a move the agent made meanwhile counts), and the
+   * reason and time of the history entry it records.
+   */
+  #beginning(plan: Plan, take: Take & { kind: 'new' }): ConversationBeginning {
+    const left =
+      this.#sessions.conversationOf(plan.key) ?? this.#records.get(plan.key)?.conversationId;
+    return {
+      ...(left === undefined ? {} : { left }),
+      ...(take.reason === undefined ? {} : { reason: take.reason }),
+      at: plan.history?.at ?? now(),
+    };
   }
 
   /**
@@ -949,6 +1013,7 @@ class Units implements UnitsOfWork {
       history,
       directory: folder.relative,
       launchSettings: this.#settingsOf(plan.run),
+      appTurns: before?.appTurns ?? [],
     });
     this.#loaded.delete(plan.key);
     this.#notify();

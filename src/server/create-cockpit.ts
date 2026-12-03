@@ -1,6 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { LiveActivityEvent } from '../shared/activity.js';
+import type {
+  ActivityHistoryOptions,
+  ActivityPage,
+  ActivitySnapshot,
+  LiveActivityEvent,
+} from '../shared/activity.js';
 import type { Ask, AskAnswer, AskSettled } from '../shared/ask.js';
 import type { ChannelMembers, ChannelMembersOf } from '../shared/channel.js';
 import type { ChannelShape } from '../shared/channel-shape.js';
@@ -18,6 +23,7 @@ import type {
   Session,
 } from '../shared/session.js';
 import { createActivity } from './activity/activity.js';
+import { createActivityHistory } from './activity/history.js';
 import { openAgentListener } from './agent-listener/agent-listener.js';
 import {
   type AgentStatus,
@@ -54,7 +60,7 @@ import {
   type UntypedChannelMembers,
 } from './sessions/session-channels.js';
 import { createSessions, type Sessions } from './sessions/sessions.js';
-import { openUnitsOfWork } from './sessions/units-of-work.js';
+import { openUnitsOfWork, type UnitsOfWork } from './sessions/units-of-work.js';
 import { openAppToken } from './state/app-token.js';
 import { takeAppLock } from './state/lock.js';
 import { UntrustedStateError } from './state/own-files.js';
@@ -379,10 +385,36 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
      * @param key - The key followed.
      * @param handler - Receives each event, with its cursor; what it
      * throws goes to `console.error`, and it stays subscribed.
+     * @param snapshot - Receives, in the call and before the held events,
+     * where the key stands, its `cursor` the place they follow: what
+     * `history(key, { before: snapshot.cursor })` ends through.
      * @returns A function that stops following.
      * @throws `TypeError` for a text that is no session key.
      */
-    follow(key: string, handler: (event: LiveActivityEvent) => void): () => void;
+    follow(
+      key: string,
+      handler: (event: LiveActivityEvent) => void,
+      snapshot?: (snapshot: ActivitySnapshot) => void,
+    ): () => void;
+    /**
+     * Reads a page of a key's history from the agent's own record: the
+     * key's conversations, oldest to newest, a `conversation-began` marker
+     * before each newer one, a `conversation-gone` item for one the agent no
+     * longer keeps; newest page first, at most 256 KiB of items, whole
+     * entries. `before` names where the page ends: a page's `before` (the
+     * next older page), or a live cursor (an event's, a snapshot's, a
+     * gap's): the page then holds what the stream told through it and
+     * nothing after. `conversation` reads one conversation alone;
+     * `task` a background task's own activity.
+     *
+     * @param key - The unit of work's key.
+     * @param options - Where the page ends; one conversation; a task.
+     * @returns The page, oldest first; its `before` while older history remains.
+     * @throws `TypeError` for a text that is no session key, or options that do not fit.
+     * @throws `CockpitError` `unknown-key` (rejected) when no unit of work has the key;
+     * `unknown-id` when `conversation` is not the key's, or `before` names no place.
+     */
+    history(key: string, options?: ActivityHistoryOptions): Promise<ActivityPage>;
   };
   /**
    * The app's channel, as its declaration types it: every call the agents
@@ -594,12 +626,14 @@ async function openCockpit(
       answerIssues: answerRulesOf(checked.driver, checked.authorize),
     });
     // The sessions and their units are made after it: it reads them once they exist.
-    const read: { sessions?: Sessions; units?: { list(): readonly Session[] } } = {};
+    const read: { sessions?: Sessions; units?: UnitsOfWork } = {};
     const activity = createActivity({
       session: (key) => read.units?.list().find((each) => each.key === key),
       conversationOf: (key) => read.sessions?.conversationOf(key),
       asks,
       ...(channels === undefined ? {} : { channel: channels }),
+      // Written in the key's turn among its operations: a write that fails leaves the turn the terminal's.
+      appTurnTaken: (key, turn) => void read.units?.appTurnTaken(key, turn).catch(() => {}),
     });
     const sessions = createSessions({
       host,
@@ -625,20 +659,50 @@ async function openCockpit(
     channels?.bind(sessions);
     const channel: UntypedChannelMembers = channels ?? noChannel();
     const jobs = new Map<string, Job>(checked.jobs.map((job) => [job.id, job]));
+    const records = await openRecordStore(folder.path);
+    const jobRuns = createJobRuns({
+      jobs,
+      appFolder: checked.directory,
+      partIssues: (job) => jobPartIssues(checked, job),
+    });
     const units = await openUnitsOfWork({
       sessions,
-      records: await openRecordStore(folder.path),
-      jobs: createJobRuns({
-        jobs,
-        appFolder: checked.directory,
-        partIssues: (job) => jobPartIssues(checked, job),
-      }),
+      records,
+      jobs: jobRuns,
       driver: checked.driver,
       environment,
       folders: folder.sessions,
       ...unitsOfWorkLimits(checked),
     });
     read.units = units;
+    const declared = checked.channel;
+    const history = createActivityHistory({
+      records,
+      sessions: {
+        session: (key) => sessions.session(key),
+        conversationOf: (key) => sessions.conversationOf(key),
+      },
+      appTurnsOf: (key) => units.appTurnsOf(key),
+      activity,
+      readRecord: async ({ conversation, task, directory }) =>
+        checked.driver.readRecord(
+          {
+            conversationId: conversation,
+            directory: (await jobRuns.recordedFolder(directory)).path,
+            environment: environment(),
+          },
+          {
+            ...(task === undefined ? {} : { task }),
+            ...(declared === undefined
+              ? {}
+              : { channel: { server: checked.name, messages: Object.keys(declared) } }),
+          },
+        ),
+      channelKind: (message) =>
+        declared !== undefined && Object.hasOwn(declared, message)
+          ? declared[message]?.kind
+          : undefined,
+    });
     const descriptions = checked.jobs.map(describeJob);
     const operations = {
       run: (jobId: string, args: unknown, options?: RunOptions): Promise<RunResult> =>
@@ -662,6 +726,7 @@ async function openCockpit(
         ...operations,
         answer: (id, answer) => asks.answer(id, answer),
         respond: (id, output) => channel.respond(id, output),
+        history,
       },
       sessions: units,
       asks,
@@ -694,7 +759,10 @@ async function openCockpit(
         answer: (id, answer) => asks.answer(id, answer),
         on: (event, handler) => asks.on(event, handler),
       },
-      activity: { follow: (key, handler) => activity.follow(key, handler) },
+      activity: {
+        follow: (key, handler, snapshot) => activity.follow(key, handler, snapshot),
+        history,
+      },
       // Typed by the declaration only here: the core holds them by name and value.
       channel: channel as unknown as ChannelMembers<ChannelShape>,
       link: (pageUrl) => linkTo(pageUrl, appToken.value),

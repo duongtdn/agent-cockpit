@@ -105,7 +105,11 @@ Open http://127.0.0.1:4310/#cockpit=…
    call shows as `tool-started · Bash · <what it does>` and its
    `tool-finished`; an ask as `ask-opened` and `ask-settled`. Should the
    page miss events the server no longer holds, a line says `gap · older
-   events were let go`.
+   events were let go`, and the lines it skipped follow it, read from the
+   agent's record. Reload the page: the pane shows the same lines, the
+   earlier ones read back from the agent's record as history, each once.
+   When a key's history is longer than one page, an _Earlier_ button above
+   the lines reads the page before.
 4. **Run it again** on the same file once it is `idle`: `sent → busy: the
    session took the prompt.`, and the card goes `busy`, then `idle`;
    _History (2)_ adds `run of explain …: sent`.
@@ -132,7 +136,14 @@ Open http://127.0.0.1:4310/#cockpit=…
    to see it again.
 8. **Start afresh**: press _Open fresh_ on the card: `started ·
    fresh-on-request → idle`. The live session was ended first; the card's
-   last line names the new conversation and, before it, the old one. Or, in
+   last line names the new conversation and, before it, the old one. The
+   _Activity_ pane gains `conversation-began · fresh-on-request` after the
+   old conversation's last line, live; reload the page and the same line
+   is read from history, once. The card lists the old conversation: press
+   _Read conversation …_ to see its own lines (its `prompt`, `message` and
+   `turn-ended`), read from the agent's record, with _Earlier_ for the
+   pages before. A `/clear` typed in the terminal shows as
+   `conversation-began · cleared`. Or, in
    _Explain a file_, check _Start a fresh conversation_ and run on the same
    file: a new conversation with the job's prompt; the box is unchecked
    again after the run.

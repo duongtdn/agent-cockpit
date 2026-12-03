@@ -354,6 +354,85 @@ describe('the jobs console, against the scripted API', () => {
       .locator('.conversations')
       .getByText(/before it: \w{8}\.$/)
       .waitFor();
+    // The pane, loaded before the fresh start, is told it live: after the earlier conversation's last line.
+    const pane = card(GREET).locator('.activity li');
+    await pane
+      .filter({ hasText: /^conversation-began · fresh-on-request$/ })
+      .first()
+      .waitFor({ state: 'attached' });
+    const lines = await pane.allTextContents();
+    const began = lines.indexOf('conversation-began · fresh-on-request');
+    expect(lines.filter((line) => line.startsWith('conversation-began'))).toHaveLength(1);
+    expect(lines[began - 1]).toMatch(/^turn-ended · /);
+  });
+
+  it("lists the earlier conversation, and reads it from the agent's record: its prompt, its answer, its end", async () => {
+    const earlier = card(GREET).getByRole('button', { name: /^Read conversation \w{8}$/ });
+    await earlier.click();
+
+    const read = card(GREET).locator('.conversation-history li');
+    await read
+      .filter({ hasText: /^turn-ended · / })
+      .first()
+      .waitFor({ state: 'attached' });
+    const lines = await read.allTextContents();
+    expect(lines).toContainEqual(expect.stringMatching(/^prompt · app · /));
+    expect(lines).toContainEqual(
+      expect.stringMatching(new RegExp(`^message · .*${SCRIPTED_ANSWER}`)),
+    );
+    expect(lines).toContainEqual(expect.stringMatching(/^turn-ended · /));
+    expect(lines.some((line) => line.startsWith('conversation-began'))).toBe(false);
+  });
+
+  it('shows, once the page is loaded again, the earlier conversation, the fresh start, then the new one, no line twice', async () => {
+    await page.reload();
+    await inState(GREET, 'idle');
+
+    const pane = card(GREET).locator('.activity li');
+    await pane
+      .filter({ hasText: /^conversation-began · fresh-on-request$/ })
+      .first()
+      .waitFor({ state: 'attached' });
+    await pane
+      .filter({ hasText: /^turn-ended · / })
+      .last()
+      .waitFor({ state: 'attached' });
+    const lines = await pane.allTextContents();
+    const began = lines.indexOf('conversation-began · fresh-on-request');
+    expect(lines.slice(0, began)).toContainEqual(expect.stringMatching(/^prompt · app · /));
+    // The new conversation, opened with no prompt, has nothing yet: the marker is its only line.
+    expect(lines.slice(began + 1).filter((line) => !line.startsWith('ask-'))).toEqual([]);
+    // Idle since: the pane is the key's history, read whole by the page's own client, each line once.
+    const whole = await page.evaluate(`
+      Promise.all([
+        import('@duongtdn/agent-cockpit/client'),
+        import('/activity.js'),
+      ]).then(async ([{ createCockpitClient }, { activityLine }]) => {
+        const client = createCockpitClient({ baseUrl: '/cockpit' });
+        const pages = [];
+        let before;
+        do {
+          const read = await client.activity.history(${JSON.stringify(GREET)}, before === undefined ? {} : { before });
+          pages.unshift(read.items);
+          before = read.before;
+        } while (before !== undefined);
+        return pages.flat().map(activityLine);
+      })
+    `);
+    // A turn's time live is heard, in history recorded: the lines compared without it.
+    const untimed = (line: string) => line.replace(/^turn-ended · [\d.]+ s$/, 'turn-ended');
+    // The pane's history is drawn as its read resolves: looked at until it is whole.
+    await expect
+      .poll(
+        async () =>
+          (await pane.allTextContents()).filter((line) => !line.startsWith('ask-')).map(untimed),
+        { timeout: WAIT_MS },
+      )
+      .toEqual((whole as string[]).map(untimed));
+    // The page as the journey had it: the card's history open again.
+    await card(GREET)
+      .getByText(/^History \(\d+\)$/)
+      .click();
   });
 
   it('runs a job fresh from its launcher: a new conversation with the job’s prompt', async () => {

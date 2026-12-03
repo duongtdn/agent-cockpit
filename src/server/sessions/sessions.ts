@@ -24,6 +24,7 @@ import {
   type Session,
 } from '../../shared/session.js';
 import type { SessionsActivity } from '../activity/activity.js';
+import type { ConversationBeginning } from '../activity/mapping.js';
 import type { HeldHook, HookHold } from '../agent-listener/agent-listener.js';
 import type { Answering, Asks, SettledByAgent } from '../asks/asks.js';
 import {
@@ -271,6 +272,13 @@ export interface SessionLaunch {
   readonly prompt?: string;
   /** The job's driver part, checked, laid over the app's options at launch; none when it has none. */
   readonly part?: DriverPart;
+  /**
+   * For a new conversation, what began it: the conversation the key leaves
+   * and the history entry recorded for the new one. Handed to the activity
+   * before the agent runs, so that the agent's first word of the
+   * conversation tells the move with its reason.
+   */
+  readonly began?: ConversationBeginning;
 }
 
 /**
@@ -660,13 +668,13 @@ interface Entry {
   startUp?: StartUpWatch;
   /** Reads the screen for a panel a launch prompt opened, which no hook nor entry tells. */
   promptWatch?: LaunchPromptWatch;
-  /** Stops following what the agent tells outside its hooks. */
-  stopFollowing?: () => void;
+  /** Stops following what the agent tells outside its hooks, once its record was read a last time. */
+  stopFollowing?: () => Promise<void>;
   /**
    * Stops following the conversations the agent moved away from while a
    * turn was open, each still heard until no turn is.
    */
-  readonly stopFollowingLeft: (() => void)[];
+  readonly stopFollowingLeft: (() => Promise<void>)[];
   /** Its agent's asks still pending, by id: the call each is about, and its held hook. */
   readonly asks: Map<string, OpenAsk>;
   /**
@@ -817,6 +825,10 @@ class SessionRegistry implements Sessions {
     const typed = prompt !== undefined && !this.#options.driver.promptFitsLaunch(prompt);
     const entry = this.#newEntry(launch, typed ? prompt : undefined, existing);
     this.#launches.reserve(entry);
+    // Held until the host confirms the start: a start that fails late may follow its agent's words.
+    this.#options.activity?.launching(key);
+    // Noted before the agent runs: its first word of the conversation may come at once.
+    this.#options.activity?.beginning(key, launch.conversationId, launch.began);
     // Noted before the agent can take it: a prompt on the command line is taken as given.
     if (prompt !== undefined && !typed) this.#options.activity?.noted(key, prompt);
     try {
@@ -828,9 +840,10 @@ class SessionRegistry implements Sessions {
       this.#denyChannel(entry, command.channelDenied);
     } catch (error) {
       this.#launchFailed(entry);
-      this.#options.activity?.dropNote(key);
+      this.#options.activity?.launchFailed(key, launch.conversationId);
       throw error;
     }
+    this.#options.activity?.launched(key);
     this.#watchLive(entry);
     return this.#outcome(entry);
   }
@@ -1565,7 +1578,7 @@ class SessionRegistry implements Sessions {
     // Its own turn moved beneath its asks: the withdrawal and an interrupt follow it.
     if (ownTurnMoved) this.#ownTurnChanged(entry);
     const own = this.#ownTurn(entry);
-    if (!isInTurn(own)) stopFollowingTheConversationsLeft(entry);
+    if (!isInTurn(own)) void stopFollowingTheConversationsLeft(entry);
     entry.withdrawal.follow(own.state === 'busy' ? told.withdrawablePrompt : undefined);
     this.#watchWhileHeld(entry);
   }
@@ -1610,8 +1623,21 @@ class SessionRegistry implements Sessions {
   #follow(entry: Entry): void {
     const followed = { ...conversationOf(entry), isNew: entry.conversationIsNew };
     entry.stopFollowing = this.#options.driver.follow(followed, (events) =>
-      this.#told(entry, events),
+      this.#read(entry, events),
     );
+  }
+
+  /**
+   * Hears what the agent's record tells: as the agent's word while the
+   * session is listened to; once it is not (killed, gone), for the activity
+   * alone, until the session's end is told, so that its last read comes
+   * before what the activity holds is let go.
+   */
+  #read(entry: Entry, events: readonly DriverEvent[]): void {
+    if (entry.lifecycle.isListened) this.#told(entry, events);
+    else if (!entry.lifecycle.isEnded && !this.#closing.signal.aborted) {
+      this.#options.activity?.told(entry.key, events);
+    }
   }
 
   async attach(key: string, size: TerminalSize): Promise<Attachment | undefined> {
@@ -1702,7 +1728,7 @@ class SessionRegistry implements Sessions {
       entry.firstPrompt.stop();
       stopReadingTheScreen(entry);
       entry.withdrawal.stop();
-      stopFollowingEveryConversation(entry);
+      void stopFollowingEveryConversation(entry);
       entry.firstPrompt.fail(new SessionsClosedError(entry.key));
     }
   }
@@ -1956,7 +1982,8 @@ class SessionRegistry implements Sessions {
       entry.firstPrompt.stop();
       stopReadingTheScreen(entry);
       entry.withdrawal.stop();
-      stopFollowingEveryConversation(entry);
+      // Read a last time: what its record holds is told before the activity lets go what it holds.
+      await stopFollowingEveryConversation(entry);
       this.#watch.unwatch(entry.key);
       this.#options.hooks.revoke(entry.key);
       const canResume = await this.#options.driver
@@ -2130,13 +2157,16 @@ function isInTurn(session: Session): boolean {
   return session.state === 'busy' || session.state === 'waiting';
 }
 
-function stopFollowingTheConversationsLeft(entry: Entry): void {
-  for (const stop of entry.stopFollowingLeft.splice(0)) stop();
+/** Stops following the conversations left; each, read a last time, tells what it holds as it stops. */
+function stopFollowingTheConversationsLeft(entry: Entry): Promise<void> {
+  return Promise.all(entry.stopFollowingLeft.splice(0).map((stop) => stop())).then(() => {});
 }
 
-function stopFollowingEveryConversation(entry: Entry): void {
-  entry.stopFollowing?.();
-  stopFollowingTheConversationsLeft(entry);
+/** Stops following every conversation of the session, once each was read a last time. */
+function stopFollowingEveryConversation(entry: Entry): Promise<void> {
+  return Promise.all([entry.stopFollowing?.(), stopFollowingTheConversationsLeft(entry)]).then(
+    () => {},
+  );
 }
 
 /** The conversation the session's agent works in now, as the driver is asked about it. */

@@ -3,11 +3,23 @@ import type { ChannelRequest } from '../../shared/channel.js';
 import type { Session } from '../../shared/session.js';
 import type { ActivityServerMessage } from '../../shared/wire.js';
 import type { Asks } from '../asks/asks.js';
-import type { DriverEvent } from '../driver.js';
+import type { DriverEvent, RecordSpan } from '../driver.js';
 import type { ChannelRecord } from '../sessions/session-channels.js';
-import { type ActivityFact, type ActivityMapping, createActivityMapping } from './mapping.js';
+import {
+  type ActivityFact,
+  type ActivityMapping,
+  type ConversationBeginning,
+  createActivityMapping,
+  type PromptTakenFact,
+} from './mapping.js';
 import { createActivityOrder, type HeardFact } from './order.js';
-import { createActivityStream } from './stream.js';
+import {
+  type ActivityPresent,
+  CONVERSATION_HEAD,
+  createActivityStream,
+  type KeptPlace,
+  type RecordPlace,
+} from './stream.js';
 
 /**
  * What the sessions hand the activity: the facts they heard of each key,
@@ -22,6 +34,29 @@ export interface SessionsActivity {
   noted(key: string, prompt: string): void;
   /** Drops the key's note: its prompt was not taken (typing failed, the launch failed, the session ended). */
   dropNote(key: string): void;
+  /**
+   * Notes, before a launch's agent runs, the conversation it works in and,
+   * for a new one, what began it: the fact naming that conversation tells
+   * the move with its reason. A note is kept until the fact naming its
+   * conversation comes, the key is forgotten, or a resume of another
+   * conversation drops it; a resume of a noted conversation (its launch
+   * ended before the agent named it) keeps it, as a later launch's note does.
+   */
+  beginning(key: string, conversation: string, began: ConversationBeginning | undefined): void;
+  /**
+   * A launch of the key begins: every fact of the key is held from now
+   * until the host confirms its start, since a start may fail after its
+   * agent ran and spoke, and nothing of a session never listed is told.
+   */
+  launching(key: string): void;
+  /** The host started the key's launch: the facts held are told, in the order heard. */
+  launched(key: string): void;
+  /**
+   * The key's launch failed: the facts held are dropped, with the launch's
+   * note of its prompt and of the conversation it began, so that its
+   * context never reaches the key's mapping.
+   */
+  launchFailed(key: string, conversation: string): void;
   /** Tells the facts a key's session heard, once the session took them. */
   told(key: string, facts: readonly DriverEvent[]): void;
   /** Tells that the key's typed prompt was seen withdrawn: its turn was interrupted. */
@@ -35,10 +70,53 @@ export interface SessionsActivity {
   forget(key: string): void;
 }
 
+/**
+ * Where a key's session reads the agent's record: the end of the last
+ * entry heard, or where its reading began; no `offset` once the session is
+ * gone (the record's end).
+ */
+export interface ReadPlace {
+  readonly conversation: string;
+  readonly offset?: number;
+}
+
+/**
+ * The key's cut, watched for one call of history: where the next session
+ * of the key that reads the conversation began its reading, once one did.
+ */
+export interface CutWatch {
+  /** The offset its reading began at; `undefined` until one began. */
+  readonly from: () => number | undefined;
+  /** Stops watching. */
+  stop(): void;
+}
+
+/** What history reads of the live activity: places kept, the read place, the cut. */
+export interface ActivityPlaces {
+  /** The place in the record the key's event at a cursor keeps; `undefined` when none is held there. */
+  placeBefore(key: string, cursor: string): KeptPlace | undefined;
+  /** See `ActivityStream.through`. */
+  through(key: string, cursor: string): { readonly place?: KeptPlace } | undefined;
+  /** Where the key's session reads the record now; `undefined` when none of this process ever did. */
+  readPlace(key: string): ReadPlace | undefined;
+  /** The conversation the key's last live `conversation-began` named; `undefined` when none was told. */
+  lastBegun(key: string): string | undefined;
+  /** Watches the key's cut in a conversation, from now. */
+  watchCut(key: string, conversation: string): CutWatch;
+}
+
 /** The cockpit's activity: what the sessions feed, and what the app and the wire follow. */
-export interface Activity extends SessionsActivity {
-  /** `cockpit.activity.follow`: the key's events held, then each new one; never a gap. */
-  follow(key: string, handler: (event: LiveActivityEvent) => void): () => void;
+export interface Activity extends SessionsActivity, ActivityPlaces {
+  /**
+   * `cockpit.activity.follow`: the key's events held, then each new one;
+   * never a gap. The snapshot handler, when given, is handed the snapshot
+   * in the call, before the held events, at the place they follow.
+   */
+  follow(
+    key: string,
+    handler: (event: LiveActivityEvent) => void,
+    snapshot?: (snapshot: ActivitySnapshot) => void,
+  ): () => void;
   /**
    * Opens a connection of the wire to the key's activity: see
    * `ActivityStream.connect`, the snapshot read from the sessions, the asks
@@ -50,7 +128,7 @@ export interface Activity extends SessionsActivity {
     send: (message: ActivityServerMessage) => void,
   ): () => void;
   /** Where the key stands: its session, its pending asks and its pending channel requests. */
-  snapshot(key: string): ActivitySnapshot;
+  snapshot(key: string): ActivityPresent;
   /** The newest cursor of the stream. */
   cursor(): string;
   /** Stops following the asks and the channel, and drops every follower. */
@@ -77,6 +155,8 @@ export interface ActivityOptions {
   readonly handlerThrew?: (thrown: unknown) => void;
   /** The time a fact is heard at; the system's by default. */
   readonly clock?: () => Date;
+  /** Told each turn the app began, by the agent's id of it, as its prompt is heard taken. */
+  readonly appTurnTaken?: (key: string, turn: string) => void;
 }
 
 /**
@@ -92,10 +172,22 @@ export function createActivity({
   channel,
   handlerThrew = (thrown) => console.error(thrown),
   clock = () => new Date(),
+  appTurnTaken = () => {},
 }: ActivityOptions): Activity {
   const stream = createActivityStream({ handlerThrew, clock });
   const mappings = new Map<string, ActivityMapping>();
   const notes = new Map<string, string>();
+  /** Each key's note of the conversation its last launch began, until the fact naming it comes. */
+  const beginnings = new Map<string, Map<string, ConversationBeginning>>();
+  /** The conversation each key's last live marker named. */
+  const begun = new Map<string, string>();
+  /** The conversation each key's events are told in now: its mapping's. */
+  const toldIn = new Map<string, string>();
+  /**
+   * Where each key's session began reading a conversation its events are
+   * not told in yet: the read place moves there once the move is told.
+   */
+  const readsAhead = new Map<string, ReadPlace>();
   /**
    * The sources of each key's prompts heard and not yet mapped, in the
    * order heard: a prompt is matched against the note when it is heard,
@@ -103,9 +195,16 @@ export function createActivity({
    */
   const sources = new Map<string, Exclude<PromptSource, 'agent'>[]>();
 
-  const hearSource = (key: string, prompt: string | undefined): void => {
+  /** Where each key's session reads the record. */
+  const reading = new Map<string, ReadPlace>();
+  /** The place each key's last event keeps, and how many of its entry's events it is. */
+  const lastPlaces = new Map<string, KeptPlace>();
+  const cutWatches = new Map<string, Set<{ conversation: string; from?: number }>>();
+
+  const hearSource = (key: string, { prompt, turn }: PromptTakenFact): void => {
     const matched = prompt !== undefined && notes.get(key) === prompt;
     if (matched) notes.delete(key);
+    if (matched && turn !== undefined) appTurnTaken(key, turn);
     const heard = sources.get(key) ?? [];
     heard.push(matched ? 'app' : 'terminal');
     sources.set(key, heard);
@@ -114,31 +213,135 @@ export function createActivity({
   const mappingOf = (key: string): ActivityMapping => {
     const found = mappings.get(key);
     if (found !== undefined) return found;
+    const conversation = conversationOf(key) ?? '';
+    toldIn.set(key, conversation);
     const made = createActivityMapping({
       key,
-      conversation: conversationOf(key) ?? '',
+      conversation,
       sourceOf: () => sources.get(key)?.shift() ?? 'terminal',
     });
     mappings.set(key, made);
     return made;
   };
 
+  /**
+   * The place an event keeps: its entry's, counted among the entry's
+   * events told so far, or the read place; never before the last event's.
+   */
+  const placeFor = (key: string, entry: RecordSpan | undefined): KeptPlace => {
+    const last = lastPlaces.get(key);
+    const read = reading.get(key);
+    const place: KeptPlace =
+      entry === undefined
+        ? {
+            // With no conversation known (a session that never named one), where the last event was.
+            conversation: read?.conversation ?? conversationOf(key) ?? last?.conversation ?? '',
+            ...(read?.offset === undefined ? {} : { offset: read.offset }),
+            k: 0,
+            by: 'read-place',
+          }
+        : {
+            conversation: entry.conversation,
+            offset: entry.from,
+            k: last?.by === 'entry' && sameEntry(last, entry) ? last.k + 1 : 0,
+            by: 'entry',
+          };
+    const kept = last !== undefined && isAfter(last, place) ? { ...last, by: place.by } : place;
+    lastPlaces.set(key, kept);
+    return kept;
+  };
+
+  /**
+   * The marker's place: before its conversation's head. What follows it is
+   * at the conversation's start, the head included.
+   */
+  const placeOfMarker = (key: string, conversation: string): KeptPlace => {
+    const place: KeptPlace = { conversation, offset: CONVERSATION_HEAD, k: 0, by: 'entry' };
+    lastPlaces.set(key, place);
+    begun.set(key, conversation);
+    if (reading.get(key)?.conversation !== conversation)
+      reading.set(key, { conversation, offset: 0 });
+    return place;
+  };
+
+  /** The fact naming the conversation a launch noted, with its note, taken. */
+  const withNote = (key: string, fact: ActivityFact): ActivityFact => {
+    if (fact.type !== 'conversation') return fact;
+    const notes = beginnings.get(key);
+    const began = notes?.get(fact.conversationId);
+    if (began === undefined) return fact;
+    notes?.delete(fact.conversationId);
+    return { ...fact, began };
+  };
+
   const map = (key: string, heard: readonly HeardFact[]): void => {
     const mapping = mappingOf(key);
-    for (const { fact, at } of heard) {
-      for (const event of mapping(fact, at)) stream.append(event);
+    for (const { fact, at, entry } of heard) {
+      const span = entry ?? spanOf(fact);
+      for (const event of mapping(withNote(key, fact), at)) {
+        const place =
+          event.type === 'conversation-began'
+            ? placeOfMarker(key, event.conversation)
+            : placeFor(key, span);
+        stream.append(event, place);
+      }
+      if (fact.type === 'conversation') movedTo(key, fact.conversationId);
     }
+  };
+
+  /** The key's events are told in a conversation from now: a reading of it begun ahead counts. */
+  const movedTo = (key: string, conversation: string): void => {
+    toldIn.set(key, conversation);
+    const ahead = readsAhead.get(key);
+    if (ahead === undefined || ahead.conversation !== conversation) return;
+    readsAhead.delete(key);
+    reading.set(key, ahead);
   };
   const order = createActivityOrder({ release: map, clock });
 
+  /** Moves the key's read place by a fact of the record's, before it is ordered. */
+  const read = (key: string, fact: ActivityFact): void => {
+    if (fact.type === 'record-begun') {
+      readTo(key, { conversation: fact.conversation, offset: fact.from });
+      for (const watch of cutWatches.get(key) ?? []) {
+        if (watch.from === undefined && watch.conversation === fact.conversation) {
+          watch.from = fact.from;
+        }
+      }
+      return;
+    }
+    const span = spanOf(fact);
+    if (span !== undefined) readTo(key, { conversation: span.conversation, offset: span.to });
+  };
+
+  /**
+   * Sets the key's read place; in a conversation its events are not told
+   * in yet (the move to it still to tell), only once the move is told.
+   */
+  const readTo = (key: string, place: ReadPlace & { offset: number }): void => {
+    const current = toldIn.get(key);
+    if (current !== undefined && current !== '' && current !== place.conversation) {
+      readsAhead.set(key, place);
+    } else reading.set(key, place);
+  };
+
+  /** The facts of each key whose launch is under way, held until the host confirms its start. */
+  const launching = new Map<string, ActivityFact[]>();
+
   const feed = (key: string, facts: readonly ActivityFact[]): void => {
+    const held = launching.get(key);
+    if (held !== undefined) {
+      held.push(...facts);
+      return;
+    }
     for (const fact of facts) {
-      if (fact.type === 'prompt-taken' && fact.byAgent !== true) hearSource(key, fact.prompt);
+      if (fact.type === 'prompt-taken' && fact.byAgent !== true) hearSource(key, fact);
+      read(key, fact);
       order.hear(key, fact);
     }
   };
 
-  const snapshot = (key: string): ActivitySnapshot => {
+  const snapshot = (key: string): ActivityPresent => {
     const now = session(key);
     return {
       key,
@@ -162,22 +365,76 @@ export function createActivity({
   return {
     noted: (key, prompt) => void notes.set(key, prompt),
     dropNote: (key) => void notes.delete(key),
+    beginning(key, conversation, began) {
+      const notes = beginnings.get(key) ?? new Map<string, ConversationBeginning>();
+      beginnings.set(key, notes);
+      if (began !== undefined) {
+        notes.set(conversation, began);
+        return;
+      }
+      // A resume: the notes of other conversations are of launches that never reached their agent.
+      for (const noted of notes.keys()) if (noted !== conversation) notes.delete(noted);
+    },
+    launching: (key) => void launching.set(key, []),
+    launched(key) {
+      const held = launching.get(key);
+      launching.delete(key);
+      if (held !== undefined) feed(key, held);
+    },
+    launchFailed(key, conversation) {
+      launching.delete(key);
+      notes.delete(key);
+      beginnings.get(key)?.delete(conversation);
+    },
     told: (key, facts) => feed(key, facts),
     withdrawn: (key) => feed(key, [{ type: 'prompt-withdrawn' }]),
     gone(key) {
       notes.delete(key);
       order.gone(key);
+      mappings.get(key)?.({ type: 'session-ended' }, clock().toISOString());
+      sources.delete(key);
+      const conversation = reading.get(key)?.conversation ?? conversationOf(key);
+      if (conversation !== undefined) reading.set(key, { conversation });
     },
     forget(key) {
+      launching.delete(key);
       order.forget(key);
       sources.delete(key);
       mappings.delete(key);
       notes.delete(key);
+      beginnings.delete(key);
+      begun.delete(key);
+      toldIn.delete(key);
+      readsAhead.delete(key);
+      reading.delete(key);
+      lastPlaces.delete(key);
       stream.remove(key);
     },
-    follow: (key, handler) => stream.follow(key, handler),
+    follow(key, handler, onSnapshot) {
+      if (onSnapshot !== undefined) {
+        onSnapshot({ ...snapshot(key), cursor: stream.opening(key) });
+      }
+      return stream.follow(key, handler);
+    },
     connect: (key, after, send) => stream.connect(key, after, () => snapshot(key), send),
     snapshot,
+    placeBefore: (key, cursor) => stream.placeKept(key, cursor),
+    through: (key, cursor) => stream.through(key, cursor),
+    readPlace: (key) => reading.get(key),
+    lastBegun: (key) => begun.get(key),
+    watchCut(key, conversation) {
+      const watch: { conversation: string; from?: number } = { conversation };
+      const watches = cutWatches.get(key) ?? new Set();
+      watches.add(watch);
+      cutWatches.set(key, watches);
+      return {
+        from: () => watch.from,
+        stop() {
+          watches.delete(watch);
+          if (watches.size === 0) cutWatches.delete(key);
+        },
+      };
+    },
     cursor: () => stream.cursor(),
     close() {
       for (const stop of stops) stop?.();
@@ -185,4 +442,32 @@ export function createActivity({
       stream.close();
     },
   };
+}
+
+/** The entry a fact of the record was read from, when read live. */
+function spanOf(fact: ActivityFact): RecordSpan | undefined {
+  switch (fact.type) {
+    case 'message':
+    case 'interrupted':
+    case 'recorded':
+    case 'command-done':
+      return fact.span;
+    default:
+      return undefined;
+  }
+}
+
+function sameEntry(place: RecordPlace, entry: RecordSpan): boolean {
+  return place.conversation === entry.conversation && place.offset === entry.from;
+}
+
+/**
+ * Whether a place is past another: in a later conversation (a key's
+ * conversations only move forward), or further into the same record.
+ */
+function isAfter(place: RecordPlace, other: RecordPlace): boolean {
+  if (place.conversation !== other.conversation) return false;
+  const offset = place.offset ?? Number.POSITIVE_INFINITY;
+  const otherOffset = other.offset ?? Number.POSITIVE_INFINITY;
+  return offset > otherOffset || (offset === otherOffset && place.k > other.k);
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCockpitClient, isCockpitError } from '../../src/client/index.ts';
-import { openPage } from '../support/browser-page.ts';
+import { loadAfresh, openPage } from '../support/browser-page.ts';
 import { json, startWireServer, type WireServer } from '../support/wire-server.ts';
 
 const token = 'kq3J_x-9Zt0aPbXw2eYc8vRm4nLs6uHd1oQiGfAjK7E';
@@ -229,5 +229,115 @@ describe('the client interrupts, ends and removes a unit of work', () => {
 
     expect(isCockpitError(error, 'interrupt-unconfirmed')).toBe(true);
     expect(error).toMatchObject({ key: 'k', state: 'busy' });
+  });
+});
+
+describe("the client's reads of the sessions and a key's history", () => {
+  const session = { key: 'chapter-1', state: 'idle', since: '2026-12-03T10:00:00.000Z' };
+
+  it('lists the sessions: their list, as the server gave it', async () => {
+    server.answer('/sessions', json(200, { sessions: [session] }));
+
+    expect(await createCockpitClient({ baseUrl: server.baseUrl }).sessions.list()).toEqual([
+      session,
+    ]);
+    expect(theRequest()).toMatchObject({
+      method: 'GET',
+      path: '/sessions',
+      token,
+      body: undefined,
+    });
+  });
+
+  it('refuses a list with no token, as every request', async () => {
+    openPage('http://127.0.0.1:8765/');
+    // The client reads the page's token as it loads: a page with none loads it afresh.
+    const loaded = await loadAfresh(() => import('../../src/client/index.ts'));
+    // The cockpit refuses a request that carries no token, as every one.
+    server.answer(
+      '/sessions',
+      json(401, { error: { name: 'CockpitError', code: 'no-token', message: 'No valid token.' } }),
+    );
+
+    // The module loaded afresh has its own error class: its own check tells it.
+    await expect(
+      loaded.createCockpitClient({ baseUrl: server.baseUrl }).sessions.list(),
+    ).rejects.toSatisfy((error) => loaded.isCockpitError(error, 'no-token'));
+    expect(server.requests.map((request) => request.token)).toEqual([undefined]);
+  });
+
+  it("refuses a list whose token the server refuses: the server's no-token", async () => {
+    server.answer(
+      '/sessions',
+      json(401, { error: { name: 'CockpitError', code: 'no-token', message: 'No valid token.' } }),
+    );
+
+    await expect(
+      createCockpitClient({ baseUrl: server.baseUrl }).sessions.list(),
+    ).rejects.toSatisfy((error) => isCockpitError(error, 'no-token'));
+  });
+
+  it('refuses a list it cannot get: unreachable', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(
+      createCockpitClient({ baseUrl: server.baseUrl }).sessions.list(),
+    ).rejects.toSatisfy((error) => isCockpitError(error, 'unreachable'));
+  });
+
+  it("reads a key's history: its options posted with the key, the page as the server gave it", async () => {
+    const page = {
+      items: [
+        { type: 'message', key: 'chapter-1', conversation: 'c1', at: session.since, text: 'Done.' },
+      ],
+      before: 'h1:c1:0',
+    };
+    server.answer('/activity/history', json(200, page));
+
+    const read = await createCockpitClient({ baseUrl: server.baseUrl }).activity.history(
+      'chapter-1',
+      {
+        before: 'h1:c1:100',
+      },
+    );
+
+    expect(read).toEqual(page);
+    expect(theRequest()).toMatchObject({
+      method: 'POST',
+      path: '/activity/history',
+      token,
+      body: { key: 'chapter-1', before: 'h1:c1:100' },
+    });
+  });
+
+  it('refuses a key that is no key with TypeError, and asks nothing', async () => {
+    const client = createCockpitClient({ baseUrl: server.baseUrl });
+
+    for (const key of ['', 'A', 'a b']) {
+      await expect(client.activity.history(key)).rejects.toThrow(TypeError);
+    }
+    expect(server.requests).toEqual([]);
+  });
+
+  it("refuses with the server's error and its fields", async () => {
+    server.answer(
+      '/activity/history',
+      json(404, {
+        error: {
+          name: 'CockpitError',
+          code: 'unknown-id',
+          message: 'No such place.',
+          id: 'h1:c9:0',
+        },
+      }),
+    );
+
+    await expect(
+      createCockpitClient({ baseUrl: server.baseUrl }).activity.history('chapter-1', {
+        before: 'h1:c9:0',
+      }),
+    ).rejects.toMatchObject({ code: 'unknown-id', id: 'h1:c9:0' });
   });
 });

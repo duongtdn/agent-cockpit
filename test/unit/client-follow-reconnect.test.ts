@@ -327,7 +327,19 @@ describe("a follow whose path moves with what it received (the activity's cursor
     const stopActivity = client.activity.follow('explain-a', () => {});
     const activity = FakeWebSocket.last();
     activity.accept();
-    activity.deliver(JSON.stringify({ type: 'activity-opened', cursor: 'e1.4' }));
+    activity.deliver(
+      JSON.stringify({
+        type: 'activity-opened',
+        cursor: 'e1.4',
+        snapshot: {
+          key: 'explain-a',
+          at: '2026-12-03T10:00:00.000Z',
+          asks: [],
+          requests: [],
+          cursor: 'e1.4',
+        },
+      }),
+    );
     activity.drop();
     await vi.advanceTimersByTimeAsync(FIRST_DELAY_MS);
 

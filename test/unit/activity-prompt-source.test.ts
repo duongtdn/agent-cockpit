@@ -11,12 +11,17 @@ const OTHER = 'chapter-2';
 
 let activity: Activity;
 let told: LiveActivityEvent[];
+let appTurns: string[];
 
 beforeEach(() => {
+  appTurns = [];
   activity = createActivity({
     session: () => undefined,
     conversationOf: () => '6f1c2f0e-3b1a-4c66-9d57-0a4b8a3e5c11',
     asks: createTestAsks(),
+    appTurnTaken: (key, turn) => {
+      appTurns.push(`${key} ${turn}`);
+    },
   });
   told = [];
   activity.follow(KEY, (event) => told.push(event));
@@ -89,5 +94,18 @@ describe("a prompt's source", () => {
     ]);
 
     expect(sources()).toEqual([`${KEY} app`, `${KEY} app`]);
+  });
+});
+
+describe("the app's turns, written for history", () => {
+  it("are the turns of prompts the app's note matched, with their turn; not a terminal's, an agent's, or one with no turn", () => {
+    activity.noted(KEY, 'Explain a');
+    taken('Explain a');
+    taken('Explain b');
+    activity.noted(KEY, 'Explain c');
+    taken('Explain c', KEY, true);
+    activity.told(KEY, [{ type: 'prompt-taken', prompt: 'Explain c' }]);
+
+    expect(appTurns).toEqual([`${KEY} p`]);
   });
 });

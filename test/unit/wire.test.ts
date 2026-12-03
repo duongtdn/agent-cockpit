@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { activityMessageOf } from '../../src/client/follow-activity.ts';
+import { HISTORY_BODY } from '../../src/server/http/handler.ts';
 import {
+  ACTIVITY_HISTORY_PATH,
   FOLLOW_ACTIVITY_PATH,
   FOLLOW_ASKS_PATH,
   followActivityPath,
@@ -240,7 +242,13 @@ describe('the path that follows activity', () => {
 });
 
 describe("the client's reading of the activity stream's messages", () => {
-  const snapshot = { key: 'chapter-1', at: '2026-12-03T10:00:00.000Z', asks: [], requests: [] };
+  const snapshot = {
+    key: 'chapter-1',
+    at: '2026-12-03T10:00:00.000Z',
+    asks: [],
+    requests: [],
+    cursor: 'e.2',
+  };
   const event = {
     type: 'message',
     key: 'chapter-1',
@@ -251,14 +259,22 @@ describe("the client's reading of the activity stream's messages", () => {
   };
 
   it.each([
-    ['an opening', { type: 'activity-opened', cursor: 'e.2' }],
-    ['an opening with the snapshot', { type: 'activity-opened', cursor: 'e.2', snapshot }],
+    [
+      'an opening, with the snapshot and its place',
+      { type: 'activity-opened', cursor: 'e.2', snapshot },
+    ],
     ['an event', { type: 'activity', event }],
     [
       'a gap',
       {
         type: 'activity',
-        event: { type: 'gap', key: 'chapter-1', at: snapshot.at, cursor: 'e.9', snapshot },
+        event: {
+          type: 'gap',
+          key: 'chapter-1',
+          at: snapshot.at,
+          cursor: 'e.9',
+          snapshot: { ...snapshot, cursor: 'e.9' },
+        },
       },
     ],
   ])('reads %s, each carrying the cursor the server gave', (_, message) => {
@@ -267,6 +283,15 @@ describe("the client's reading of the activity stream's messages", () => {
 
   it.each([
     ['an opening with no cursor', { type: 'activity-opened' }],
+    ['an opening with no snapshot', { type: 'activity-opened', cursor: 'e.2' }],
+    [
+      'an opening whose snapshot has no place',
+      { type: 'activity-opened', cursor: 'e.2', snapshot: { ...snapshot, cursor: undefined } },
+    ],
+    [
+      'an opening whose snapshot’s place is no string',
+      { type: 'activity-opened', cursor: 'e.2', snapshot: { ...snapshot, cursor: 2 } },
+    ],
     ['an opening whose cursor is no string', { type: 'activity-opened', cursor: 3 }],
     ['an event with no cursor', { type: 'activity', event: { ...event, cursor: undefined } }],
     ['an event whose cursor is no string', { type: 'activity', event: { ...event, cursor: 3 } }],
@@ -279,5 +304,31 @@ describe("the client's reading of the activity stream's messages", () => {
   it('skips binary data and what is no JSON', () => {
     expect(activityMessageOf(new ArrayBuffer(4))).toBeUndefined();
     expect(activityMessageOf('{"type":')).toBeUndefined();
+  });
+});
+
+describe("the path and the body of a key's history", () => {
+  it('is read at /activity/history', () => {
+    expect(ACTIVITY_HISTORY_PATH).toBe('/activity/history');
+  });
+
+  it.each([
+    [{ key: 'chapter-1' }],
+    [{ key: 'chapter-1', before: 'h1:c1:0' }],
+    [{ key: 'chapter-1', conversation: 'c1', task: 'a1' }],
+  ])('reads %j', (body) => {
+    expect(HISTORY_BODY.safeParse(body)).toEqual({ success: true, data: body });
+  });
+
+  it.each([
+    ['no key', {}],
+    ['a key that is no text', { key: 3 }],
+    ['a place that is no text', { key: 'a', before: 3 }],
+    ['a conversation that is no text', { key: 'a', conversation: null }],
+    ['a task that is no text', { key: 'a', task: {} }],
+    ['a field it does not know', { key: 'a', after: 'e.1' }],
+    ['no object', 'a'],
+  ])('refuses %s', (_, body) => {
+    expect(HISTORY_BODY.safeParse(body).success).toBe(false);
   });
 });

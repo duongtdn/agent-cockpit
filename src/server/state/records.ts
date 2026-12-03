@@ -35,6 +35,12 @@ export interface UnitRecord extends SessionRecord {
    * key, and a run that gives another is refused.
    */
   readonly launchSettings: DriverSettings;
+  /**
+   * The agent's ids of the turns the app began (a prompt it ran or sent,
+   * taken), oldest first: what tells a prompt in the key's history the
+   * app's. A record written before they were kept reads with none.
+   */
+  readonly appTurns: readonly string[];
 }
 
 /**
@@ -118,6 +124,7 @@ const unitRecordSchema: z.ZodType<UnitRecord> = z.object({
   history: z.array(historyEntrySchema),
   directory: z.string().min(1),
   launchSettings: z.json(),
+  appTurns: z.array(z.string()).default([]),
 });
 
 /** A record's file: its record, and its place in the order keys were first recorded. */

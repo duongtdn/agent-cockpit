@@ -17,6 +17,7 @@ for (let n = 1; ; n += 1) {
     earlierConversations: [],
     directory: '.',
     launchSettings: { round: n },
+    appTurns: [],
     history: Array.from({ length: 20_000 }, (_, i) => ({
       operation: 'run' as const,
       jobId: 'explain',

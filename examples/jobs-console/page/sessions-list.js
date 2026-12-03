@@ -6,7 +6,7 @@
 // typed, an open history, a removal being confirmed or a result stays.
 // Each card follows its key's activity while it is listed.
 
-import { drawActivity } from './activity.js';
+import { drawActivity, drawEarlier } from './activity.js';
 import { showError, showPending, showResult, tasksNamed } from './results.js';
 
 /** The states a turn runs in, which Stop interrupts. */
@@ -181,7 +181,7 @@ function drawCard(key, client, showTerminal, removalStatus) {
       const answer = session.state === 'idle' ? (session.lastMessage ?? '') : '';
       lastAnswer.textContent = answer;
       lastAnswer.title = answer;
-      showHistory(history, session.record);
+      showHistory(history, session.record, key, client);
     },
   };
 }
@@ -233,8 +233,11 @@ function drawRemovalConfirmation(key, remove) {
   };
 }
 
-/** The record's history, newest first, and the conversations it worked in before. */
-function showHistory(details, record) {
+/**
+ * The record's history, newest first, and the conversations it worked in
+ * before: each one's own activity read from the agent's record on request.
+ */
+function showHistory(details, record, key, client) {
   const entries = record?.history ?? [];
   const wasOpen = details.open;
   const list = element('ol', { reversed: true });
@@ -247,6 +250,7 @@ function showHistory(details, record) {
     }),
   );
   const earlier = record?.earlierConversations ?? [];
+  details.conversations ??= new Map();
   details.replaceChildren(
     element('summary', { textContent: `History (${entries.length})` }),
     list,
@@ -256,8 +260,43 @@ function showHistory(details, record) {
         ? `Conversation ${short(record.conversationId)}; before it: ${earlier.map(short).join(', ') || 'none'}.`
         : 'No record yet.',
     }),
+    ...earlier.map((conversation) =>
+      conversationOf(details.conversations, conversation, key, client),
+    ),
   );
   details.open = wasOpen;
+}
+
+/**
+ * An earlier conversation's own activity: a button that reads it, then its
+ * lines, with "Earlier" for the pages before. Kept across redraws.
+ */
+function conversationOf(views, conversation, key, client) {
+  const kept = views.get(conversation);
+  if (kept !== undefined) return kept;
+  const view = element('div', { className: 'earlier-conversation' });
+  const read = button(
+    `Read conversation ${short(conversation)}`,
+    `Read conversation ${short(conversation)}`,
+  );
+  const lines = element('ol', { className: 'conversation-history' });
+  const earlier = drawEarlier(
+    (before) =>
+      client.activity.history(key, { conversation, ...(before === undefined ? {} : { before }) }),
+    lines,
+  );
+  read.addEventListener('click', async () => {
+    read.disabled = true;
+    try {
+      lines.replaceChildren();
+      await earlier.readThrough(undefined, null);
+    } finally {
+      read.disabled = false;
+    }
+  });
+  view.append(read, earlier.element, lines);
+  views.set(conversation, view);
+  return view;
 }
 
 /** A conversation's id, shortened as a person tells them apart. */

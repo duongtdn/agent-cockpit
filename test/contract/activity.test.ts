@@ -1,5 +1,12 @@
+import { statSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { type FollowedEvent, followedActivity } from '../support/activity-events.ts';
+import {
+  type ComparedItem,
+  type FollowedEvent,
+  followedActivity,
+  historyThrough,
+  sameAsLive,
+} from '../support/activity-events.ts';
 import { HOUSE } from '../support/channel-client.ts';
 import {
   apiError,
@@ -10,11 +17,13 @@ import {
   turn,
 } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
+import { findTranscript } from '../support/transcript-files.ts';
 import { agentWill, askAt, askingCockpit, turnEnded } from './asks-harness.ts';
 import {
   type ContractCockpit,
   type ContractCockpitOptions,
   SAID_KEY,
+  SAY,
   sessionAfter,
   startContractCockpit,
 } from './cockpit-harness.ts';
@@ -391,6 +400,466 @@ it('188 — Esc while a text streams: the text as far as it was written, then th
     text: expect.stringMatching(/^Writing a long answer that will be cut\./),
   });
   expect(interrupted).toEqual({ type: 'interrupted', ...common(turnId) });
+});
+
+/**
+ * The key's history, read whole once the turns ended, beside what the
+ * follow gave: the same, as the history's rules compare them, and holding
+ * each type named.
+ */
+async function sameInHistory(
+  cockpit: ContractCockpit,
+  followed: ReturnType<typeof followedActivity>,
+  types: readonly string[],
+): Promise<{ items: Readonly<Record<string, unknown>>[]; compared: ComparedItem[] }> {
+  const items = await historyThrough(cockpit.cockpit.activity, SAID_KEY);
+  const [live, compared] = sameAsLive(followed.events, items);
+  expect(compared.length).toBeGreaterThan(0);
+  expect(compared.map((item) => item.type)).toEqual(expect.arrayContaining([...types]));
+  expect(compared).toEqual(live);
+  return { items, compared };
+}
+
+it(
+  '189 — History of a run with texts, a call that runs and one that fails, and the channel’s calls accepted and refused: what the follow told, read from the record; its channel calls with no id',
+  async () => {
+    const { cockpit, followed } = await followedCockpit({
+      channel: HOUSE,
+      driver: { permissions: { allow: ['Bash'] } },
+    });
+    const tool = (message: string) => `mcp__${cockpit.name}__${message}`;
+    cockpit.channel.on('publishModel', () => {});
+    cockpit.api.script(
+      turn('I look first.', toolUse('Bash', { command: 'true', description: 'Nothing' })),
+      turn('Now it fails.', toolUse('Bash', { command: 'exit 3', description: 'Fail on purpose' })),
+      turn('Done.'),
+    );
+    await cockpit.say('look then');
+    await turnEnded(cockpit, 'Done.');
+    for (let round = 1; !offered(cockpit, tool('publishModel')); round++) {
+      cockpit.api.script(turn(`Ready ${round}.`));
+      await cockpit.send(SAID_KEY, `ready ${round}?`);
+      await turnEnded(cockpit, `Ready ${round}.`);
+    }
+    cockpit.api.script(
+      turn(toolUse(tool('publishModel'), { rooms: [{ name: 'Hall' }] })),
+      turn(toolUse(tool('publishModel'), { rooms: 'none' })),
+      turn('Published.'),
+    );
+    await cockpit.send(SAID_KEY, 'publish the model');
+    await turnEnded(cockpit, 'Published.');
+    await eventOf(
+      cockpit,
+      followed,
+      (event) => event.type === 'message' && event.text === 'Published.',
+    );
+    await eventOf(
+      cockpit,
+      followed,
+      (event) =>
+        event.type === 'turn-ended' &&
+        followed.events.indexOf(event) >
+          followed.events.findIndex(
+            (each) => each.type === 'message' && each.text === 'Published.',
+          ),
+    );
+
+    const { items, compared } = await sameInHistory(cockpit, followed, [
+      'prompt',
+      'message',
+      'tool-started',
+      'tool-finished',
+      'channel-call',
+      'turn-ended',
+    ]);
+    expect(
+      compared.filter((item) => item.type === 'tool-finished').map((item) => item.outcome),
+    ).toEqual(expect.arrayContaining(['done', 'failed']));
+    expect(
+      compared.find((item) => item.type === 'tool-finished' && item.outcome === 'failed'),
+    ).toMatchObject({
+      error: 'Exit code 3',
+    });
+    const calls = items.filter((item) => item.type === 'channel-call');
+    expect(calls).toHaveLength(2);
+    for (const call of calls) expect(call).not.toHaveProperty('id');
+  },
+  PATIENCE.longContractTest,
+);
+
+it('190 — History tells a prompt the app sent the app’s and one typed in the terminal the terminal’s, as live did', async () => {
+  const { cockpit, followed } = await followedCockpit();
+  cockpit.api.script(turn('First.'), turn('Typed.'));
+  await cockpit.say('first');
+  await turnEnded(cockpit, 'First.');
+  await cockpit.submitInTerminal(SAID_KEY, 'typed by a person');
+  await turnEnded(cockpit, 'Typed.');
+  await eventOf(cockpit, followed, (event) => event.type === 'message' && event.text === 'Typed.');
+
+  const { compared } = await sameInHistory(cockpit, followed, ['prompt']);
+  expect(compared.filter((item) => item.type === 'prompt').map((item) => item.source)).toEqual([
+    'app',
+    'terminal',
+  ]);
+});
+
+it('191 — History of a turn failing on an API error: its end with the same error as live', async () => {
+  const { cockpit, followed } = await followedCockpit({
+    shim: { variables: { CLAUDE_CODE_MAX_RETRIES: '0' } },
+  });
+  cockpit.api.script(apiError(500));
+  await cockpit.say('fail now');
+  await eventOf(cockpit, followed, (event) => event.type === 'turn-ended');
+
+  const { compared } = await sameInHistory(cockpit, followed, ['prompt', 'turn-ended']);
+  expect(compared.at(-1)).toMatchObject({
+    error: { kind: 'server', message: expect.stringMatching(/\S/) },
+  });
+});
+
+it('192 — History of an Esc while a text streams: the cut text and the interruption, in the same turn, as live', async () => {
+  const { cockpit, followed } = await followedCockpit();
+  cockpit.api.script(
+    streamingTurn(turn('Writing a long answer that will be cut. '.repeat(20)), {
+      pieceLength: 12,
+      gapMs: 40,
+    }),
+  );
+  await cockpit.say('write long');
+  const held = await cockpit.api.heldRequest(1);
+  await agentWill(cockpit, () =>
+    expect(cockpit.terminal(SAID_KEY).screen()).resolves.toMatch(/↓ ([3-9]\d|\d{3,}) tokens/u),
+  );
+  await cockpit.terminal(SAID_KEY).press('Escape');
+  await eventOf(cockpit, followed, (event) => event.type === 'interrupted');
+  held.release();
+
+  const { compared } = await sameInHistory(cockpit, followed, ['prompt', 'message', 'interrupted']);
+  expect(new Set(compared.map((item) => item.turn))).toEqual(new Set([turnOf(followed.events)]));
+});
+
+it('193 — History of /compact typed while idle: compacted, manual, of no turn, as live', async () => {
+  const { cockpit, followed } = await followedCockpit();
+  cockpit.api.script(turn('Something to compact.'), turn('The summary.'), turn('The summary.'));
+  await cockpit.say('say one line');
+  await turnEnded(cockpit, 'Something to compact.');
+  await eventOf(cockpit, followed, (event) => event.type === 'turn-ended');
+  const from = cockpit.timeline.length;
+  await cockpit.submitInTerminal(SAID_KEY, '/compact', 'PreCompact');
+  await sessionAfter(cockpit, 'idle', from);
+  await eventOf(cockpit, followed, (event) => event.type === 'compacted');
+
+  const { compared } = await sameInHistory(cockpit, followed, ['compacted']);
+  const compacted = compared.find((item) => item.type === 'compacted');
+  expect(compacted).toMatchObject({ trigger: 'manual' });
+  expect(compacted).not.toHaveProperty('turn');
+});
+
+it('194 — History of a background task: its start and finish in the key’s line as live; its own activity read from its own record, in the key’s conversation, of no turn', async () => {
+  const { cockpit, followed } = await followedCockpit({
+    driver: { permissions: { allow: ['Bash'] } },
+  });
+  const TASK_PROMPT = 'Count the files.';
+  cockpit.api.script(
+    turn(
+      'Starting a task.',
+      toolUse('Agent', {
+        description: 'Count files',
+        prompt: TASK_PROMPT,
+        subagent_type: 'general-purpose',
+        run_in_background: true,
+      }),
+    ),
+    turn('Started.'),
+    turn('Noted.'),
+  );
+  cockpit.api.scriptConversation(
+    TASK_PROMPT,
+    heldTurn(turn('Counting.', toolUse('Bash', { command: 'true', description: 'Count' }))),
+    turn('Counted.'),
+  );
+  await cockpit.say('start a task');
+  await cockpit.sessionIn(SAID_KEY, 'idle');
+  const held = await cockpit.api.heldRequest();
+  held.release();
+  await eventOf(cockpit, followed, (event) => event.type === 'message' && event.text === 'Noted.');
+  await eventOf(
+    cockpit,
+    followed,
+    (event) =>
+      event.type === 'turn-ended' &&
+      followed.events.indexOf(event) >
+        followed.events.findIndex((each) => each.type === 'message' && each.text === 'Noted.'),
+  );
+
+  const { compared } = await sameInHistory(cockpit, followed, ['task-started', 'task-finished']);
+  const started = compared.find((item) => item.type === 'task-started') as { task: { id: string } };
+  expect(started).toMatchObject({ task: { type: 'general-purpose', description: 'Count files' } });
+  expect(compared.find((item) => item.type === 'task-finished')).toMatchObject({
+    lastMessage: 'Counted.',
+  });
+  const own = await historyThrough(cockpit.cockpit.activity, SAID_KEY, undefined, {
+    task: started.task.id,
+  });
+  const conversation = cockpit.conversationOf(SAID_KEY);
+  expect(own.map((item) => (item.type === 'message' ? `message ${item.text}` : item.type))).toEqual(
+    ['message Counting.', 'tool-started', 'tool-finished', 'message Counted.'],
+  );
+  for (const item of own) {
+    expect(item).toMatchObject({ key: SAID_KEY, conversation });
+    expect(item).not.toHaveProperty('turn');
+  }
+});
+
+it('195 — History of a call the app denies: its end failed with the app’s message, as live', async () => {
+  const asking = await askingCockpit();
+  const { cockpit } = asking;
+  const followed = followedActivity();
+  cockpit.cockpit.activity.follow(SAID_KEY, followed.onEvent);
+  cockpit.api.script(
+    turn(toolUse('Bash', { command: 'touch b', description: 'Create b' })),
+    turn('Not made.'),
+  );
+  await cockpit.say('make b');
+  const ask = await askAt(asking, 0);
+  await cockpit.cockpit.asks.answer(ask.id, { allow: false, message: 'Keep the old API.' });
+  await turnEnded(cockpit, 'Not made.');
+  await eventOf(cockpit, followed, (event) => event.type === 'turn-ended');
+
+  const { compared } = await sameInHistory(cockpit, followed, ['tool-finished']);
+  expect(compared.find((item) => item.type === 'tool-finished')).toMatchObject({
+    outcome: 'failed',
+    error: 'Keep the old API.',
+  });
+});
+
+/**
+ * The seam at a cursor the follow gave: history through it holds what the
+ * follow told up to and including the event at it, as the rules compare them.
+ */
+async function throughCursor(
+  cockpit: ContractCockpit,
+  followed: ReturnType<typeof followedActivity>,
+  cursor: string,
+): Promise<ComparedItem[]> {
+  const page = await historyThrough(cockpit.cockpit.activity, SAID_KEY, cursor);
+  const index = followed.events.findIndex((event) => event.cursor === cursor);
+  const [live, read] = sameAsLive(followed.events.slice(0, index + 1), page);
+  expect(read).toEqual(live);
+  return read;
+}
+
+/** The marker the follow told, and the cursor of the event before it. */
+function markerTold(followed: ReturnType<typeof followedActivity>) {
+  const index = followed.events.findIndex((event) => event.type === 'conversation-began');
+  expect(index).toBeGreaterThan(0);
+  return {
+    marker: followed.events[index] as FollowedEvent,
+    before: (followed.events[index - 1] as FollowedEvent).cursor,
+  };
+}
+
+it('196 — History of a fresh start: the first conversation, its marker fresh-on-request with its time, live and in history, the second; the live line across both the same', async () => {
+  const { cockpit, followed } = await followedCockpit();
+  cockpit.api.script(turn('One.'), turn('Two.'));
+  await cockpit.say('one');
+  await turnEnded(cockpit, 'One.');
+  // The first turn's end recorded before the fresh start signals its agent: one signalled
+  // within a moment of its Stop never writes it, and history then has no end for that turn.
+  await eventOf(cockpit, followed, (event) => event.type === 'turn-ended');
+  const first = cockpit.conversationOf(SAID_KEY);
+  await cockpit.run(SAY.id, { prompt: 'two', key: SAID_KEY }, { fresh: true });
+  await turnEnded(cockpit, 'Two.');
+  await eventOf(cockpit, followed, (event) => event.type === 'message' && event.text === 'Two.');
+  await eventOf(
+    cockpit,
+    followed,
+    (event) => event.type === 'turn-ended' && event.conversation !== first,
+  );
+
+  const { items, compared } = await sameInHistory(cockpit, followed, [
+    'prompt',
+    'message',
+    'turn-ended',
+    'conversation-began',
+  ]);
+  const second = cockpit.conversationOf(SAID_KEY);
+  const at = compared.findIndex((item) => item.type === 'conversation-began');
+  expect(compared[at]).toEqual({
+    type: 'conversation-began',
+    key: SAID_KEY,
+    conversation: second,
+    reason: 'fresh-on-request',
+  });
+  expect(followed.events.find((event) => event.type === 'conversation-began')).toHaveProperty(
+    'at',
+    expect.any(String),
+  );
+  expect(items.find((item) => item.type === 'conversation-began')).toHaveProperty(
+    'at',
+    expect.any(String),
+  );
+  expect(compared.slice(0, at).every((item) => item.conversation === first)).toBe(true);
+  expect(compared[at + 1]).toMatchObject({ type: 'prompt', conversation: second });
+  const marker = items.findIndex((item) => item.type === 'conversation-began');
+  expect(items.slice(0, marker).every((item) => item.conversation === first)).toBe(true);
+  expect(items.slice(marker + 1).every((item) => item.conversation === second)).toBe(true);
+
+  const told = markerTold(followed);
+  expect((await throughCursor(cockpit, followed, told.marker.cursor)).at(-1)).toMatchObject({
+    type: 'conversation-began',
+  });
+  expect(
+    (await throughCursor(cockpit, followed, told.before)).map((item) => item.type),
+  ).not.toContain('conversation-began');
+});
+
+it('197 — History of a /clear typed between two prompts: the marker cleared, with its time, live and in history, between them; what follows in the new conversation', async () => {
+  const { cockpit, followed } = await followedCockpit();
+  cockpit.api.script(turn('Before.'), turn('After.'));
+  await cockpit.say('before');
+  await turnEnded(cockpit, 'Before.');
+  const cleared = await cockpit.submitInTerminal(SAID_KEY, '/clear', 'SessionStart');
+  const conversation = String(cleared.session_id);
+  await cockpit.submitInTerminal(SAID_KEY, 'after');
+  await eventOf(
+    cockpit,
+    followed,
+    (event) => event.type === 'turn-ended' && event.conversation === conversation,
+  );
+
+  const { items, compared } = await sameInHistory(cockpit, followed, [
+    'prompt',
+    'message',
+    'conversation-began',
+  ]);
+  expect(compared.find((item) => item.type === 'conversation-began')).toEqual({
+    type: 'conversation-began',
+    key: SAID_KEY,
+    conversation,
+    reason: 'cleared',
+  });
+  expect(followed.events.find((event) => event.type === 'conversation-began')).toHaveProperty(
+    'at',
+    expect.any(String),
+  );
+  const marker = items.findIndex((item) => item.type === 'conversation-began');
+  expect(items[marker]).toEqual({
+    type: 'conversation-began',
+    key: SAID_KEY,
+    conversation,
+    reason: 'cleared',
+    at: expect.any(String),
+  });
+  expect(
+    items.slice(0, marker).some((item) => item.type === 'message' && item.text === 'Before.'),
+  ).toBe(true);
+  expect(items.slice(marker + 1).map((item) => item.conversation)).toEqual(
+    items.slice(marker + 1).map(() => conversation),
+  );
+  expect(
+    items.slice(marker + 1).some((item) => item.type === 'message' && item.text === 'After.'),
+  ).toBe(true);
+
+  const told = markerTold(followed);
+  expect((await throughCursor(cockpit, followed, told.marker.cursor)).at(-1)).toMatchObject({
+    type: 'conversation-began',
+  });
+  expect(
+    (await throughCursor(cockpit, followed, told.before)).map((item) => item.type),
+  ).not.toContain('conversation-began');
+});
+
+it('198 — History of a shell task: its start just before its call’s end, its finish just before the notification’s prompt, at the same places live and in history; no activity of its own', async () => {
+  const { cockpit, followed } = await followedCockpit({
+    driver: { permissions: { allow: ['Bash'] } },
+  });
+  cockpit.api.script(
+    turn(
+      'Starting a shell task.',
+      toolUse('Bash', {
+        command: 'sleep 2; echo shell-finished',
+        description: 'Wait then say',
+        run_in_background: true,
+      }),
+    ),
+    turn('Started the shell.'),
+    turn('Shell noted.'),
+  );
+  await cockpit.say('start a shell task');
+  await eventOf(
+    cockpit,
+    followed,
+    (event) => event.type === 'message' && event.text === 'Shell noted.',
+  );
+  await eventOf(
+    cockpit,
+    followed,
+    (event) =>
+      event.type === 'turn-ended' &&
+      followed.events.indexOf(event) >
+        followed.events.findIndex(
+          (each) => each.type === 'message' && each.text === 'Shell noted.',
+        ),
+  );
+
+  const live = followed.events.map((event) => event.type);
+  const started = followed.events.find((event) => event.type === 'task-started');
+  expect(started).toMatchObject({ task: { type: 'shell', description: 'Wait then say' } });
+  expect(live[live.indexOf('task-started') + 1]).toBe('tool-finished');
+  expect(followed.events[live.indexOf('task-finished') + 1]).toMatchObject({
+    type: 'prompt',
+    source: 'agent',
+  });
+  const { compared } = await sameInHistory(cockpit, followed, ['task-started', 'task-finished']);
+  const types = compared.map((item) => item.type);
+  expect(types[types.indexOf('task-started') + 1]).toBe('tool-finished');
+  expect(compared[types.indexOf('task-finished') + 1]).toMatchObject({
+    type: 'prompt',
+    source: 'agent',
+  });
+  // Through the cursors of the start and the finish: the same places.
+  for (const event of followed.events.filter(
+    (each) => each.type === 'task-started' || each.type === 'task-finished',
+  )) {
+    const through = await historyThrough(cockpit.cockpit.activity, SAID_KEY, event.cursor);
+    expect(through.at(-1)).toMatchObject({ type: event.type });
+  }
+  const id = started?.type === 'task-started' ? started.task.id : '';
+  expect(await cockpit.cockpit.activity.history(SAID_KEY, { task: id })).toEqual({ items: [] });
+});
+
+it('199 — History read while a run resumes the conversation ends where the reading began: none of the run’s events, its session’s record begun at the file’s size', async () => {
+  const { cockpit, followed } = await followedCockpit();
+  cockpit.api.script(turn('The first answer.'), turn('The second answer.'));
+  await cockpit.say('the first prompt');
+  await cockpit.sessionIn(SAID_KEY, 'idle');
+  const conversation = cockpit.conversationOf(SAID_KEY);
+  await cockpit.exitByItself(SAID_KEY, conversation);
+  const before = followed.events.length;
+  const size = statSync(findTranscript(cockpit.configFolder, conversation) as string).size;
+  const open = cockpit.holdRecordReading(1);
+
+  const page = cockpit.cockpit.activity.history(SAID_KEY);
+  await cockpit.say('the second prompt');
+  await turnEnded(cockpit, 'The second answer.');
+  await eventOf(
+    cockpit,
+    followed,
+    (event) => event.type === 'message' && event.text === 'The second answer.',
+  );
+  open();
+
+  const items = (await page).items;
+  const [liveBefore, compared] = sameAsLive(followed.events.slice(0, before), items);
+  expect(compared).toEqual(liveBefore);
+  expect(items.some((item) => item.type === 'prompt' && item.text === 'the second prompt')).toBe(
+    false,
+  );
+  const begun = cockpit.timeline.flatMap((moment) =>
+    'told' in moment ? moment.told.filter((fact) => fact.type === 'record-begun') : [],
+  );
+  expect(begun.at(-1)).toEqual({ type: 'record-begun', conversation, from: size });
 });
 
 /** Whether the model was told of the tool in a request to the API. */

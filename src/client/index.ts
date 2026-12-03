@@ -8,7 +8,13 @@
 export type {
   ActivityEvent,
   ActivityGap,
+  ActivityHistoryOptions,
+  ActivityPage,
   ActivitySnapshot,
+  ConversationBegan,
+  ConversationGone,
+  ConversationReason,
+  HistoryItem,
   LiveActivityEvent,
   PromptSource,
 } from '../shared/activity.js';

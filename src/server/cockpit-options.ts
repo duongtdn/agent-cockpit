@@ -223,6 +223,7 @@ const DRIVER_FUNCTIONS: readonly string[] = [
   'launch',
   'readHook',
   'canResume',
+  'readRecord',
   'agentVersion',
   'checkPart',
   'environmentIssues',

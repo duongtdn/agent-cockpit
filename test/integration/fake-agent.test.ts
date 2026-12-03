@@ -353,6 +353,7 @@ describe('the fake agent', () => {
       expect(transcriptKinds(agent)).toEqual([
         'user',
         'assistant tool_use',
+        'user',
         'assistant text',
         'assistant text',
         'assistant text',
@@ -365,6 +366,69 @@ describe('the fake agent', () => {
         'Stop',
         'SessionEnd',
       ]);
+    });
+
+    it("writes the call's result once its PostToolUse was posted, in the kept transcript's shape", async () => {
+      receiver.hold('PostToolUse');
+      const { agent, permission } = await asking();
+      permission.answer(decision({ behavior: 'allow' }));
+
+      const after = await receiver.next('PostToolUse');
+      expect(transcriptKinds(agent)).toEqual(['user', 'assistant tool_use']);
+      after.answer({});
+      expect((await agent.ended).status).toBe(0);
+
+      const { tool_use_id } = idsOf(agent);
+      const result = transcriptEntries(agent)[2] as Record<string, unknown>;
+      expect(result).toMatchObject({
+        type: 'user',
+        promptId: idsOf(agent).prompt_id,
+        message: {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id, is_error: false, content: expect.any(String) },
+          ],
+        },
+      });
+      // The kept entry's shape: its keys hold the fake's, its message's and its block's are the same.
+      const kept = JSON.parse(
+        readFileSync(
+          new URL('../fixtures/transcripts/turn-with-calls.jsonl', import.meta.url),
+          'utf8',
+        ).split('\n')[4] as string,
+      ) as Record<string, unknown>;
+      const keysOf = (entry: Record<string, unknown>) => {
+        const message = entry.message as { content: Record<string, unknown>[] };
+        return [Object.keys(message).sort(), Object.keys(message.content[0] as object).sort()];
+      };
+      expect(keysOf(result)).toEqual(keysOf(kept));
+      expect(Object.keys(result).filter((key) => !(key in kept))).toEqual([]);
+    });
+
+    it("writes a denied call's result, an error holding the deny's message, once its PostToolBatch was posted", async () => {
+      receiver.hold('PostToolBatch');
+      const { agent, permission } = await asking();
+      permission.answer(decision({ behavior: 'deny', message: 'Not now' }));
+
+      const batch = await receiver.next('PostToolBatch');
+      expect(transcriptKinds(agent)).toEqual(['user', 'assistant tool_use']);
+      batch.answer({});
+      expect((await agent.ended).status).toBe(0);
+
+      expect(transcriptEntries(agent)[2]).toMatchObject({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: idsOf(agent).tool_use_id,
+              is_error: true,
+              content: 'Not now',
+            },
+          ],
+        },
+      });
     });
 
     it('writes the entries the order waits on, each after its hook: the prompt with its id, the call with its id, the end', async () => {

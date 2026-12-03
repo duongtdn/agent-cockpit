@@ -116,6 +116,22 @@ interface PermissionDecision {
   readonly interrupt?: boolean;
 }
 
+/** A bare deny's result, as the agent records it. */
+const DENIED_BY_HOOK = 'Permission denied by hook';
+/** A call the person refused in the terminal, as the agent records its result. */
+const REFUSED = "The user doesn't want to proceed with this tool use.";
+
+/** A call's response as its result's text: the recorded one's, when it is a text. */
+function responseText(payload: Record<string, unknown>): string {
+  const response = payload.tool_response;
+  if (typeof response === 'string') return response;
+  if (typeof response === 'object' && response !== null && 'stdout' in response) {
+    const { stdout } = response as { stdout: unknown };
+    if (typeof stdout === 'string' && stdout !== '') return stdout;
+  }
+  return '(Bash completed with no output)';
+}
+
 /**
  * Creates a fake agent. Every payload it fires is one the contract suite
  * recorded of the real agent, with its session's values, the prompt and the
@@ -188,12 +204,23 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
       },
       permission: () => ofThisCall('PermissionRequest'),
       ran: async () => {
-        await fire({ ...ofThisCall('PostToolUse'), tool_use_id });
+        const after = { ...ofThisCall('PostToolUse'), tool_use_id };
+        await fire(after);
+        transcript.recordResult(tool_use_id, promptId, {
+          content: responseText(after),
+          isError: false,
+        });
         await batch('ran');
       },
-      denied: (message: string | undefined) =>
-        batch('denied', message === undefined ? {} : { tool_response: message }),
-      refused: () => batch('refused'),
+      denied: async (message: string | undefined) => {
+        await batch('denied', message === undefined ? {} : { tool_response: message });
+        const content = message ?? DENIED_BY_HOOK;
+        transcript.recordResult(tool_use_id, promptId, { content, isError: true });
+      },
+      refused: async () => {
+        await batch('refused');
+        transcript.recordResult(tool_use_id, promptId, { content: REFUSED, isError: true });
+      },
     };
   }
 

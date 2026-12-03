@@ -408,6 +408,12 @@ export const STUB_EVENTS: Readonly<Record<string, readonly DriverEvent[]>> = {
     { type: 'tasks', running: [{ id: 'a1', type: 'general-purpose' }] },
   ],
   '/task-finished': [{ type: 'task-finished', id: 'a1' }],
+  // A Bash run in the background: its call's end starts the shell's task.
+  '/shell-started': [
+    { type: 'working' },
+    { type: 'task-started', task: { id: 'b2', type: 'shell' }, ref: 'toolu_stub' },
+    { type: 'call-ended', ref: 'toolu_stub', outcome: 'done' },
+  ],
   '/turn-ended-with-no-task': [
     { type: 'turn-ended', lastMessage: 'Done.' },
     { type: 'tasks', running: [] },
@@ -418,6 +424,15 @@ export const STUB_EVENTS: Readonly<Record<string, readonly DriverEvent[]>> = {
   '/batch-ended': [{ type: 'batch-ended' }],
   '/message': [{ type: 'message', text: 'Working on it.' }],
   '/call-ended': [{ type: 'call-ended', ref: 'toolu_stub', outcome: 'done', durationMs: 12 }],
+  '/record-begun': [{ type: 'record-begun', conversation: 'c-stub', from: 0 }],
+  '/recorded-result': [
+    {
+      type: 'recorded',
+      anchor: { result: 'toolu_stub' },
+      span: { conversation: 'c-stub', from: 0, to: 10 },
+    },
+  ],
+  '/channel-called': [{ type: 'channel-called', ref: 'toolu_stub', message: 'notify', input: {} }],
 };
 
 /**
@@ -766,8 +781,13 @@ export interface Following {
   readonly conversation: FollowedConversation;
   /** Reports events of the agent's, as the driver would from outside its hooks. */
   readonly report: (events: readonly DriverEvent[]) => void;
-  /** Whether the core stopped following it. */
+  /** Whether the core asked to stop following it. */
   readonly stopped: boolean;
+  /**
+   * What the driver reads of the record a last time as the core stops
+   * following it, reported before the stop resolves; nothing by default.
+   */
+  lastRead: readonly DriverEvent[];
 }
 
 export const STUB_COMMAND: LaunchCommand = {
@@ -847,10 +867,14 @@ export function createStubDriver(): StubDriver {
       return readCallHook(request.path) ?? { events: STUB_EVENTS[request.path] ?? [] };
     },
     follow(conversation, report) {
-      const following = { conversation, report, stopped: false };
+      const following: Following = { conversation, report, stopped: false, lastRead: [] };
       follows.push(following);
-      return () => {
-        following.stopped = true;
+      return async () => {
+        if (following.stopped) return;
+        (following as { stopped: boolean }).stopped = true;
+        // Read as a driver reads a file: after the call, before the stop resolves.
+        await Promise.resolve();
+        if (following.lastRead.length > 0) report(following.lastRead);
       };
     },
     async canResume(conversation) {

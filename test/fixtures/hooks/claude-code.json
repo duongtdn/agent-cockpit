@@ -748,6 +748,36 @@
         }
       },
       {
+        "shape": "tool_name=Bash tool_response=backgroundTaskId",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "d4743b8d-c923-4381-a8fe-04cfff874b36",
+          "permission_mode": "default",
+          "effort": {
+            "level": "medium"
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "sleep 2; echo shell-finished",
+            "description": "Wait then say",
+            "run_in_background": true
+          },
+          "tool_response": {
+            "stdout": "",
+            "stderr": "",
+            "interrupted": false,
+            "isImage": false,
+            "noOutputExpected": false,
+            "backgroundTaskId": "b7inqnykk"
+          },
+          "tool_use_id": "toolu_fake_1_1",
+          "duration_ms": 23
+        }
+      },
+      {
         "shape": "tool_name=Edit",
         "payload": {
           "session_id": "{{session_id}}",

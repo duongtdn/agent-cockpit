@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
+import type { ActivityHistoryOptions, ActivityPage } from '../../shared/activity.js';
 import type { Ask, AskSettled } from '../../shared/ask.js';
 import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../shared/channel.js';
 import { CockpitError, isCockpitError, issuesOf } from '../../shared/cockpit-error.js';
@@ -23,6 +24,7 @@ import {
   type ChannelServerMessage,
   EVERY_SESSION,
   freshOf,
+  type HistoryBody,
   type JobsResponse,
   type KeyRequest,
   type KeyRule,
@@ -92,6 +94,8 @@ export interface Operations {
   answer(id: string, answer: unknown): Promise<void>;
   /** Answers a channel request, as `cockpit.channel.respond` does, checking the answer as it checks it. */
   respond(id: string, output: unknown): Promise<void>;
+  /** Reads a page of a key's history, as `cockpit.activity.history` does. */
+  history(key: string, options: ActivityHistoryOptions): Promise<ActivityPage>;
 }
 
 /**
@@ -433,6 +437,10 @@ async function serve(
       return await answered(request, KEY_BODY, ({ key }) => operations.end(key));
     case 'remove':
       return await answered(request, KEY_BODY, ({ key }) => operations.remove(key));
+    case 'history':
+      return await answered(request, HISTORY_BODY, ({ key, ...options }) =>
+        operations.history(key, options),
+      );
     case 'options':
       return await answered(request, OPTIONS_BODY, async ({ jobId, field, args }) => {
         const answer: OptionsResponse = {
@@ -482,6 +490,14 @@ const OPEN_BODY: z.ZodType<OpenRequest> = z.object({
   key: z.string(),
   fresh: z.boolean().optional(),
 }) as z.ZodType<OpenRequest>;
+
+/** The body of a history's read: the key, and the options, each a text; nothing else. */
+export const HISTORY_BODY: z.ZodType<HistoryBody> = z.strictObject({
+  key: z.string(),
+  before: z.string().exactOptional(),
+  conversation: z.string().exactOptional(),
+  task: z.string().exactOptional(),
+});
 
 /** The body of an interrupt, an end and a remove: the key alone. */
 const KEY_BODY: z.ZodType<KeyRequest> = z.object({ key: z.string() });

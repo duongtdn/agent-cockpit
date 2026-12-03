@@ -36,6 +36,7 @@ it("leaves the call to the terminal on a reply with no decision: the person's am
     transcript: {
       recordPrompt() {},
       recordCall() {},
+      recordResult() {},
       recordText() {},
       recordTurnEnd() {},
       recordInterruption() {},

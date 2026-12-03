@@ -1,7 +1,28 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { eventsIn, isInterruption } from '../../src/claude-code/transcript-watch.ts';
+import { historyEntriesIn } from '../../src/claude-code/record-reading.ts';
+import {
+  createTranscriptReading,
+  eventsIn,
+  isInterruption,
+} from '../../src/claude-code/transcript-watch.ts';
+import type { DriverEvent, RecordSpan } from '../../src/server/driver.ts';
+
+/** The conversation the tests' transcripts are read as. */
+const C = 'c1';
+
+/** Reads what was written into a transcript of {@link C}, from its start or from a reading kept. */
+function read(unread: Buffer, reading = createTranscriptReading(C)) {
+  return eventsIn(unread, reading);
+}
+
+/** The span of a buffer's line of this index (counted from 0): its bytes, the newline included. */
+function line(written: Buffer, index: number): RecordSpan {
+  let from = 0;
+  for (let at = 0; at < index; at += 1) from = written.indexOf(0x0a, from) + 1;
+  return { conversation: C, from, to: written.indexOf(0x0a, from) + 1 };
+}
 
 /** An entry as Claude Code writes one of its own into a conversation: a `user` message of text blocks. */
 function userBlocks(text: string): object {
@@ -63,25 +84,33 @@ describe('the events in what a transcript was written with', () => {
   const prompt = JSON.stringify({ type: 'user', message: { role: 'user', content: 'Go é' } });
 
   const interrupted = { type: 'interrupted', at: '2026-11-26T10:00:00.000Z' };
+  const spanned = (from: number, to: number) => ({
+    ...interrupted,
+    span: { conversation: C, from, to },
+  });
 
-  it('reads whole lines, and keeps a line not yet whole for later', () => {
-    const { events, rest } = eventsIn(Buffer.from(`${prompt}\n${marker}\n${marker.slice(0, 20)}`));
+  it('reads whole lines, and keeps a line not yet whole for later, its span once whole', () => {
+    const written = Buffer.from(`${prompt}\n${marker}\n${marker.slice(0, 20)}`);
+    const reading = createTranscriptReading(C);
+    const { events, rest } = read(written, reading);
 
-    expect(events).toEqual([interrupted]);
+    expect(events).toEqual([{ ...interrupted, span: line(written, 1) }]);
     expect(rest.toString()).toBe(marker.slice(0, 20));
-    expect(eventsIn(Buffer.concat([rest, Buffer.from(`${marker.slice(20)}\n`)])).events).toEqual([
-      interrupted,
-    ]);
+    const second = line(written, 1).to;
+    expect(
+      read(Buffer.concat([rest, Buffer.from(`${marker.slice(20)}\n`)]), reading).events,
+    ).toEqual([spanned(second, second + Buffer.byteLength(`${marker}\n`))]);
   });
 
   it('tells when the agent recorded an interruption, as its entry says', () => {
     const untimed = JSON.stringify({ ...JSON.parse(marker), timestamp: undefined });
     const unreadable = JSON.stringify({ ...JSON.parse(marker), timestamp: 'soon' });
 
-    expect(eventsIn(Buffer.from(`${marker}\n${untimed}\n${unreadable}\n`)).events).toEqual([
-      interrupted,
-      { type: 'interrupted' },
-      { type: 'interrupted' },
+    const written = Buffer.from(`${marker}\n${untimed}\n${unreadable}\n`);
+    expect(read(written).events).toEqual([
+      { ...interrupted, span: line(written, 0) },
+      { type: 'interrupted', span: line(written, 1) },
+      { type: 'interrupted', span: line(written, 2) },
     ]);
   });
 
@@ -89,15 +118,17 @@ describe('the events in what a transcript was written with', () => {
     const bytes = Buffer.from(`${prompt}\n`);
     const cut = bytes.indexOf(Buffer.from('é')) + 1;
 
-    const first = eventsIn(bytes.subarray(0, cut));
-    const second = eventsIn(Buffer.concat([first.rest, bytes.subarray(cut)]));
+    const reading = createTranscriptReading(C);
+    const first = read(bytes.subarray(0, cut), reading);
+    const second = read(Buffer.concat([first.rest, bytes.subarray(cut)]), reading);
 
     expect(first.rest).toEqual(bytes.subarray(0, cut));
     expect(second).toEqual({ events: [], rest: Buffer.alloc(0) });
   });
 
   it('skips a line that is no JSON, and blank lines', () => {
-    expect(eventsIn(Buffer.from(`not json\n\n${marker}\n`)).events).toEqual([interrupted]);
+    const written = Buffer.from(`not json\n\n${marker}\n`);
+    expect(read(written).events).toEqual([{ ...interrupted, span: line(written, 2) }]);
   });
 });
 
@@ -126,14 +157,15 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
     ['launch-compact', [], ['caveat', 'result']],
     // The unknown command's own entry.
     ['launch-nosuchcommand', [], ['result']],
-    ['compact-completes', TURN_BEFORE, ['caveat', 'result']],
+    // The compaction's boundary, the entry its end waits on, then its record.
+    ['compact-completes', [...TURN_BEFORE, 'recorded'], ['caveat', 'result']],
     ['compact-fails', TURN_BEFORE, ['caveat', 'result']],
     // The caveat alone: no command name, no output.
     ['compact-interrupted', TURN_BEFORE, ['caveat']],
   ])(
     'is read in %s, each entry told as the caveat or the result, after the turn before it',
     (name, before, entries) => {
-      const { events } = eventsIn(transcript(name));
+      const { events } = read(transcript(name));
 
       expect(events.map((event) => event.type)).toEqual([
         ...before,
@@ -146,19 +178,26 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
   );
 
   it('tells when the agent recorded each entry, as the entry says', () => {
-    const { events } = eventsIn(transcript('compact-interrupted'));
+    const written = transcript('compact-interrupted');
+    const { events } = read(written);
 
     const turn = '29388b6e-53da-4269-94a9-1ebca27a3256';
     expect(events).toEqual([
-      { type: 'recorded', anchor: { prompt: turn } },
+      { type: 'recorded', anchor: { prompt: turn }, span: line(written, 4) },
       {
         type: 'message',
         text: 'Something to compact.',
         recordedAt: '2026-11-27T03:48:36.804Z',
         turn,
+        span: line(written, 10),
       },
-      { type: 'recorded', anchor: { turnEnd: true } },
-      { type: 'command-done', entry: 'caveat', at: '2026-11-27T03:48:38.003Z' },
+      { type: 'recorded', anchor: { turnEnd: true }, span: line(written, 15) },
+      {
+        type: 'command-done',
+        entry: 'caveat',
+        at: '2026-11-27T03:48:38.003Z',
+        span: line(written, 18),
+      },
     ]);
   });
 
@@ -168,11 +207,12 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
       timestamp,
       message: { role: 'user', content: '<local-command-caveat>Run here.</local-command-caveat>' },
     });
-    const written = [caveat(undefined), caveat('not a time')].map((entry) => JSON.stringify(entry));
+    const lines = [caveat(undefined), caveat('not a time')].map((entry) => JSON.stringify(entry));
+    const written = Buffer.from(`${lines.join('\n')}\n`);
 
-    expect(eventsIn(Buffer.from(`${written.join('\n')}\n`)).events).toEqual([
-      { type: 'command-done', entry: 'caveat' },
-      { type: 'command-done', entry: 'caveat' },
+    expect(read(written).events).toEqual([
+      { type: 'command-done', entry: 'caveat', span: line(written, 0) },
+      { type: 'command-done', entry: 'caveat', span: line(written, 1) },
     ]);
   });
 
@@ -202,7 +242,7 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
       { type: 'system', subtype: 'local_command', content: 'see <local-command-stdout>' },
     ],
   ])('is not read in %s', (_, entry) => {
-    expect(eventsIn(Buffer.from(`${JSON.stringify(entry)}\n`)).events).toEqual([]);
+    expect(read(Buffer.from(`${JSON.stringify(entry)}\n`)).events).toEqual([]);
   });
 
   it('is not read in an answer of the agent’s that opens with the tag: that is its message', () => {
@@ -211,8 +251,9 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
       message: { role: 'assistant', content: [{ type: 'text', text: '<local-command-caveat>' }] },
     };
 
-    expect(eventsIn(Buffer.from(`${JSON.stringify(answer)}\n`)).events).toEqual([
-      { type: 'message', text: '<local-command-caveat>' },
+    const written = Buffer.from(`${JSON.stringify(answer)}\n`);
+    expect(read(written).events).toEqual([
+      { type: 'message', text: '<local-command-caveat>', span: line(written, 0) },
     ]);
   });
 });
@@ -235,45 +276,80 @@ describe('what a transcript tells of a turn, in the order the agent recorded it'
     const message = cut?.message as { content: { text: string }[] };
     const turn = 'ff7bf074-03df-481b-b593-067ed33fd54b';
 
-    expect(eventsIn(transcript('interrupted-mid-stream')).events).toEqual([
-      { type: 'recorded', anchor: { prompt: turn } },
+    const kept = transcript('interrupted-mid-stream');
+    expect(read(kept).events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn }, span: line(kept, 0) },
       {
         type: 'message',
         text: message.content[0]?.text,
         recordedAt: '2026-12-03T03:50:22.636Z',
         turn,
+        span: line(kept, 2),
       },
-      { type: 'interrupted', at: marker?.timestamp, turn },
+      { type: 'interrupted', at: marker?.timestamp, turn, span: line(kept, 3) },
     ]);
     expect(message.content[0]?.text).toMatch(
       /^Writing a long answer that will be cut\. .*Writing a long a$/,
     );
   });
 
-  it('tells every text of a turn, and the entries the hooks wait on: the prompt, each call, the end', () => {
+  it('tells every text of a turn, and the entries the hooks wait on: the prompt, each call, each result, the end, each with its line’s span', () => {
     const turn = '0209caf1-a1fc-44fd-b536-0dfb03def675';
+    const kept = transcript('turn-with-calls');
+    // The spans computed from the file's own lines, in bytes: the prompt holds a tab, a text an em dash.
+    const lines = kept.toString('utf8').split('\n');
+    const offsets = lines.map((_, index) =>
+      lines.slice(0, index).reduce((sum, each) => sum + Buffer.byteLength(each) + 1, 0),
+    );
+    const at = (index: number): RecordSpan => ({
+      conversation: C,
+      from: offsets[index] as number,
+      to: (offsets[index] as number) + Buffer.byteLength(lines[index] as string) + 1,
+    });
 
-    expect(eventsIn(transcript('turn-with-calls')).events).toEqual([
-      { type: 'recorded', anchor: { prompt: turn } },
+    expect(read(kept).events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn }, span: at(0) },
       {
         type: 'message',
         text: 'First text of the reply.',
         recordedAt: '2026-12-03T05:23:17.640Z',
         turn,
+        span: at(1),
       },
-      { type: 'recorded', anchor: { call: 'toolu_fake_1_1' } },
-      { type: 'message', text: 'Two tools now.', recordedAt: '2026-12-03T05:23:17.750Z', turn },
-      { type: 'recorded', anchor: { call: 'toolu_fake_2_1' } },
-      { type: 'recorded', anchor: { call: 'toolu_fake_2_2' } },
-      { type: 'message', text: 'The last text.', recordedAt: '2026-12-03T05:23:17.841Z', turn },
-      { type: 'recorded', anchor: { turnEnd: true } },
+      { type: 'recorded', anchor: { call: 'toolu_fake_1_1' }, span: at(2) },
+      { type: 'recorded', anchor: { result: 'toolu_fake_1_1' }, span: at(4) },
+      {
+        type: 'message',
+        text: 'Two tools now.',
+        recordedAt: '2026-12-03T05:23:17.750Z',
+        turn,
+        span: at(7),
+      },
+      { type: 'recorded', anchor: { call: 'toolu_fake_2_1' }, span: at(8) },
+      { type: 'recorded', anchor: { call: 'toolu_fake_2_2' }, span: at(9) },
+      { type: 'recorded', anchor: { result: 'toolu_fake_2_1' }, span: at(11) },
+      { type: 'recorded', anchor: { result: 'toolu_fake_2_2' }, span: at(14) },
+      {
+        type: 'message',
+        text: 'The last text.',
+        recordedAt: '2026-12-03T05:23:17.841Z',
+        turn,
+        span: at(17),
+      },
+      { type: 'recorded', anchor: { turnEnd: true }, span: at(19) },
     ]);
+    expect(at(19)).toEqual(line(kept, 19));
   });
 
   it('tells a failed turn’s end from the API error’s entry, and its text as no message', () => {
-    expect(eventsIn(transcript('turn-failed')).events).toEqual([
-      { type: 'recorded', anchor: { prompt: '82f2821e-a173-4a05-9b00-893bef56d738' } },
-      { type: 'recorded', anchor: { turnEnd: true } },
+    const kept = transcript('turn-failed');
+    expect(read(kept).events).toEqual([
+      {
+        type: 'recorded',
+        anchor: { prompt: '82f2821e-a173-4a05-9b00-893bef56d738' },
+        span: line(kept, 0),
+      },
+      { type: 'recorded', anchor: { turnEnd: true }, span: line(kept, 1) },
     ]);
   });
 
@@ -282,34 +358,45 @@ describe('what a transcript tells of a turn, in the order the agent recorded it'
     const [, firstText] = entries('turn-with-calls');
     const turn = '0209caf1-a1fc-44fd-b536-0dfb03def675';
 
-    const before = eventsIn(written(firstText)).events;
+    const alone = written(firstText);
+    const before = read(alone).events;
     expect(before).toEqual([
-      { type: 'message', text: 'First text of the reply.', recordedAt: '2026-12-03T05:23:17.640Z' },
+      {
+        type: 'message',
+        text: 'First text of the reply.',
+        recordedAt: '2026-12-03T05:23:17.640Z',
+        span: line(alone, 0),
+      },
     ]);
     expect(before[0]).not.toHaveProperty('turn');
 
     // The tool's result is a user entry of the same turn: a text after it stays in the turn.
-    expect(eventsIn(written(prompt, toolResult, firstText)).events.slice(1)).toEqual([
+    const after = written(prompt, toolResult, firstText);
+    expect(read(after).events.slice(2)).toEqual([
       {
         type: 'message',
         text: 'First text of the reply.',
         recordedAt: '2026-12-03T05:23:17.640Z',
         turn,
+        span: line(after, 2),
       },
     ]);
   });
 
   it('keeps the turn across what is read in later rounds', () => {
     const [prompt, firstText] = entries('turn-with-calls');
-    const reading = {};
-    eventsIn(written(prompt), reading);
+    const reading = createTranscriptReading(C);
+    const first = written(prompt);
+    read(first, reading);
+    const second = written(firstText);
 
-    expect(eventsIn(written(firstText), reading).events).toEqual([
+    expect(read(second, reading).events).toEqual([
       {
         type: 'message',
         text: 'First text of the reply.',
         recordedAt: '2026-12-03T05:23:17.640Z',
         turn: '0209caf1-a1fc-44fd-b536-0dfb03def675',
+        span: { conversation: C, from: first.length, to: first.length + second.length },
       },
     ]);
   });
@@ -328,12 +415,14 @@ describe('what a transcript tells of a turn, in the order the agent recorded it'
       },
     };
 
-    expect(eventsIn(written(prompt, thinking)).events.slice(1)).toEqual([
+    const both = written(prompt, thinking);
+    expect(read(both).events.slice(1)).toEqual([
       {
         type: 'message',
         text: 'First text of the reply.',
         recordedAt: '2026-12-03T05:23:17.640Z',
         turn: '0209caf1-a1fc-44fd-b536-0dfb03def675',
+        span: line(both, 1),
       },
     ]);
   });
@@ -342,9 +431,97 @@ describe('what a transcript tells of a turn, in the order the agent recorded it'
     const [prompt, reminder, , marker] = entries('interrupted-mid-stream');
     const turn = 'ff7bf074-03df-481b-b593-067ed33fd54b';
 
-    expect(eventsIn(written(prompt, reminder, marker)).events).toEqual([
-      { type: 'recorded', anchor: { prompt: turn } },
-      { type: 'interrupted', at: marker?.timestamp, turn },
+    const three = written(prompt, reminder, marker);
+    expect(read(three).events).toEqual([
+      { type: 'recorded', anchor: { prompt: turn }, span: line(three, 0) },
+      { type: 'interrupted', at: marker?.timestamp, turn, span: line(three, 2) },
     ]);
+  });
+
+  it('gives one span to the facts of one line, and one to a line written in two reads (derived: two text blocks in a kept entry)', () => {
+    const [prompt, firstText] = entries('turn-with-calls');
+    const message = firstText?.message as { content: unknown[] };
+    const two = {
+      ...firstText,
+      message: { ...message, content: [...message.content, { type: 'text', text: 'And — more.' }] },
+    };
+    const bytes = written(prompt, two);
+    const cut = bytes.indexOf(Buffer.from('—')) + 1;
+    const reading = createTranscriptReading(C);
+
+    const events = [...read(bytes.subarray(0, cut), reading).events];
+    events.push(
+      ...read(
+        Buffer.concat([bytes.subarray(bytes.indexOf(0x0a) + 1, cut), bytes.subarray(cut)]),
+        reading,
+      ).events,
+    );
+
+    expect(events.map((event) => ('span' in event ? event.span : undefined))).toEqual([
+      line(bytes, 0),
+      line(bytes, 1),
+      line(bytes, 1),
+    ]);
+  });
+
+  it('tells the entries the rest of the hooks wait on, in file order: a compaction’s boundary, a task’s notification (not its dequeue)', () => {
+    const compacted = read(transcript('compact-completes')).events;
+    const task = read(transcript('task-launched')).events;
+
+    expect(
+      compacted
+        .filter((event) => event.type === 'recorded')
+        .map((event) => event.type === 'recorded' && event.anchor),
+    ).toEqual([{ prompt: expect.any(String) }, { turnEnd: true }, { compaction: true }]);
+    expect(
+      task
+        .filter((event) => event.type === 'recorded')
+        .map((event) => event.type === 'recorded' && event.anchor),
+    ).toEqual([
+      { prompt: expect.any(String) },
+      { call: 'toolu_fake_8_1' },
+      { result: 'toolu_fake_8_1' },
+      { turnEnd: true },
+      { notification: 'ac1605e45f0155b86' },
+      { prompt: expect.any(String) },
+      { turnEnd: true },
+    ]);
+  });
+});
+
+describe('the record read for history, by the same entry rules', () => {
+  const ownOfTheRecord = (facts: readonly DriverEvent[]) =>
+    facts
+      .filter((fact) => fact.type === 'message' || fact.type === 'interrupted')
+      .map((fact) => {
+        const { span: _span, ...rest } = fact as DriverEvent & { span?: unknown };
+        return rest;
+      });
+  const bothReadings = (name: string) => ({
+    live: read(transcript(name)).events,
+    history: historyEntriesIn(transcript(name), createTranscriptReading(C)).entries.flatMap(
+      (entry) => entry.facts,
+    ),
+  });
+
+  it("gives a failed turn's own texts and interruptions as the live reading does: turn-failed", () => {
+    const { live, history } = bothReadings('turn-failed');
+
+    expect(ownOfTheRecord(history)).toEqual(ownOfTheRecord(live));
+  });
+
+  it.each([
+    'turn-with-calls',
+    'interrupted-mid-stream',
+    'compact-completes',
+    'compact-interrupted',
+    'launch-turn',
+    'task-launched',
+    'shell-task',
+  ])("gives the record's own texts and interruptions as the live reading does: %s", (name) => {
+    const { live, history } = bothReadings(name);
+
+    expect(ownOfTheRecord(history)).toEqual(ownOfTheRecord(live));
+    expect(ownOfTheRecord(live).length).toBeGreaterThan(0);
   });
 });

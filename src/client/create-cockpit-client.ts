@@ -32,11 +32,13 @@ import {
   RUN_PATH,
   type RunRequest,
   SEND_PATH,
+  SESSIONS_PATH,
   type SendRequest,
+  type SessionsResponse,
 } from '../shared/wire.js';
 import { callEach } from './app-handlers.js';
 import { createConnection } from './connection.js';
-import { type ActivityFollowing, createActivityFollowing } from './follow-activity.js';
+import { type ClientActivity, createClientActivity } from './follow-activity.js';
 import { createAsksFollowing } from './follow-asks.js';
 import { createChannelFollowing } from './follow-channel.js';
 import { followSessions } from './follow-sessions.js';
@@ -201,6 +203,15 @@ export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape
      * @returns A function that stops following.
      */
     follow(handler: (sessions: readonly Session[]) => void): () => void;
+    /**
+     * Lists the sessions once, as the server's `cockpit.sessions.list()`
+     * does.
+     *
+     * @returns Every session the cockpit knows.
+     * @throws `CockpitError` as `run` says for the request checks and
+     * `unreachable`.
+     */
+    list(): Promise<readonly Session[]>;
   };
   /** The agent's asks: followed, answered, and told settled, as the server's `cockpit.asks`. */
   readonly asks: {
@@ -277,7 +288,7 @@ export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape
    * reconnection, before its events. A key that is no key throws
    * `TypeError`, and opens no socket.
    */
-  readonly activity: ActivityFollowing;
+  readonly activity: ClientActivity;
   /**
    * Tells why one of the client's streams (`sessions.follow`, `asks.follow`, `channel`, `activity.follow`) could not
    * connect: the server's refusal (`no-token`, `refused`) or `unreachable`,
@@ -319,7 +330,7 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
   const report = (error: CockpitError): void => callEach(errorHandlers, error);
   const asks = createAsksFollowing(connection, report);
   const channelFollowing = createChannelFollowing(connection, channel, report);
-  const activity = createActivityFollowing(connection, report);
+  const activity = createClientActivity(connection, report);
   const postKey = (path: string, key: string): Promise<unknown> => {
     const body: KeyRequest = { key };
     return connection.request(path, { method: 'POST', body });
@@ -348,6 +359,7 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
     },
     sessions: {
       follow: (handler) => followSessions(connection, handler, report),
+      list: async () => ((await connection.request(SESSIONS_PATH)) as SessionsResponse).sessions,
     },
     asks: {
       follow: asks.follow,

@@ -366,7 +366,8 @@ it('117 — A first prompt longer than the command line takes (over 120,000 byte
       ? String(moment.hook.hook_event_name)
       : 'session' in moment
         ? moment.session.state
-        : 'told',
+        : // A fact told the activity (the record's reading begun, its entries): no state.
+          '(told)',
   );
   const taken = moments.indexOf('UserPromptSubmit');
   expect(moments.indexOf('SessionStart')).toBeLessThan(taken);

@@ -24,10 +24,19 @@ function at(milliseconds: number): string {
 
 /** A fresh mapping of the key, every prompt not the agent's the terminal's unless a test says. */
 function fresh(
-  sourceOf: (prompt: string | undefined) => Exclude<PromptSource, 'agent'> = () => 'terminal',
+  sourceOf: (prompt: PromptTaken) => Exclude<PromptSource, 'agent'> = () => 'terminal',
+  channelKind?: (message: string) => 'notice' | 'request' | undefined,
 ): ActivityMapping {
-  return createActivityMapping({ key: KEY, conversation: CONVERSATION, sourceOf });
+  return createActivityMapping({
+    key: KEY,
+    conversation: CONVERSATION,
+    sourceOf,
+    ...(channelKind === undefined ? {} : { channelKind }),
+  });
 }
+
+/** A prompt taken, as the mapping is given it. */
+type PromptTaken = Extract<ActivityFact, { type: 'prompt-taken' }>;
 
 /** Feeds facts in order, each with when it was heard; gives every event they made, in order. */
 function feed(
@@ -552,7 +561,7 @@ describe('what tells nothing, and what the events carry', () => {
         [{ type: 'conversation', conversationId: cleared }, 200],
         [prompt('Again', 'p2'), 300],
       ]).map((event) => event.conversation),
-    ).toEqual([CONVERSATION, CONVERSATION, cleared]);
+    ).toEqual([CONVERSATION, CONVERSATION, cleared, cleared]);
   });
 
   it('keeps nothing outside its context: a fresh one knows no call nor turn another opened', () => {
@@ -571,9 +580,9 @@ describe('what tells nothing, and what the events carry', () => {
   });
 
   it("asks a prompt's source of the context's rule, but for the agent's own", () => {
-    const asked: (string | undefined)[] = [];
-    const mapping = fresh((text) => {
-      asked.push(text);
+    const asked: PromptTaken[] = [];
+    const mapping = fresh((taken) => {
+      asked.push(taken);
       return 'app';
     });
 
@@ -583,6 +592,192 @@ describe('what tells nothing, and what the events carry', () => {
         [{ type: 'prompt-taken', prompt: '<task-notification>', turn: 'p2', byAgent: true }, 10],
       ]).map((event) => event.type === 'prompt' && event.source),
     ).toEqual(['app', 'agent']);
-    expect(asked).toEqual(['Go']);
+    expect(asked).toEqual([prompt('Go')]);
+  });
+});
+
+describe('a channel call read from the record', () => {
+  const kinds = (message: string) =>
+    ({ publishModel: 'notice', askReview: 'request' })[message] as 'notice' | 'request' | undefined;
+  const called = (message: string, task?: { id: string; type: string }): ActivityFact => ({
+    type: 'channel-called',
+    ref: 'toolu_9',
+    message,
+    input: { rooms: [] },
+    ...(task === undefined ? {} : { task }),
+  });
+
+  it("is told with its declaration's kind, the agent's call and arguments, and no id of the cockpit's", () => {
+    const events = feed(fresh(undefined, kinds), [
+      [prompt('Go'), 0],
+      [called('publishModel'), 10],
+    ]);
+
+    expect(events.slice(1)).toEqual([
+      {
+        type: 'channel-call',
+        ...of(10, 'p1'),
+        message: 'publishModel',
+        kind: 'notice',
+        input: { rooms: [] },
+        call: 'toolu_9',
+      },
+    ]);
+    expect(events[1]).not.toHaveProperty('id');
+  });
+
+  it("carries a task's when a task called; a message the declaration does not have tells nothing", () => {
+    const task = { id: 'a1', type: 'general-purpose' };
+
+    expect(feed(fresh(undefined, kinds), [[called('askReview', task), 0]])).toEqual([
+      {
+        type: 'channel-call',
+        ...of(0),
+        message: 'askReview',
+        kind: 'request',
+        input: { rooms: [] },
+        call: 'toolu_9',
+        task,
+      },
+    ]);
+    expect(feed(fresh(undefined, kinds), [[called('gone'), 0]])).toEqual([]);
+    expect(feed(fresh(), [[called('publishModel'), 0]])).toEqual([]);
+  });
+});
+
+describe("a session's end", () => {
+  it('closes the open turn, its calls and the tasks told; it tells nothing itself', () => {
+    const mapping = fresh();
+    feed(mapping, [
+      [prompt('Go'), 0],
+      [started('toolu_1'), 10],
+      [{ type: 'task-started', task: subagent }, 20],
+    ]);
+
+    expect(feed(mapping, [[{ type: 'session-ended' }, 30]])).toEqual([]);
+    expect(
+      feed(mapping, [
+        [{ type: 'call-ended', ref: 'toolu_1', outcome: 'done' }, 40],
+        [{ type: 'tasks', running: [] }, 50],
+        [{ type: 'task-finished', id: subagent.id }, 60],
+      ]),
+    ).toEqual([]);
+    const failed = feed(mapping, [
+      [{ type: 'turn-failed', error: { kind: 'server', message: 'API Error' } }, 70],
+    ]);
+    expect(failed).toEqual([
+      { type: 'turn-ended', ...of(70), error: { kind: 'server', message: 'API Error' } },
+    ]);
+    expect(failed[0]).not.toHaveProperty('durationMs');
+    expect(feed(mapping, [[{ type: 'turn-ended' }, 80]])).toEqual([]);
+  });
+
+  it('keeps the conversation: an event after it, before any other is named, carries the same', () => {
+    const mapping = fresh();
+    feed(mapping, [[{ type: 'conversation', conversationId: 'c-moved' }, 0]]);
+    feed(mapping, [[{ type: 'session-ended' }, 10]]);
+
+    expect(
+      feed(mapping, [[{ type: 'compaction-ended', done: { trigger: 'manual' } }, 20]]),
+    ).toEqual([
+      { type: 'compacted', key: KEY, conversation: 'c-moved', at: at(20), trigger: 'manual' },
+    ]);
+  });
+});
+
+describe("a key's move to a new conversation, told live", () => {
+  const LEFT = '0b6f6c4e-6a4e-4e0a-8d0e-3c1e5b9a2f01';
+  const NEW = '9c2d1a7e-1f3b-4f5a-9a8c-7e6d5c4b3a21';
+  const run = at(0);
+
+  /** A fresh mapping of the key, made with a conversation. */
+  const mappingIn = (conversation: string): ActivityMapping =>
+    createActivityMapping({ key: KEY, conversation, sourceOf: () => 'terminal' });
+
+  it("a launch's note naming the conversation left: the marker with the launch's reason and time, no turn; the next event in the new one", () => {
+    const told = feed(mappingIn(LEFT), [
+      [
+        {
+          type: 'conversation',
+          conversationId: NEW,
+          began: { left: LEFT, reason: 'fresh-on-request', at: run },
+        },
+        3000,
+      ],
+      [prompt('Go'), 4000],
+    ]);
+
+    expect(told[0]).toEqual({
+      type: 'conversation-began',
+      key: KEY,
+      conversation: NEW,
+      reason: 'fresh-on-request',
+      at: run,
+    });
+    expect(told[0]).not.toHaveProperty('turn');
+    expect(told[1]).toMatchObject({ type: 'prompt', conversation: NEW });
+  });
+
+  it('a fresh mapping already made in the new conversation (after a restart, a first activity): the note alone tells the move', () => {
+    expect(
+      feed(mappingIn(NEW), [
+        [
+          {
+            type: 'conversation',
+            conversationId: NEW,
+            began: { left: LEFT, reason: 'fresh', at: run },
+          },
+          3000,
+        ],
+      ]),
+    ).toEqual([
+      { type: 'conversation-began', key: KEY, conversation: NEW, reason: 'fresh', at: run },
+    ]);
+  });
+
+  it.each<[string, string, ActivityFact]>([
+    [
+      "a note with no conversation left: the key's first",
+      LEFT,
+      { type: 'conversation', conversationId: NEW, began: { reason: 'fresh', at: run } },
+    ],
+    [
+      'a note whose conversation left is the same',
+      NEW,
+      { type: 'conversation', conversationId: NEW, began: { left: NEW, reason: 'fresh', at: run } },
+    ],
+    [
+      'no note, in a fresh mapping of that conversation: a resume',
+      NEW,
+      { type: 'conversation', conversationId: NEW },
+    ],
+  ])('no marker: %s', (_, made, fact) => {
+    expect(feed(mappingIn(made), [[fact, 3000]])).toEqual([]);
+  });
+
+  it('the same conversation again, with no note: nothing', () => {
+    const mapping = mappingIn(LEFT);
+    feed(mapping, [[{ type: 'conversation', conversationId: NEW }, 1000]]);
+
+    expect(feed(mapping, [[{ type: 'conversation', conversationId: NEW }, 2000]])).toEqual([]);
+  });
+
+  it("no note, the mapping in another conversation (the agent's own move, a /clear): cleared, at the time heard", () => {
+    expect(feed(mappingIn(LEFT), [[{ type: 'conversation', conversationId: NEW }, 5000]])).toEqual([
+      { type: 'conversation-began', key: KEY, conversation: NEW, reason: 'cleared', at: at(5000) },
+    ]);
+  });
+
+  it('once: a second fact naming the conversation, with the same note or none, tells nothing', () => {
+    const mapping = mappingIn(LEFT);
+    const fact: ActivityFact = {
+      type: 'conversation',
+      conversationId: NEW,
+      began: { left: LEFT, reason: 'fresh', at: run },
+    };
+    feed(mapping, [[fact, 1000]]);
+
+    expect(feed(mapping, [[fact, 2000]])).toEqual([]);
+    expect(feed(mapping, [[{ type: 'conversation', conversationId: NEW }, 3000]])).toEqual([]);
   });
 });

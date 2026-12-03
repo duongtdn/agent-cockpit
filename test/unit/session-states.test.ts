@@ -750,6 +750,22 @@ describe('a session whose agent asks a person', () => {
       expect(courseAfter(asked, { type: 'working' }, true, LATER).session).toBe(asked.session);
     },
   );
+
+  it.each<[string, DriverEvent]>([
+    ['an interruption', { type: 'interrupted' }],
+    ['the turn’s end', { type: 'turn-ended' }],
+  ])(
+    'waiting on a dialog with nothing beneath and a channel request, stays waiting on the request through %s, idle beneath',
+    (_, event) => {
+      const request = { kind: 'request', id: 'request-1' } as const;
+      const asked = courseAsked({ session: waiting }, request, NOW);
+
+      const over = courseAfter(asked, event, true, LATER);
+
+      expect(over.session).toBe(asked.session);
+      expect(over.beneath).toEqual({ key: KEY, state: 'idle', since: LATER });
+    },
+  );
 });
 
 describe("a session beside a background task's ask", () => {
@@ -1064,5 +1080,47 @@ describe('a channel request in the course', () => {
     };
 
     expect(waitsOnAnAsk(session)).toBe(false);
+  });
+});
+
+describe("the record's own facts, new", () => {
+  const span = { conversation: 'c1', from: 0, to: 10 };
+  it.each<[string, Session, DriverEvent]>(
+    [busy, idle, waiting].flatMap((session) =>
+      (
+        [
+          ['its reading begun', { type: 'record-begun', conversation: 'c1', from: 0 }],
+          [
+            'a channel call read',
+            { type: 'channel-called', ref: 't1', message: 'notify', input: {} },
+          ],
+          ["a call's result reached", { type: 'recorded', anchor: { result: 't1' }, span }],
+          ['a compaction reached', { type: 'recorded', anchor: { compaction: true }, span }],
+          [
+            "a task's notification reached",
+            { type: 'recorded', anchor: { notification: 'a1' }, span },
+          ],
+        ] as const
+      ).map(
+        ([name, event]) =>
+          [`${session.state}: ${name}`, session, event as DriverEvent] as [
+            string,
+            Session,
+            DriverEvent,
+          ],
+      ),
+    ),
+  )('change no state, %s', (_, session, event) => {
+    const course = { session };
+
+    expect(courseAfter(course, event, true, NOW)).toBe(course);
+  });
+
+  it("a task's finish the session no longer lists changes nothing", () => {
+    const course = { session: idle };
+
+    expect(
+      courseAfter(course, { type: 'task-finished', id: 'a1', lastMessage: 'Counted.' }, true, NOW),
+    ).toEqual(course);
   });
 });

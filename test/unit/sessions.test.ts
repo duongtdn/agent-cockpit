@@ -419,6 +419,18 @@ describe('a launch whose agent never reports', () => {
     expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'unobservable' });
   });
 
+  it("is ended so though only the record's own facts came: its reading begun, an entry reached, a channel call read", async () => {
+    const { result } = await launched();
+    hook('/record-begun');
+    hook('/recorded-result');
+    hook('/channel-called');
+
+    await vi.advanceTimersByTimeAsync(START_DEADLINE_MS);
+
+    await expect(result).rejects.toSatisfy((error) => isCockpitError(error, 'unobservable'));
+    expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'unobservable' });
+  });
+
   it('counts the wait from the start on the host, not from the run', async () => {
     const held = host.holdNextStart();
     const result = launch({ key: KEY, directory: DIRECTORY, prompt: 'Hi' });

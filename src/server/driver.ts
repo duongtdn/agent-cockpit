@@ -213,12 +213,56 @@ export type AgentEndReason = Extract<EndReason, 'agent-exit' | 'lost'>;
 
 /**
  * An entry of the agent's record that a fact told earlier names: the
- * prompt's of a turn, a call's, or a turn's end.
+ * prompt's of a turn, a call's, a call's result, a turn's end, a
+ * compaction's boundary, or a background task's notification (by the
+ * task's id).
  */
 export type RecordAnchor =
   | { readonly prompt: string }
   | { readonly call: string }
-  | { readonly turnEnd: true };
+  | { readonly result: string }
+  | { readonly turnEnd: true }
+  | { readonly compaction: true }
+  | { readonly notification: string };
+
+/**
+ * The bytes one entry of the agent's record takes in its conversation's
+ * record: from its first byte, up to (not including) the next entry's.
+ */
+export interface RecordSpan {
+  /** The conversation whose record holds it. */
+  readonly conversation: string;
+  /** The offset of its first byte. */
+  readonly from: number;
+  /** The offset just past it: the next entry's `from`. */
+  readonly to: number;
+}
+
+/** One entry of the agent's record, read for history: its bytes, its time, the facts it tells. */
+export interface RecordEntry {
+  /** The offset of its first byte in its record. */
+  readonly from: number;
+  /** The offset just past it. */
+  readonly to: number;
+  /** When the agent recorded it, an ISO 8601 time: its own, or the last one read before it; none before any. */
+  readonly at?: string;
+  /** The facts it tells, in the cockpit's terms, as a live reading would tell them: none for most. */
+  readonly facts: readonly DriverEvent[];
+}
+
+/** A reading of one record, entry after entry, oldest first. */
+export type RecordReading = AsyncIterable<RecordEntry>;
+
+/** What a reading of the agent's record reads. */
+export interface RecordReadOptions {
+  /** A background task's own record, by the task's id, in place of the conversation's. */
+  readonly task?: string;
+  /**
+   * The app's channel as the cockpit declares it to the agent: its MCP
+   * server's name and its messages. A call of one is told `channel-called`.
+   */
+  readonly channel?: { readonly server: string; readonly messages: readonly string[] };
+}
 
 /**
  * What a hook tells the core, in the cockpit's terms rather than the agent's.
@@ -276,17 +320,48 @@ export type DriverEvent =
       readonly turn?: string;
       /** The background task whose text it is; none for the session's own. */
       readonly task?: AskingTask;
+      /** The entry it was read from, when read live. */
+      readonly span?: RecordSpan;
     }
   | {
       /**
        * The agent's record reached the entry a fact told earlier names: a
-       * prompt's, a call's, or a turn's end. It moves no state: the
-       * session's activity waits on it to tell the facts in the record's
-       * order.
+       * prompt's, a call's, a call's result, a turn's end, a compaction's,
+       * a task's notification. It moves no state: the session's activity
+       * waits on it to tell the facts in the record's order.
        */
       readonly type: 'recorded';
       /** Which entry. */
       readonly anchor: RecordAnchor;
+      /** The entry's bytes, when read live. */
+      readonly span?: RecordSpan;
+    }
+  | {
+      /**
+       * Where the watch of a session's record began reading it, told before
+       * anything else it reads: the record's start for a new conversation,
+       * its size for one resumed. It moves no state.
+       */
+      readonly type: 'record-begun';
+      /** The conversation whose record it reads. */
+      readonly conversation: string;
+      /** The offset it began at. */
+      readonly from: number;
+    }
+  | {
+      /**
+       * A call of the app's channel, read from the agent's record: the
+       * call's id, the message and its arguments. It moves no state.
+       */
+      readonly type: 'channel-called';
+      /** The agent's own id of the call. */
+      readonly ref: string;
+      /** The channel's message called. */
+      readonly message: string;
+      /** The arguments the agent called it with. */
+      readonly input: unknown;
+      /** The background task that called it; none for the session's own. */
+      readonly task?: AskingTask;
     }
   | {
       /** The agent works on its turn, a tool started or finished: `busy`. */
@@ -313,6 +388,8 @@ export type DriverEvent =
       readonly at?: string;
       /** The agent's own id of the turn it interrupted, when the record says. */
       readonly turn?: string;
+      /** The entry it was read from, when read live. */
+      readonly span?: RecordSpan;
     }
   | {
       /** The turn ended on an error of the model's API, after the agent's own retries: `idle`. */
@@ -359,6 +436,8 @@ export type DriverEvent =
        * recorded before a compaction began does not end it.
        */
       readonly at?: string;
+      /** The entry it was read from, when read live. */
+      readonly span?: RecordSpan;
     }
   | {
       /** The tasks running in the background, the whole list, at the end of a turn. */
@@ -374,6 +453,8 @@ export type DriverEvent =
       readonly type: 'task-started';
       /** The task. */
       readonly task: BackgroundTask;
+      /** The agent's own id of the call that started it, when known: its result is the start's entry. */
+      readonly ref?: string;
     }
   | {
       /** One background task finished: it leaves the list. */
@@ -1079,12 +1160,14 @@ export interface Driver {
    * @param conversation - The session's conversation, as it was launched or
    * moved to, and whether it is new.
    * @param report - Receives what it tells, as a hook's events are read.
-   * @returns A function that stops following: nothing is reported after it.
+   * @returns A function that stops following once it read the agent's
+   * record a last time: what the agent recorded before the call is
+   * reported before it resolves, nothing after.
    */
   follow(
     conversation: FollowedConversation,
     report: (events: readonly DriverEvent[]) => void,
-  ): () => void;
+  ): () => Promise<void>;
   /**
    * Tells whether the agent still keeps a conversation, so that an ended
    * session can say whether it may resume.
@@ -1093,4 +1176,21 @@ export interface Driver {
    * @returns `true` when the agent could resume it.
    */
   canResume(conversation: Conversation): Promise<boolean>;
+  /**
+   * Reads the agent's record of a conversation, or of a background task's
+   * own, for history: each entry with its bytes, its time and the facts it
+   * tells, by the same rules as {@link Driver.follow}'s reading, but every
+   * entry's facts (its prompt, its calls and their results, its end, a
+   * task's start and finish) told from the record alone. The reading gives
+   * way to the server between entries.
+   *
+   * @param conversation - The conversation, as it was launched.
+   * @param options - A task's record in place of the conversation's; the app's channel.
+   * @returns The reading; `undefined` when the agent keeps no such record.
+   * @throws The file system's error, when the record exists but cannot be read.
+   */
+  readRecord(
+    conversation: Conversation,
+    options?: RecordReadOptions,
+  ): Promise<RecordReading | undefined>;
 }

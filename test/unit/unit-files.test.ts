@@ -32,6 +32,7 @@ function aRecord(key: string): UnitRecord {
     history: [],
     directory: '.',
     launchSettings: null,
+    appTurns: [],
   };
 }
 

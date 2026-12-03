@@ -123,6 +123,7 @@ async function serve(
       open: async () => ({ action: 'nothing-to-open' }),
       interrupt: async () => ({ action: 'nothing-to-interrupt' }),
       end: async () => ({ action: 'nothing-to-end' }),
+      history: async () => ({ items: [] }),
       remove: async () => ({ action: 'nothing-to-remove' }),
       jobs: () => [],
       options: async () => [],

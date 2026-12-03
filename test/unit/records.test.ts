@@ -83,6 +83,7 @@ function aRecord(key: string, changes: Partial<UnitRecord> = {}): UnitRecord {
     ],
     directory: '.',
     launchSettings: { permissionMode: 'plan', allow: ['Read'], sandbox: null },
+    appTurns: [],
     ...changes,
   };
 }
@@ -334,5 +335,29 @@ describe('removing a record', () => {
     expect(readdirSync(records)).toEqual(['b.json']);
     await store.put(aRecord('a'));
     expect(store.list().map((record) => record.key)).toEqual(['b', 'a']);
+  });
+});
+
+describe("the app's turns a record keeps", () => {
+  it('loads a record written without them as holding none, and keeps those put', async () => {
+    const { appTurns: _none, ...written } = aRecord('a');
+    plant('a.json', JSON.stringify({ version: 1, order: 1, record: written }));
+    const store = await openRecordStore(folder);
+    expect(store.get('a')?.appTurns).toEqual([]);
+
+    await store.put(aRecord('b', { appTurns: ['p1', 'p2'] }));
+    expect((await openRecordStore(folder)).get('b')?.appTurns).toEqual(['p1', 'p2']);
+  });
+
+  it.each([
+    ['no list', 'p1'],
+    ['a list holding no text', [3]],
+  ])('refuses a record whose app turns are %s, as a torn one', async (_, appTurns) => {
+    plant(
+      'a.json',
+      JSON.stringify({ version: 1, order: 1, record: { ...aRecord('a'), appTurns } }),
+    );
+
+    await expect(openRecordStore(folder)).rejects.toThrow();
   });
 });

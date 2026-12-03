@@ -257,6 +257,14 @@ describe("createCockpit's options", () => {
     ).toEqual([['driver']]);
   });
 
+  it("refuse a driver that cannot read its agent's record: history would have none", async () => {
+    const { readRecord: _left, ...withoutRecord } = claudeCode();
+
+    expect(
+      (await optionIssues({ ...valid(), driver: withoutRecord })).map(({ path }) => path),
+    ).toEqual([['driver']]);
+  });
+
   it('refuse a job that does not fit, each issue with its path', async () => {
     const issues = await optionIssues({
       ...valid(),

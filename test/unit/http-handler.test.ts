@@ -1,11 +1,15 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { type ActivityStream, createActivityStream } from '../../src/server/activity/stream.ts';
+import {
+  type ActivityPresent,
+  type ActivityStream,
+  createActivityStream,
+} from '../../src/server/activity/stream.ts';
 import { createHandler, type Handler, MAX_BODY_BYTES } from '../../src/server/http/handler.ts';
 import type { Attachment, TerminalSize } from '../../src/server/session-host/session-host.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
-import type { ActivityEvent, ActivitySnapshot } from '../../src/shared/activity.ts';
+import type { ActivityEvent, ActivityPage } from '../../src/shared/activity.ts';
 import type { Ask, AskSettled } from '../../src/shared/ask.ts';
 import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
@@ -70,7 +74,8 @@ let respondOutcome: () => Promise<void>;
 let channelPending: ChannelRequest[];
 /** The activity the wire follows: a real stream, the snapshot of a key as the test sets it. */
 let activityStream: ActivityStream;
-let activitySnapshot: ActivitySnapshot;
+let activitySnapshot: ActivityPresent;
+let historyOutcome: () => Promise<ActivityPage>;
 let channelSettled: ChannelSettled[];
 let channelWatchers: Set<{
   onCall: (call: ChannelCall) => void;
@@ -95,6 +100,7 @@ beforeEach(async () => {
   live = true;
   failures = [];
   answerOutcome = async () => {};
+  historyOutcome = async () => ({ items: [] });
   pendingAsks = [];
   rememberedSettled = [];
   askFollowers = new Set();
@@ -147,6 +153,10 @@ beforeEach(async () => {
       respond(...given) {
         asked.push({ operation: 'respond', given });
         return respondOutcome();
+      },
+      history(...given) {
+        asked.push({ operation: 'history', given });
+        return historyOutcome();
       },
     },
     channel: {
@@ -757,11 +767,12 @@ describe('following the activity', () => {
     };
   }
 
-  it("opens a first follow with the place before the key's oldest held event and no snapshot, then each held event, then each new one", async () => {
+  it("opens a first follow with the place before the key's oldest held event and the snapshot at it, then each held event, then each new one", async () => {
     const first = activityStream.append(message('first'));
     const follower = await activityFollower(followActivityPath('explain-a'));
+    const cursor = `${activityStream.epoch}.0`;
     expect(await follower.next(2)).toEqual([
-      { type: 'activity-opened', cursor: `${activityStream.epoch}.0` },
+      { type: 'activity-opened', cursor, snapshot: { ...activitySnapshot, cursor } },
       { type: 'activity', event: first },
     ]);
 
@@ -776,7 +787,11 @@ describe('following the activity', () => {
     const second = activityStream.append(message('second'));
     const follower = await activityFollower(followActivityPath('explain-a', first?.cursor));
     expect(await follower.next(2)).toEqual([
-      { type: 'activity-opened', cursor: first?.cursor, snapshot: activitySnapshot },
+      {
+        type: 'activity-opened',
+        cursor: first?.cursor,
+        snapshot: { ...activitySnapshot, cursor: first?.cursor },
+      },
       { type: 'activity', event: second },
     ]);
 
@@ -793,10 +808,12 @@ describe('following the activity', () => {
     const follower = await activityFollower(followActivityPath('explain-a', first?.cursor));
     const [opened, gap] = await follower.next(2);
 
+    // The gap's snapshot is at the newest place: history through it fills what the gap covers.
+    const atNewest = { ...activitySnapshot, cursor: kept?.cursor };
     expect(opened).toEqual({
       type: 'activity-opened',
       cursor: first?.cursor,
-      snapshot: activitySnapshot,
+      snapshot: atNewest,
     });
     expect(gap).toEqual({
       type: 'activity',
@@ -805,7 +822,7 @@ describe('following the activity', () => {
         key: 'explain-a',
         at: expect.any(String),
         cursor: kept?.cursor,
-        snapshot: activitySnapshot,
+        snapshot: atNewest,
       },
     });
     const later = activityStream.append(message('later'));
@@ -1117,5 +1134,69 @@ describe('closing the handler', () => {
     expect(await openSocket(ws('/follow/sessions'), { token: TOKEN })).toMatchObject({
       refused: { status: 503 },
     });
+  });
+});
+
+describe("reading a key's history", () => {
+  const page: ActivityPage = {
+    items: [
+      {
+        type: 'message',
+        key: 'explain-a',
+        conversation: 'c1',
+        at: '2026-12-03T10:00:00.000Z',
+        text: 'Done.',
+      },
+    ],
+    before: 'h1:c1:0',
+  };
+
+  it('answers the page the operation gave, for the key and the options', async () => {
+    historyOutcome = async () => page;
+
+    const reply = await post(
+      `${base}/activity/history`,
+      { key: 'explain-a', before: 'h1:c1:100' },
+      { token: TOKEN },
+    );
+
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body)).toEqual(page);
+    expect(asked).toEqual([
+      { operation: 'history', given: ['explain-a', { before: 'h1:c1:100' }] },
+    ]);
+  });
+
+  it('refuses a read without the token, as every request', async () => {
+    const reply = await post(`${base}/activity/history`, { key: 'explain-a' });
+
+    expect(reply.status).toBe(401);
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    ['no key', '{}'],
+    ['a place that is no text', '{"key":"explain-a","before":3}'],
+    ['a field it does not know', '{"key":"explain-a","after":"e.1"}'],
+  ])('refuses a body holding %s: invalid-arguments', async (_, body) => {
+    const reply = await call(`${base}/activity/history`, { method: 'POST', body, token: TOKEN });
+
+    expect(reply.status).toBe(400);
+    expect(errorOf(reply.body)).toMatchObject({ code: 'invalid-arguments' });
+    expect(asked).toEqual([]);
+  });
+
+  it.each([
+    [new CockpitError('unknown-id', 'No such place.', { id: 'h1:c9:0' }), { id: 'h1:c9:0' }],
+    [new CockpitError('unknown-key', 'No such key.', { key: 'explain-z' }), { key: 'explain-z' }],
+  ])('answers a refusal with its status and fields: %s', async (error, fields) => {
+    historyOutcome = async () => {
+      throw error;
+    };
+
+    const reply = await post(`${base}/activity/history`, { key: 'explain-a' }, { token: TOKEN });
+
+    expect(reply.status).toBe(404);
+    expect(errorOf(reply.body)).toMatchObject({ code: error.code, ...fields });
   });
 });

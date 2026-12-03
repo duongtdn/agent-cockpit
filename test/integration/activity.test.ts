@@ -10,7 +10,12 @@ import { type Cockpit, createCockpit, type Job } from '../../src/server/index.ts
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import type { ActivitySnapshot } from '../../src/shared/activity.ts';
 import { followActivityPath } from '../../src/shared/wire.ts';
-import { type FollowedEvent, followedActivity } from '../support/activity-events.ts';
+import {
+  type FollowedEvent,
+  followedActivity,
+  historyThrough,
+  sameAsLive,
+} from '../support/activity-events.ts';
 import { writeAgentShim } from '../support/agent-shim.ts';
 import { openPage } from '../support/browser-page.ts';
 import { eventually } from '../support/eventually.ts';
@@ -108,8 +113,11 @@ async function started(): Promise<Started> {
 
 const isAskOpened = (event: FollowedEvent) => event.type === 'ask-opened';
 
+/** A cursor's place in its stream. */
+const placeOf = (cursor: string) => Number(cursor.slice(cursor.lastIndexOf('.') + 1));
+
 /** The events of the server's follow told after the one with the cursor. */
-function after(events: readonly FollowedEvent[], cursor: string): FollowedEvent[] {
+function eventsAfter(events: readonly FollowedEvent[], cursor: string): FollowedEvent[] {
   return events.slice(events.findIndex((event) => event.cursor === cursor) + 1);
 }
 
@@ -142,14 +150,16 @@ describe("a page's activity across a drop", () => {
       await eventually(() => expect(page.events.at(-1)?.cursor).toBe(server.events.at(-1)?.cursor));
 
       expect(held.paths).toEqual([followActivityPath(KEY, lastReceived)]);
+      // The first connection's snapshot, then the reconnection's.
       const snapshots = page.entries.filter(([kind]) => kind === 'snapshot');
-      expect(snapshots).toHaveLength(1);
-      const [, snapshot] = snapshots[0] as ['snapshot', ActivitySnapshot];
+      expect(snapshots).toHaveLength(2);
+      const [, snapshot] = snapshots[1] as ['snapshot', ActivitySnapshot];
       expect(snapshot.session?.state).toBe('waiting');
+      expect(snapshot.cursor).toBe(lastReceived);
       expect(snapshot.asks).toEqual([second.type === 'ask-opened' ? second.ask : undefined]);
-      const atSnapshot = page.entries.findIndex(([kind]) => kind === 'snapshot');
+      const atSnapshot = page.entries.findLastIndex(([kind]) => kind === 'snapshot');
       expect(page.entries.slice(atSnapshot + 1).map(([, value]) => value)).toEqual(
-        after(server.events, lastReceived),
+        eventsAfter(server.events, lastReceived),
       );
       expect(page.events).toEqual(server.events);
       // The texts are read from the transcript, in the agent's order: the last before the turn's end.
@@ -188,7 +198,7 @@ describe("a page's activity across a drop", () => {
       held.admit();
       const gap = await page.untilEvent((event) => event.type === 'gap');
 
-      const atSnapshot = page.entries.findIndex(([kind]) => kind === 'snapshot');
+      const atSnapshot = page.entries.findLastIndex(([kind]) => kind === 'snapshot');
       const [, snapshot] = page.entries[atSnapshot] as ['snapshot', ActivitySnapshot];
       expect(snapshot.session).toMatchObject({ state: 'idle', lastMessage: 'Wrote it all.' });
       expect(page.entries[atSnapshot + 1]).toEqual(['event', gap]);
@@ -204,6 +214,140 @@ describe("a page's activity across a drop", () => {
       expect(
         server.events.flatMap((event) => (event.type === 'message' ? [event.text] : [])),
       ).toEqual([...texts, 'Wrote it all.']);
+
+      // The gap filled: history through its cursor holds what the page had, then what it missed.
+      const client = createCockpitClient({ baseUrl: '/cockpit' });
+      const filled = await historyThrough(client.activity, KEY, gap.cursor);
+      const reference = await historyThrough(cockpit.activity, KEY);
+      const before = page.events.slice(0, toldBefore);
+      const [pageBefore, filledItems] = sameAsLive(before, filled);
+      expect(filledItems.slice(0, pageBefore.length)).toEqual(pageBefore);
+      const [joined, whole] = sameAsLive(
+        [...filled, ...eventsAfter(page.events, gap.cursor)],
+        reference,
+      );
+      expect(joined).toEqual(whole);
+      expect(whole.map((item) => item.type)).toEqual(
+        expect.arrayContaining(['prompt', 'message', 'turn-ended']),
+      );
+    },
+    PATIENCE.integrationTest,
+  );
+});
+
+describe("a key's history joined to its live activity", () => {
+  it(
+    'over a turned-over buffer and a fresh start: history through the first snapshot, then the live events, each event once',
+    async () => {
+      made += 1;
+      const name = `activity-${process.pid}-${made}`;
+      const directory = join(root, `work-${made}`);
+      mkdirSync(directory);
+      const app = await startNodeHttpApp('127.0.0.1');
+      cleanups.push(() => app.close());
+      const cockpit = await createCockpit({
+        name,
+        directory,
+        driver: claudeCode(),
+        jobs: [explain as unknown as Job],
+        stateDirectory: join(root, `state-${made}`),
+        port: app.port,
+      });
+      cleanups.push(async () => {
+        await cockpit.close();
+        await createTmuxSessionHost({ appName: name }).shutDown();
+      });
+      app.serve(cockpit);
+      const watching = followedActivity();
+      cleanups.push(cockpit.activity.follow(KEY, watching.onEvent));
+      const fifth = Math.floor(ACTIVITY_BUFFER_BYTES / 5);
+      const texts = ['1', '2', '3', '4', '5', '6'].map((mark) => mark.repeat(fifth));
+
+      writeScript(directory, [{ do: 'turn', reply: 'Wrote it all.', texts }, { do: 'hold' }]);
+      await cockpit.run('explain', { file: 'a' });
+      await watching.untilEvent((event) => event.type === 'turn-ended', PATIENCE.agentStep);
+      writeScript(directory, [{ do: 'turn', reply: 'Made a.', asks: [call('a')] }, { do: 'hold' }]);
+      await cockpit.run('explain', { file: 'a' }, { fresh: true });
+      const asked = await watching.untilEvent(isAskOpened, PATIENCE.agentStep);
+      await cockpit.asks.answer(asked.type === 'ask-opened' ? asked.ask.id : '', { allow: true });
+      await watching.untilEvent(
+        (event) => event.type === 'turn-ended' && placeOf(event.cursor) > placeOf(asked.cursor),
+        PATIENCE.agentStep,
+      );
+
+      // The page follows only now; its first snapshot's place is where its history ends.
+      openPage(cockpit.link(`http://127.0.0.1:${app.port}/`));
+      installPageWebSocket();
+      const client = createCockpitClient({ baseUrl: '/cockpit' });
+      const page = followedActivity();
+      let pageHistory: Promise<Readonly<Record<string, unknown>>[]> | undefined;
+      cleanups.push(
+        client.activity.follow(KEY, page.onEvent, (snapshot) => {
+          page.onSnapshot(snapshot);
+          pageHistory ??= historyThrough(client.activity, KEY, snapshot.cursor);
+        }),
+      );
+      // The server's own follow, opened as late, joined the same way.
+      const server = followedActivity();
+      let serverHistory: Promise<Readonly<Record<string, unknown>>[]> | undefined;
+      cleanups.push(
+        cockpit.activity.follow(KEY, server.onEvent, (snapshot) => {
+          server.onSnapshot(snapshot);
+          serverHistory = historyThrough(cockpit.activity, KEY, snapshot.cursor);
+        }),
+      );
+      await page.until(([kind]) => kind === 'snapshot');
+
+      writeScript(directory, [{ do: 'turn', reply: 'Third.' }, { do: 'hold' }]);
+      await cockpit.run('explain', { file: 'a' }, { fresh: true });
+      const third = await page.untilEvent(
+        (event) => event.type === 'message' && event.text === 'Third.',
+        PATIENCE.agentStep,
+      );
+      await page.untilEvent(
+        (event) => event.type === 'turn-ended' && placeOf(event.cursor) > placeOf(third.cursor),
+        PATIENCE.agentStep,
+      );
+      await eventually(() =>
+        expect(page.events.at(-1)?.cursor).toBe(watching.events.at(-1)?.cursor),
+      );
+
+      const reference = await historyThrough(cockpit.activity, KEY);
+      const [joined, whole] = sameAsLive(
+        [...((await pageHistory) ?? []), ...page.events],
+        reference,
+      );
+      expect(joined).toEqual(whole);
+      expect(whole.filter((item) => item.type === 'message').map((item) => item.text)).toEqual([
+        ...texts,
+        'Wrote it all.',
+        'Made a.',
+        'Third.',
+      ]);
+      expect(whole.filter((item) => item.type === 'conversation-began')).toEqual([
+        expect.objectContaining({ reason: 'fresh-on-request' }),
+        expect.objectContaining({ reason: 'fresh-on-request' }),
+      ]);
+      expect(server.entries[0]?.[0]).toBe('snapshot');
+      expect(server.entries.filter(([kind]) => kind === 'snapshot')).toHaveLength(1);
+      const [serverJoined] = sameAsLive(
+        [...((await serverHistory) ?? []), ...server.events],
+        reference,
+      );
+      expect(serverJoined).toEqual(whole);
+      // The third run's start reached both joins live, once each, and neither page.
+      const markersIn = (events: readonly object[]) =>
+        (events as readonly Readonly<Record<string, unknown>>[])
+          .filter((event) => event.type === 'conversation-began')
+          .map((event) => event.conversation);
+      const newest = whole
+        .filter((item) => item.type === 'conversation-began')
+        .at(-1)?.conversation;
+      // The second run's marker is still held: the follows opened with it, before the third's.
+      expect(markersIn(page.events).filter((each) => each === newest)).toEqual([newest]);
+      expect(markersIn(server.events).filter((each) => each === newest)).toEqual([newest]);
+      expect(markersIn((await pageHistory) ?? [])).not.toContain(newest);
+      expect(markersIn((await serverHistory) ?? [])).not.toContain(newest);
     },
     PATIENCE.integrationTest,
   );

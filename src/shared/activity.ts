@@ -167,7 +167,8 @@ export type ActivityEvent =
   | TaskFinishedEvent
   | CompactedEvent
   | TurnEndedEvent
-  | InterruptedEvent;
+  | InterruptedEvent
+  | ConversationBegan;
 
 /** An activity event as a follow gives it live: with its place in the cockpit's stream. */
 export type LiveActivityEvent = ActivityEvent & {
@@ -190,6 +191,12 @@ export interface ActivitySnapshot {
   readonly asks: readonly Ask[];
   /** The key's pending channel requests, in the order they opened. */
   readonly requests: readonly ChannelRequest[];
+  /**
+   * The place in the stream it stands at: the key's events after it follow
+   * it, those through it are its history (`activity.history(key, { before:
+   * cursor })`).
+   */
+  readonly cursor: string;
 }
 
 /**
@@ -207,4 +214,72 @@ export interface ActivityGap {
   readonly cursor: string;
   /** Where the key stands now. */
   readonly snapshot: ActivitySnapshot;
+}
+
+/**
+ * Why a conversation of a key began after another: a fresh start (by the
+ * app's `fresh`, or because the agent no longer kept the conversation), or
+ * the agent's own move to a new conversation (a `/clear`, for one).
+ */
+export type ConversationReason = 'fresh' | 'fresh-on-request' | 'conversation-gone' | 'cleared';
+
+/**
+ * The key moved to a newer conversation: what follows is of that one. Told
+ * live when the new conversation's agent starts (by a launch in a new
+ * conversation, or the agent's own move), and in history between the two
+ * conversations' items.
+ */
+export interface ConversationBegan {
+  readonly type: 'conversation-began';
+  /** The key. */
+  readonly key: string;
+  /** The conversation that began. */
+  readonly conversation: string;
+  /** Why it began. */
+  readonly reason: ConversationReason;
+  /**
+   * When it began, an ISO 8601 time: the run's or the open's that began it,
+   * else when the agent first recorded in it (in history), or when the move
+   * was heard (live). Always present live; in history absent when neither
+   * the key's record nor the agent's tells it.
+   */
+  readonly at?: string;
+}
+
+/** A conversation of the key the agent no longer keeps: its history is gone. */
+export interface ConversationGone {
+  readonly type: 'conversation-gone';
+  /** The key. */
+  readonly key: string;
+  /** The conversation. */
+  readonly conversation: string;
+  /** When the key first worked in it, an ISO 8601 time, when its record says. */
+  readonly from?: string;
+  /** When the key last worked in it, an ISO 8601 time, when its record says. */
+  readonly to?: string;
+}
+
+/** One item of a key's history: an event of its activity, read from the agent's record, or a conversation gone. */
+export type HistoryItem = ActivityEvent | ConversationGone;
+
+/** One page of a key's history, oldest first. */
+export interface ActivityPage {
+  /** The items, oldest first. */
+  readonly items: readonly HistoryItem[];
+  /** The place before the page's oldest item, while older history remains: the next page is read `before` it. */
+  readonly before?: string;
+}
+
+/** What `activity.history` reads. */
+export interface ActivityHistoryOptions {
+  /**
+   * Where the page ends: a page's `before`, or a cursor of the live stream
+   * (an event's, a snapshot's, a gap's), the page then ending with what the
+   * stream gave through it. The newest the key has by default.
+   */
+  readonly before?: string;
+  /** One conversation of the key's alone, with no mark. */
+  readonly conversation?: string;
+  /** A background task's own activity, read from its own record, in place of the key's. */
+  readonly task?: string;
 }

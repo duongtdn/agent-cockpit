@@ -14,7 +14,7 @@ const common = {
   turn: 'p1',
   cursor: 'e1.4',
 };
-const snapshot = { key: common.key, at: common.at, asks: [], requests: [] };
+const snapshot = { key: common.key, at: common.at, asks: [], requests: [], cursor: 'e1.9' };
 const ask = {
   id: 'ask-1',
   key: common.key,
@@ -84,5 +84,28 @@ describe('the line of each event of the activity pane', () => {
     ],
   ])('%j is drawn as %s', (event, line) => {
     expect(activityLine({ ...common, ...event })).toBe(line);
+  });
+});
+
+describe("the line of each item of a key's history the pane adds", () => {
+  const { cursor: _, turn: __, ...item } = common;
+
+  it.each([
+    [
+      { type: 'conversation-began', reason: 'fresh-on-request', at: common.at },
+      'conversation-began · fresh-on-request',
+    ],
+    [{ type: 'conversation-began', reason: 'cleared' }, 'conversation-began · cleared'],
+    [
+      {
+        type: 'conversation-gone',
+        from: '2026-12-01T09:00:00.000Z',
+        to: '2026-12-02T18:30:00.000Z',
+      },
+      'conversation-gone · 2026-12-01T09:00:00.000Z – 2026-12-02T18:30:00.000Z',
+    ],
+    [{ type: 'conversation-gone' }, 'conversation-gone'],
+  ])('%j is drawn as %s', (each, line) => {
+    expect(activityLine({ ...item, ...each })).toBe(line);
   });
 });

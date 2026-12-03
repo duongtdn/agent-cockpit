@@ -13,7 +13,12 @@
  * @packageDocumentation
  */
 
-import type { ActivityGap, ActivitySnapshot, LiveActivityEvent } from './activity.js';
+import type {
+  ActivityGap,
+  ActivityHistoryOptions,
+  ActivitySnapshot,
+  LiveActivityEvent,
+} from './activity.js';
 import type { Ask, AskAnswer, AskSettled } from './ask.js';
 import type { ChannelCall, ChannelRequest, ChannelSettled } from './channel.js';
 import type { CockpitErrorCode, CockpitErrorFields } from './cockpit-error.js';
@@ -131,6 +136,13 @@ export const OPTIONS_PATH = '/options';
 
 /** `GET`: lists the sessions. The answer is a {@link SessionsResponse}. */
 export const SESSIONS_PATH = '/sessions';
+
+/**
+ * `POST`: reads a page of a key's history. The body is a
+ * {@link HistoryBody}; the answer an `ActivityPage`. A `POST`, so that a
+ * place stays out of the URL.
+ */
+export const ACTIVITY_HISTORY_PATH = '/activity/history';
 
 /**
  * A WebSocket: follows the sessions. The server sends a
@@ -399,6 +411,12 @@ export interface OptionsResponse {
   readonly choices: readonly Choice[];
 }
 
+/** The body of an {@link ACTIVITY_HISTORY_PATH} request: the key, and what `activity.history` reads. */
+export interface HistoryBody extends ActivityHistoryOptions {
+  /** The unit of work's key. */
+  readonly key: string;
+}
+
 /** The answer to a {@link SESSIONS_PATH} request. */
 export interface SessionsResponse {
   /** Every session the cockpit knows. */
@@ -529,15 +547,17 @@ export type ChannelServerMessage = ChannelMessage | ChannelCallMessage | Channel
  * (the cursor given, on a replay; the place before the key's oldest event
  * held, on a first connection; the cursor given again, as it came, before
  * a gap: still not replayable, so a drop before the gap is told one
- * again); on a reconnection with a cursor, where the key stands, before
- * what it missed.
+ * again); and where the key stands at that place, before any event.
  */
 export interface ActivityOpenedMessage {
   readonly type: 'activity-opened';
   /** The place the connection resumes from; before a gap, the cursor it came with, as it came. */
   readonly cursor: string;
-  /** Where the key stands: only on a connection that resumes after a cursor. */
-  readonly snapshot?: ActivitySnapshot;
+  /**
+   * Where the key stands, at the place the key's events given on this
+   * connection follow: the opening's cursor, or the newest before a gap.
+   */
+  readonly snapshot: ActivitySnapshot;
 }
 
 /** An event of the key's activity, or the gap in place of what the cockpit no longer holds. */

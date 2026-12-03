@@ -79,6 +79,12 @@ export interface ContractCockpit {
    * bytes alike. The test's own, through {@link terminal}, are not among them.
    */
   keysSent(): string[][];
+  /**
+   * Holds the next reading of the agent's record the cockpit makes: its
+   * entries are given up to the one at this index, then wait until the
+   * test opens the gate it returns.
+   */
+  holdRecordReading(before: number): () => void;
   /** Every command the driver gave the cockpit to launch. */
   readonly launches: readonly LaunchCommand[];
   /** Every conversation the cockpit had the driver follow, in order. */
@@ -348,6 +354,7 @@ export async function startContractCockpit(
   const askedToResume: Conversation[] = [];
   const conversations = new Map<string, string>();
   const timeline: Moment[] = [];
+  const readingHolds: DriverRecord['readingHolds'][number][] = [];
   const name = `contract-cockpit-${randomUUID()}`;
   // The test's own keys go through the real tmux, so that the log holds only the cockpit's.
   const host = createTmuxSessionHost({ appName: name, executable: keyLog.realTmux });
@@ -372,6 +379,7 @@ export async function startContractCockpit(
       conversations,
       timeline,
       appName: name,
+      readingHolds,
     }),
     jobs: [SAY as unknown as Job, ...(options.jobs ?? [])],
     stateDirectory: shim.stateFolder,
@@ -448,6 +456,14 @@ export async function startContractCockpit(
     send: (key, prompt) => launching(key, cockpit.send(key, prompt)),
     open: (key, openOptions) => launching(key, cockpit.open(key, openOptions)),
     keysSent: () => keyLog.writes(),
+    holdRecordReading(before) {
+      let open = () => {};
+      const opened = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      readingHolds.push({ before, opened });
+      return open;
+    },
     async attachTerminal(key) {
       const terminalSocket = await openedSocket(
         `${app.base.replace(/^http/u, 'ws')}${terminalPath(key)}`,
@@ -571,6 +587,8 @@ interface DriverRecord {
   readonly timeline: Moment[];
   /** The app's name: its channel's tools carry it. */
   readonly appName: string;
+  /** The next readings of the record to hold, each before an entry until its gate opens. */
+  readonly readingHolds: { readonly before: number; readonly opened: Promise<void> }[];
 }
 
 /** Whether a hook's payload is of a tool of the app's channel. */
@@ -612,6 +630,19 @@ function recorded(driver: Driver, record: DriverRecord): Driver {
     canResume(conversation) {
       record.askedToResume.push(conversation);
       return driver.canResume(conversation);
+    },
+    async readRecord(conversation, options) {
+      const reading = await driver.readRecord(conversation, options);
+      const hold = reading === undefined ? undefined : record.readingHolds.shift();
+      if (reading === undefined || hold === undefined) return reading;
+      return (async function* held() {
+        let index = 0;
+        for await (const entry of reading) {
+          if (index === hold.before) await hold.opened;
+          index += 1;
+          yield entry;
+        }
+      })();
     },
   };
 }

@@ -240,7 +240,11 @@ describe("what Claude Code's hooks tell the core", () => {
 
     expect(eventsOfPayload(body)).toEqual([
       { type: 'working' },
-      { type: 'task-started', task: listed?.type === 'tasks' ? listed.running[0] : undefined },
+      {
+        type: 'task-started',
+        task: listed?.type === 'tasks' ? listed.running[0] : undefined,
+        ref: body.tool_use_id,
+      },
       { type: 'call-ended', ref: body.tool_use_id, outcome: 'done', durationMs: body.duration_ms },
     ]);
   });
@@ -452,7 +456,9 @@ describe('what the hooks tell of the activity', () => {
     const own = '<task-notification>\n<task-id>a1</task-id>\n</task-notification>';
     const turn = body.prompt_id;
 
+    // The task it names finished first: the record queues the notification before its prompt.
     expect(eventsOfPayload({ ...body, prompt: own })).toEqual([
+      { type: 'task-finished', id: 'a1' },
       { type: 'prompt-taken', prompt: own, turn, byAgent: true },
     ]);
     for (const typed of [` ${own}`, `Explain ${own}`]) {
@@ -546,3 +552,87 @@ function shapeIs(each: Readonly<Record<string, unknown>>, outcome: string): bool
   if (outcome === 'refused') return response.startsWith("The user doesn't want to proceed");
   return response === '(Bash completed with no output)';
 }
+
+describe("a background shell's start and a task's finish, from the hooks", () => {
+  /** The session's `Bash` run in the background: its response names the shell's task. */
+  const shellStarted = () =>
+    payload(
+      'PostToolUse',
+      (each) =>
+        each.tool_name === 'Bash' &&
+        !('agent_id' in each) &&
+        'backgroundTaskId' in ((each.tool_response as object | undefined) ?? {}),
+    );
+
+  /** The shell's notification as the agent writes it (shell-task's transcript), and a subagent's. */
+  const SHELL_NOTIFICATION =
+    '<task-notification>\n<task-id>bdlu3bbn2</task-id>\n<tool-use-id>toolu_fake_2_1</tool-use-id>\n<status>completed</status>\n<summary>Background command "Wait then say" completed (exit code 0)</summary>\n</task-notification>';
+  const AGENT_NOTIFICATION =
+    '<task-notification>\n<task-id>ac1605e45f0155b86</task-id>\n<status>completed</status>\n<summary>Agent "Count files" finished</summary>\n<result>Counted.</result>\n</task-notification>';
+
+  it("PostToolUse of a Bash run in the background: a shell task started, named by its id, with the command's description, then the call's end", () => {
+    const body = shellStarted();
+    const response = body.tool_response as { backgroundTaskId: string };
+    const input = body.tool_input as { description?: string };
+
+    expect(eventsOfPayload(body)).toEqual([
+      { type: 'working' },
+      {
+        type: 'task-started',
+        task: { id: response.backgroundTaskId, type: 'shell', description: input.description },
+        ref: body.tool_use_id,
+      },
+      { type: 'call-ended', ref: body.tool_use_id, outcome: 'done', durationMs: body.duration_ms },
+    ]);
+  });
+
+  it('a background Bash with no description: its task has none', () => {
+    const body = shellStarted();
+    const { description: _, ...input } = body.tool_input as Record<string, unknown>;
+
+    const [, started] = eventsOfPayload({ ...body, tool_input: input });
+
+    expect(started).toMatchObject({ type: 'task-started', task: { type: 'shell' } });
+    expect(started?.type === 'task-started' && started.task).not.toHaveProperty('description');
+  });
+
+  it('PostToolUse of a Bash in the foreground: no task', () => {
+    const body = payload(
+      'PostToolUse',
+      (each) =>
+        each.tool_name === 'Bash' &&
+        !('agent_id' in each) &&
+        !('backgroundTaskId' in ((each.tool_response as object | undefined) ?? {})),
+    );
+
+    expect(eventsOfPayload(body).map((event) => event.type)).toEqual(['working', 'call-ended']);
+  });
+
+  it.each([
+    ["the shell's, with no result", SHELL_NOTIFICATION, { type: 'task-finished', id: 'bdlu3bbn2' }],
+    [
+      "a subagent's, with its result",
+      AGENT_NOTIFICATION,
+      { type: 'task-finished', id: 'ac1605e45f0155b86', lastMessage: 'Counted.' },
+    ],
+  ])(
+    'UserPromptSubmit of a task notification, %s: the task finished, then the prompt the agent’s',
+    (_, prompt, finished) => {
+      const body: Record<string, unknown> = { ...payload('UserPromptSubmit'), prompt };
+
+      expect(eventsOfPayload(body)).toEqual([
+        finished,
+        { type: 'prompt-taken', prompt, turn: body.prompt_id, byAgent: true },
+      ]);
+    },
+  );
+
+  it('a notification that names no task: the prompt alone', () => {
+    const prompt = '<task-notification>\n<status>completed</status>\n</task-notification>';
+    const body: Record<string, unknown> = { ...payload('UserPromptSubmit'), prompt };
+
+    expect(eventsOfPayload(body)).toEqual([
+      { type: 'prompt-taken', prompt, turn: body.prompt_id, byAgent: true },
+    ]);
+  });
+});

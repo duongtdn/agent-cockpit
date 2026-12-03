@@ -197,7 +197,18 @@ function tellingOf(payload: Record<string, unknown>): [string, unknown][] {
     ...TASK_LISTS.map((field): [string, string] => [field, taskKinds(payload[field])]),
     ...CALL_LISTS.map((field): [string, string] => [field, callOutcomes(payload[field])]),
   ].filter(([, kinds]) => kinds !== '');
-  return [...values, ...lists];
+  return [...values, ...lists, ...backgroundCall(payload.tool_response)];
+}
+
+/**
+ * A call's result that names the task it left running in the background (a
+ * command run with `run_in_background`): its own shape, though its fields
+ * are those of a call run at once.
+ */
+function backgroundCall(response: unknown): [string, unknown][] {
+  return isRecord(response) && 'backgroundTaskId' in response
+    ? [['tool_response', 'backgroundTaskId']]
+    : [];
 }
 
 /** The kinds of the tasks a list holds, each once, in order: `shell`, `subagent`, or none. */

@@ -1006,7 +1006,8 @@ What a session does, as events an app follows live: each prompt and who
 gave it, each text the agent showed, each tool call with a one-line summary
 and how it ended, each ask and its settlement, each call of the app's
 channel, each background task's start and finish, a compaction, the end of
-each turn (with its error when it failed) and an interruption. The events
+each turn (with its error when it failed), an interruption, and the move
+to a new conversation. The events
 are the same whatever the agent; the [API reference](api.md#activity) has
 every field.
 
@@ -1020,7 +1021,8 @@ const stop = cockpit.activity.follow(key, (event) => {
 
 The handler gets the events the cockpit holds of the key, oldest first,
 then each new one, in the agent's own order: a reply's text before the
-tool it calls, the last text before the turn's end. The cockpit reads the
+tool it calls, the last text before the turn's end, even when the session
+ends or a `/clear` follows at once. The cockpit reads the
 texts from the agent's transcript and keeps that order by holding what the
 agent's hooks tell until the transcript catches up, so an event reaches the
 handler a moment after it happened (2 s at most), with `at` the time it
@@ -1034,7 +1036,7 @@ const stop = client.activity.follow(
       redraw(event.snapshot); // older events were let go
     else pane.add(event);
   },
-  (snapshot) => showWhereItStands(snapshot), // at each reconnection
+  (snapshot) => showWhereItStands(snapshot), // as each connection opens
 );
 ```
 
@@ -1047,8 +1049,59 @@ the key stands — its session, its pending asks and channel requests — and
 the events from then on. That snapshot is the present: an event the
 cockpit still holds for the agent's order may follow it, such as the
 `ask-opened` of an ask the snapshot already lists (the same ask, by its
-`id`). A history of earlier turns, read back from the
-agent's transcripts, is not built yet.
+`id`).
+
+A key's line may span several conversations of its agent: a run or an
+open with `fresh`, a conversation the agent no longer kept, or a `/clear`
+typed in its terminal starts a new one. The stream tells each move once, as
+a `conversation-began` event between the last event of the conversation
+left and the first of the new one, with its `reason` (`fresh`,
+`fresh-on-request`, `conversation-gone` or `cleared`); every event names
+its `conversation`.
+
+### Reading history
+
+What came before the events the cockpit holds (the turns before the page
+was loaded, before a `gap`, before the server started) is read from the
+agent's own record of its conversations, a page at a time:
+
+```js
+let joined = false;
+let older;
+const stop = client.activity.follow(
+  key,
+  async (event) => {
+    if (event.type !== 'gap') return pane.add(event);
+    redraw(event.snapshot);
+    pane.fillBefore(event, (await client.activity.history(key, { before: event.cursor })).items);
+  },
+  async (snapshot) => {
+    if (joined) return; // the first connection's: what came before its events
+    joined = true;
+    const page = await client.activity.history(key, { before: snapshot.cursor });
+    pane.prepend(page.items);
+    older = page.before;
+  },
+);
+
+// "Earlier": the next older page, while there is one.
+async function earlier() {
+  if (older === undefined) return;
+  const page = await client.activity.history(key, { before: older });
+  pane.prepend(page.items);
+  older = page.before;
+}
+```
+
+A page ending at a cursor holds what the stream told through that cursor
+and nothing after it, so the history and the events join with nothing told
+twice and nothing missed, conversation boundaries included. Its items are
+the same events, oldest first, but for what the agent does not record (an
+ask's opening and settlement, a withdrawn prompt), and a
+`conversation-gone` stands for a conversation the agent no longer keeps.
+`history(key, { task })` reads a background task's own activity; `{
+conversation }` one conversation alone. The [API
+reference](api.md#history) has the rest.
 
 A prompt's `source` says who began the turn: `app` for a prompt the
 cockpit gave the agent, `terminal` for one a person typed in its terminal,

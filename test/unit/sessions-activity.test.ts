@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Activity, createActivity } from '../../src/server/activity/activity.ts';
 import type { TypingTerminal } from '../../src/server/driver.ts';
+import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import {
   createSessions,
   LIVENESS_INTERVAL_MS,
@@ -15,6 +16,7 @@ import {
   createStubDriver,
   createTestAsks,
   type FakeHost,
+  type Following,
   holdNoHook,
   PROMPT_PATH,
   type StubDriver,
@@ -256,5 +258,133 @@ describe('what else the sessions hand the activity', () => {
     activity.follow(KEY, (event) => after.push(event));
 
     expect(after).toEqual([]);
+  });
+});
+
+describe("the record read a last time as its following stops: a turn's end never before its last text", () => {
+  const LEFT_SPAN = (from: number) => ({ conversation: CONVERSATION, from, to: from + 10 });
+
+  /** The events told, a message as `message <text>`. */
+  function toldTypes(): string[] {
+    return told.map((event) => (event.type === 'message' ? `message ${event.text}` : event.type));
+  }
+
+  it('a session gone: what its record holds unread is told before what was held is let go', async () => {
+    await launched('Go.');
+    hook(`/conversation/${CONVERSATION}`);
+    hook('/turn-ended');
+    (driver.follows.at(-1) as Following).lastRead = [
+      { type: 'message', text: 'Done.', span: LEFT_SPAN(0) },
+      { type: 'recorded', anchor: { turnEnd: true }, span: LEFT_SPAN(10) },
+    ];
+
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(2 * LIVENESS_INTERVAL_MS);
+
+    expect(sessions.session(KEY)?.state).toBe('ended');
+    expect(toldTypes()).toEqual(['prompt', 'message Done.', 'turn-ended']);
+  });
+
+  it("a /clear: the conversation left is read a last time, its last text and its turn's end before the marker", async () => {
+    await launched('Go.');
+    hook(`/conversation/${CONVERSATION}`);
+    hook('/turn-ended');
+    (driver.follows.at(-1) as Following).lastRead = [
+      { type: 'message', text: 'Done.', span: LEFT_SPAN(0) },
+      { type: 'recorded', anchor: { turnEnd: true }, span: LEFT_SPAN(10) },
+    ];
+
+    hook('/conversation/c-cleared');
+    await settle();
+
+    expect(toldTypes()).toEqual(['prompt', 'message Done.', 'turn-ended', 'conversation-began']);
+  });
+});
+
+describe("a launch's note of the conversation it begins", () => {
+  const RUN_AT = '2026-12-03T09:59:00.000Z';
+  const began = { left: CONVERSATION, reason: 'fresh-on-request' as const, at: RUN_AT };
+
+  /** Ends the key's first session, whose conversation the activity heard. */
+  async function firstSessionOver(): Promise<void> {
+    await launched();
+    hook(`/conversation/${CONVERSATION}`);
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(2 * LIVENESS_INTERVAL_MS);
+  }
+
+  it("is handed over before the agent runs: the conversation's first hook, heard as it starts, tells the launch's reason", async () => {
+    await firstSessionOver();
+    const launch = driver.launch.bind(driver);
+    driver.launch = async (asked) => {
+      const command = await launch(asked);
+      hook(`/conversation/${asked.conversationId}`);
+      return command;
+    };
+
+    const launching = sessions.launch({
+      key: KEY,
+      directory: DIRECTORY,
+      conversationId: 'c-new',
+      began,
+    });
+    launching.catch(() => {});
+    await settle();
+    hook('/ready');
+    await launching;
+
+    expect(told.filter((event) => event.type === 'conversation-began')).toEqual([
+      expect.objectContaining({ conversation: 'c-new', reason: 'fresh-on-request', at: RUN_AT }),
+    ]);
+  });
+
+  it("tells nothing of a launch that failed after its agent named its conversation and took its prompt: the key's next resume tells no move", async () => {
+    await firstSessionOver();
+    const before = told.length;
+    const start = host.start.bind(host);
+    host.start = async () => {
+      // The host's start fails late: the agent ran meanwhile, and spoke.
+      hook('/conversation/c-new');
+      hook(`${PROMPT_PATH}Go.`);
+      throw new SessionHostError('host-failed', 'tmux failed to start the session.');
+    };
+    await expect(
+      sessions.launch({
+        key: KEY,
+        directory: DIRECTORY,
+        conversationId: 'c-new',
+        began,
+        prompt: 'Go.',
+      }),
+    ).rejects.toThrow('tmux failed');
+    host.start = start;
+
+    const resuming = sessions.launch({
+      key: KEY,
+      directory: DIRECTORY,
+      conversationId: CONVERSATION,
+      resume: true,
+    });
+    resuming.catch(() => {});
+    await settle();
+    hook(`/conversation/${CONVERSATION}`);
+    hook('/ready');
+    await resuming;
+    hook(`${PROMPT_PATH}Again.`);
+
+    expect(told.slice(before).map((event) => [event.type, event.conversation])).toEqual([
+      ['prompt', CONVERSATION],
+    ]);
+  });
+
+  it('tells no move for a launch that fails before its agent reported', async () => {
+    await firstSessionOver();
+    driver.failNextLaunch(new Error('No tmux.'));
+
+    await expect(
+      sessions.launch({ key: KEY, directory: DIRECTORY, conversationId: 'c-new', began }),
+    ).rejects.toThrow('No tmux.');
+
+    expect(told.filter((event) => event.type === 'conversation-began')).toEqual([]);
   });
 });

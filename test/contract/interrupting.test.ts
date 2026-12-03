@@ -221,7 +221,9 @@ it('95 — the interruption marker carries the time the agent recorded it, earli
   // The same entries tell the record's own facts too: the activity's, row 188's to assert.
   expect(
     told.told.filter((event) => event.type !== 'message' && event.type !== 'recorded'),
-  ).toEqual([{ type: 'interrupted', at: expect.any(String), turn: thinking }]);
+  ).toEqual([
+    { type: 'interrupted', at: expect.any(String), turn: thinking, span: expect.any(Object) },
+  ]);
   expect(statesOfTheNewTurn).not.toContain('idle');
   expect(busyNow?.state).toBe('busy');
   expect(answered).toMatchObject({ state: 'idle', lastMessage: 'Going on.' });

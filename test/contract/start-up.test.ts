@@ -61,8 +61,9 @@ it('89 — A local command as the launch prompt (/help) fires SessionStart only,
   await pressOnDialog(session, 'Escape', (screen) => !screen?.includes('Esc to close'));
   const idle = await cockpit.sessionIn(SAID_KEY, 'idle');
   const taken = await cockpit.submitInTerminal(SAID_KEY, 'say one line');
+  // The session's last moment: the record's facts told after it are the activity's.
   await eventually(() =>
-    expect(cockpit.timeline.at(-1)).toMatchObject({
+    expect(cockpit.timeline.findLast((moment) => 'session' in moment)).toMatchObject({
       session: { state: 'idle', lastMessage: 'After the help.' },
     }),
   );

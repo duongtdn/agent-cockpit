@@ -7,6 +7,7 @@ import {
 import type { AskingTask } from '../shared/ask.js';
 import type { BackgroundTask, TurnError } from '../shared/session.js';
 import { createAskReader } from './ask-reading.js';
+import { AGENTS_OWN_PROMPT, notifiedTask, taskStartedBy } from './background-tasks.js';
 import { CLEARED, endsTheProcess, LAUNCH_SOURCES, startsAProcess } from './process-hooks.js';
 import { toolSummary } from './tool-summary.js';
 
@@ -61,9 +62,6 @@ const ERROR_KINDS: ReadonlyMap<unknown, TurnError['kind']> = new Map([
   ['overloaded', 'server'],
   ['rate_limit', 'rate-limit'],
 ]);
-
-/** What begins the prompt of a turn the agent began itself: a background task's notification. */
-const AGENTS_OWN_PROMPT = '<task-notification>';
 
 /** The triggers of a compaction the agent names. */
 const COMPACTION_TRIGGERS: readonly unknown[] = ['manual', 'auto'];
@@ -145,11 +143,11 @@ function eventsOf(payload: Record<string, unknown>): DriverEvent[] {
         ...conversation(payload.session_id),
       ];
     case 'UserPromptSubmit':
-      return [promptTaken(payload.prompt, payload.prompt_id)];
+      return [...notifiedFinish(payload.prompt), promptTaken(payload.prompt, payload.prompt_id)];
     case 'PreToolUse':
       return [{ type: 'working' }, ...callStarted(payload)];
     case 'PostToolUse':
-      return [{ type: 'working' }, ...backgroundAgentStarted(payload), ...callEnded(payload)];
+      return [{ type: 'working' }, ...backgroundTaskStarted(payload), ...callEnded(payload)];
     case 'PostToolUseFailure':
       return callEnded(payload);
     case 'Stop':
@@ -222,28 +220,47 @@ function backgroundTask(entry: unknown): BackgroundTask[] {
   return [isText(entry.description) ? { ...task, description: entry.description } : task];
 }
 
+/**
+ * The kind of an error the agent names: one apps act on apart, else
+ * `other`. The record's error entries carry the same names.
+ *
+ * @param error - The agent's name of the error.
+ * @returns Its kind.
+ */
+export function turnErrorKind(error: unknown): TurnError['kind'] {
+  return ERROR_KINDS.get(error) ?? 'other';
+}
+
 function turnError(payload: Record<string, unknown>): TurnError {
   const { error, last_assistant_message: text } = payload;
-  const kind = ERROR_KINDS.get(error) ?? 'other';
+  const kind = turnErrorKind(error);
   const message = isText(text) ? text : typeof error === 'string' ? error : '';
   return { kind, message };
 }
 
 /**
- * The subagent an `Agent` call launched in the background, as `Stop` will
- * list it: by the id `background_tasks` gives it, its type and its
- * description. One the call ran in the foreground is no background task.
- * A `SubagentStart` is not read so: it starts the agent's own helpers too,
- * and carries no description.
+ * The background task a call started, by its call's end: a subagent an
+ * `Agent` call launched in the background, by the id `background_tasks`
+ * gives it, or a shell a `Bash` call ran in the background; with the
+ * call's id, whose result is the start's entry in the record. A call run in
+ * the foreground started none. A `SubagentStart` is not read so: it starts
+ * the agent's own helpers too, and carries no description.
  */
-function backgroundAgentStarted(payload: Record<string, unknown>): DriverEvent[] {
-  const { tool_name: tool, tool_input: input, tool_response: response } = payload;
-  if (tool !== 'Agent' || !isRecord(response) || response.isAsync !== true) return [];
-  const type = isRecord(input) ? input.subagent_type : undefined;
-  return backgroundTask({ ...response, id: response.agentId, agent_type: type }).map((task) => ({
-    type: 'task-started',
-    task,
-  }));
+function backgroundTaskStarted(payload: Record<string, unknown>): DriverEvent[] {
+  const { tool_name: tool, tool_input: input, tool_response: response, tool_use_id: ref } = payload;
+  const task = taskStartedBy(tool, input, response);
+  if (task === undefined) return [];
+  return [{ type: 'task-started', task, ...(isText(ref) ? { ref } : {}) }];
+}
+
+/**
+ * The task a notification's prompt says stopped, before the prompt the
+ * agent takes for it: the record queues the notification before its
+ * prompt's entry.
+ */
+function notifiedFinish(prompt: unknown): DriverEvent[] {
+  const task = notifiedTask(prompt);
+  return task === undefined ? [] : [{ type: 'task-finished', ...task }];
 }
 
 /** A background task's call started or ended, as the session's would be told, with its task. */

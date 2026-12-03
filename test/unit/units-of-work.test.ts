@@ -268,6 +268,7 @@ describe('a run on a key with no record', () => {
       ],
       directory: '.',
       launchSettings: { part: null },
+      appTurns: [],
     });
   });
 
@@ -1244,6 +1245,7 @@ describe('an interrupt', () => {
     history: [],
     directory: '.',
     launchSettings: { part: null },
+    appTurns: [],
   };
 
   /** Reports what the transcript records of the key's session, as the driver does outside the hooks. */
@@ -1333,6 +1335,7 @@ describe('an end', () => {
     history: [],
     directory: '.',
     launchSettings: { part: null },
+    appTurns: [],
   };
 
   it('has nothing to end on a key with no record: no state, nothing signalled', async () => {
@@ -1437,6 +1440,7 @@ describe('a remove', () => {
     history: [],
     directory: '.',
     launchSettings: { part: null },
+    appTurns: [],
   };
 
   /** Removes the key, its session ending as its agent exits on the signal. */
@@ -2314,6 +2318,7 @@ describe('the records of the units of work', () => {
     ],
     directory: '.',
     launchSettings: { part: null },
+    appTurns: [],
   };
 
   it('lists a recorded key with no live session `ended`, with its record and whether it can resume', async () => {
@@ -2440,5 +2445,263 @@ describe('the records of the units of work', () => {
     ]);
     hook('/start-and-take', 'explain-b');
     await pendingRun;
+  });
+});
+
+describe("the app's turns, kept in the key's record", () => {
+  it("waits for the key's operation under way, and writes after it: the record holds both", async () => {
+    await open();
+    const ran = pending(units.run('explain', { file: 'a' }));
+    await settle();
+
+    const taken = units.appTurnTaken(KEY, 'p1');
+    hook('/start-and-take');
+    await ran;
+    await taken;
+
+    expect(recordOf()).toMatchObject({
+      key: KEY,
+      history: [expect.objectContaining({ action: 'started' })],
+      appTurns: ['p1'],
+    });
+  });
+
+  it('writes nothing for a key removed before it runs', async () => {
+    await open();
+    await started();
+    idle();
+    await exits();
+
+    const removed = units.remove(KEY);
+    const taken = units.appTurnTaken(KEY, 'p1');
+    await removed;
+    await taken;
+
+    expect(recordOf()).toBeUndefined();
+  });
+
+  it("keeps them through every other write: a later run's, a send's, a /clear's, a fresh start's", async () => {
+    await open();
+    await started();
+    idle();
+    await units.appTurnTaken(KEY, 'p1');
+
+    const sent = pending(units.send(KEY, 'And b?'));
+    await settle();
+    hook(`${PROMPT_PATH}And b?`);
+    await sent;
+    expect(recordOf()?.appTurns).toEqual(['p1']);
+
+    hook(`${CONVERSATION_PATH}c-cleared`);
+    await settle();
+    expect(recordOf()?.appTurns).toEqual(['p1']);
+
+    idle();
+    await exits();
+    const fresh = pending(units.run('explain', { file: 'a' }, { fresh: true }));
+    await settle();
+    hook('/start-and-take');
+    await fresh;
+    expect(recordOf()?.appTurns).toEqual(['p1']);
+
+    idle();
+    await exits();
+    const again = pending(units.run('explain', { file: 'a' }));
+    await settle();
+    hook('/start-and-take');
+    await again;
+    expect(recordOf()?.appTurns).toEqual(['p1']);
+  });
+
+  it('gives a turn as the app’s before its write runs, then from the record; none once the key is removed', async () => {
+    await open();
+    await started();
+    idle();
+    const release = records.holdPuts();
+
+    const taken = units.appTurnTaken(KEY, 'p1');
+    await settle();
+    expect([...units.appTurnsOf(KEY)]).toEqual(['p1']);
+    release();
+    await taken;
+    expect(recordOf()?.appTurns).toEqual(['p1']);
+    expect([...units.appTurnsOf(KEY)]).toEqual(['p1']);
+
+    await exits();
+    await units.remove(KEY);
+    expect([...units.appTurnsOf(KEY)]).toEqual([]);
+  });
+
+  it('shows them nowhere public: a listing’s record has none', async () => {
+    await open();
+    await started();
+    idle();
+    await units.appTurnTaken(KEY, 'p1');
+    await exits();
+
+    const listed = units.list().find((session) => session.key === KEY);
+    expect(listed?.state === 'ended' && listed.record).toBeTruthy();
+    expect(listed?.state === 'ended' && listed.record).not.toHaveProperty('appTurns');
+  });
+});
+
+describe("a launch's note of the conversation it begins (what the activity tells of the move)", () => {
+  type Launch = Parameters<Sessions['launch']>[0];
+  let launched: Launch[];
+
+  /** Follows every launch the units of work ask of the sessions. */
+  function watchLaunches(): void {
+    launched = [];
+    const launch = sessions.launch.bind(sessions);
+    vi.spyOn(sessions, 'launch').mockImplementation((asked) => {
+      launched.push(asked);
+      return launch(asked);
+    });
+  }
+
+  /** The history entry the launch recorded for its conversation. */
+  const recordedFor = (conversationId: string) =>
+    recordOf()?.history.find((entry) => entry.conversationId === conversationId);
+
+  it("the key's first run: a note with no conversation left", async () => {
+    await open();
+    watchLaunches();
+
+    await started();
+
+    expect(launched[0]?.began).toEqual({ at: T0.toISOString() });
+  });
+
+  it.each<[string, () => Promise<void>, 'fresh' | 'fresh-on-request' | 'conversation-gone']>([
+    [
+      'a run with `fresh` over the idle session: the live session’s conversation',
+      async () => {
+        const ran = pending(units.run('explain', { file: 'a' }, { fresh: true }));
+        await vi.advanceTimersByTimeAsync(driver.interrupting.boundMs);
+        await listHost();
+        hook('/start-and-take');
+        await ran;
+      },
+      'fresh-on-request',
+    ],
+    [
+      "a run of a job that asks for a fresh start, the key ended: the record's conversation",
+      async () => {
+        await exits();
+        const ran = pending(units.run('redraft', { file: 'a' }));
+        await settle();
+        hook('/start-and-take');
+        await ran;
+      },
+      'fresh',
+    ],
+    [
+      "an open with `fresh` of an ended key: the record's conversation",
+      async () => {
+        await exits();
+        const opened = pending(units.open(KEY, { fresh: true }));
+        await settle();
+        hook('/ready');
+        await opened;
+      },
+      'fresh-on-request',
+    ],
+    [
+      "a resume of a conversation the agent no longer keeps: the record's",
+      async () => {
+        await exits();
+        driver.canResume = async () => false;
+        const ran = pending(units.run('explain', { file: 'a' }));
+        await settle();
+        hook('/start-and-take');
+        await ran;
+      },
+      'conversation-gone',
+    ],
+  ])(
+    '%s left, with the reason and time of the history entry it records',
+    async (_, launch, reason) => {
+      await open();
+      await started();
+      idle();
+      const left = driver.launches[0]?.conversationId as string;
+      watchLaunches();
+
+      await launch();
+
+      const begun = driver.launches[1]?.conversationId as string;
+      const entry = recordedFor(begun);
+      expect(entry).toMatchObject({ action: 'started', reason });
+      expect(launched[0]?.began).toEqual({ left, reason, at: entry?.at });
+    },
+  );
+
+  it('a resume: no note', async () => {
+    await open();
+    await started();
+    idle();
+    await exits();
+    watchLaunches();
+
+    const ran = pending(units.run('explain', { file: 'a' }));
+    await settle();
+    hook('/start-and-take');
+    await ran;
+
+    expect(launched).toHaveLength(1);
+    expect(launched[0]).not.toHaveProperty('began');
+  });
+
+  it('after the agent moved to a conversation of its own (a /clear): the one it moved to', async () => {
+    await open();
+    await started();
+    hook(`${CONVERSATION_PATH}c-cleared`);
+    idle();
+    await exits();
+    watchLaunches();
+
+    const opened = pending(units.open(KEY, { fresh: true }));
+    await settle();
+    hook('/ready');
+    await opened;
+
+    expect(launched[0]?.began).toMatchObject({ left: 'c-cleared', reason: 'fresh-on-request' });
+  });
+
+  it("after a restart, no session of the key in this process: the record's conversation", async () => {
+    await open({
+      records: [
+        {
+          key: KEY,
+          conversationId: 'c-recorded',
+          earlierConversations: [],
+          history: [
+            {
+              operation: 'run',
+              jobId: 'explain',
+              args: { file: 'a' },
+              at: '2026-11-26T10:00:00.000Z',
+              action: 'started',
+              conversationId: 'c-recorded',
+            },
+          ],
+          directory: '.',
+          launchSettings: { part: null },
+          appTurns: [],
+        },
+      ],
+    });
+    watchLaunches();
+
+    const opened = pending(units.open(KEY, { fresh: true }));
+    await settle();
+    hook('/ready');
+    await opened;
+
+    expect(launched[0]?.began).toEqual({
+      left: 'c-recorded',
+      reason: 'fresh-on-request',
+      at: T0.toISOString(),
+    });
   });
 });

@@ -28,6 +28,8 @@ export interface Transcript {
   recordPrompt(prompt: string, promptId: unknown): void;
   /** Records a call the agent made: its `tool_use`. */
   recordCall(id: unknown, tool: string, input: unknown): void;
+  /** Records a call's result, as its turn's: what it gave, or the error it ended in. */
+  recordResult(id: unknown, promptId: unknown, result: { content: string; isError: boolean }): void;
   /** Records a text the agent wrote. */
   recordText(text: string): void;
   /** Records the turn's end, as the agent does once its `Stop` hooks ran. */
@@ -68,6 +70,10 @@ export function openTranscript(path: string, sessionId: string): Transcript {
     recordPrompt: (prompt, promptId) =>
       ofTheUser(prompt, { promptId, promptSource: 'typed', origin: { kind: 'human' } }),
     recordCall: (id, name, input) => ofTheAgent({ type: 'tool_use', id, name, input }),
+    recordResult: (id, promptId, { content, isError }) =>
+      ofTheUser([{ tool_use_id: id, type: 'tool_result', content, is_error: isError }], {
+        promptId,
+      }),
     recordText: (text) => ofTheAgent({ type: 'text', text }),
     recordTurnEnd: () =>
       record({ type: 'system', subtype: 'stop_hook_summary', hookCount: 1, hookErrors: [] }),
