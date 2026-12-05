@@ -42,6 +42,13 @@ export default defineConfig({
           // A test's teardown waits for its processes to exit, under bounds of the same table.
           hookTimeout: PATIENCE.contractTest,
           maxWorkers: CONTRACT_WORKERS,
+          tags: [
+            {
+              name: 'agent',
+              description:
+                "A row that runs the pinned agent alone, no code of the cockpit's: checked when the pin moves and before a push; CI's gate leaves it out.",
+            },
+          ],
         },
       },
       { test: { name: 'pack', include: ['test/pack/**/*.test.ts'] } },

@@ -61,13 +61,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
-      # The unit and integration suites, then the contract suite alone, under one coverage gate.
-      # The contract suite runs the pinned agent, in tmux, against a scripted API of the suite's own:
-      # no login, no secret. Its sandbox rows fail, saying why, where the sandbox cannot run: the
-      # step above makes it run.
-      - run: pnpm test:coverage
+      # On one Node, the unit and integration suites, then the contract suite alone, under one
+      # coverage gate. The contract suite runs the pinned agent, in tmux, against a scripted API of
+      # the suite's own: no login, no secret. Its sandbox rows fail, saying why, where the sandbox
+      # cannot run: the step above makes it run. The gate runs the rows that drive the cockpit's
+      # code; the rows of the pinned agent alone (tagged `agent`) prove nothing of a commit's code,
+      # and run in `pnpm check` before each push and when the pin moves. Node does not change what
+      # the agent does: the other Node runs the unit and integration suites alone.
+      - if: matrix.node == 24
+        run: pnpm test:coverage:gate
+      - if: matrix.node != 24
+        run: pnpm test
+      - if: matrix.node != 24
+        run: pnpm test:integration
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.node == 24
         with:
           name: contract-results-node-${{ matrix.node }}
           path: test-results/contract.json

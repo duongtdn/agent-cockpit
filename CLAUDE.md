@@ -52,8 +52,11 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
 ## Commands
 
 - `pnpm check` — typecheck, lint, unit, integration and contract tests,
-  build, `npm pack --dry-run`, the end-to-end tests: what CI runs. Green before every commit that
-  ends a piece of work.
+  build, `npm pack --dry-run`, the end-to-end tests: the whole regression,
+  run here. Green before every commit that ends a piece of work. CI runs
+  the same steps as a gate on critical failures, lighter: the contract
+  suite on one Node only (Node 24; Node 22 runs the unit and integration
+  suites), and without the rows tagged `agent` (below).
 - `pnpm check:ci` — the same, then the contract suite again, in a container
   made like CI's runner (`ci/Dockerfile`: its Ubuntu and tmux, Node 22 and
   Node 24 side by side, the agent's sandbox, Playwright's Chromium), each
@@ -70,7 +73,8 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   lines and the branches of `src/`, one number. The agent's behavior is the
   contract suite's to test, and the code that follows it is counted there;
   no test is written at a level that does not own its criterion only to
-  raise the number.
+  raise the number. `pnpm test:coverage:gate`, CI's, is the same runs with
+  the contract rows tagged `agent` left out (`--tags-filter='!agent'`).
 - `pnpm test` (unit, quick), `pnpm test:integration` (real tmux),
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
   `pnpm test:e2e` (both after a build). The live suite (`test/live/`: the
@@ -362,6 +366,14 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   driver; 182 a denied call; 183 an ask; 184 the channel's calls; 185 a
   background task; 186 `/compact`; 187 a failed turn; 188 Esc while a
   text streams).
+- **The rows of the pinned agent alone are tagged `agent`** (a file's
+  `@module-tag agent`, or a test's `{ tags: ['agent'] }`): a row that
+  starts the agent with `startContractAgent()` and runs no code of the
+  cockpit's. They state what the pinned agent does, which only a change of
+  the pin can change: they prove nothing of a commit's code, so CI's gate
+  leaves them out, and `pnpm check` and `pnpm check:ci` run them before
+  every push and on the commit that moves the pin. A row that drives the
+  cockpit (`startContractCockpit()`) is never tagged.
 - **An Esc whose moment the test does not set meets the agent wherever its
   own timing put it.** Pressed as a tool call ends (once `ElicitationResult`
   came, say), it lands while the call is still open, or after its result was

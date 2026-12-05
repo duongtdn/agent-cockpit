@@ -140,7 +140,9 @@ async function interruptWhileAToolRuns(): Promise<void> {
   await expectInterruption(agent, session, { prompt: 'wait', marker: INTERRUPTED_FOR_TOOL_USE });
 }
 
-it('6 — Esc while the agent generates or runs a tool fires no hook; the transcript records an interruption marker at once', async () => {
+it('6 — Esc while the agent generates or runs a tool fires no hook; the transcript records an interruption marker at once', {
+  tags: ['agent'],
+}, async () => {
   await Promise.all([interruptWhileGenerating(), interruptWhileAToolRuns()]);
 });
 
@@ -233,7 +235,9 @@ it('95 — the interruption marker carries the time the agent recorded it, earli
 /** A prompt the model has produced nothing for when the Esc comes. */
 const WITHDRAWN = 'withdraw this prompt';
 
-it("23 — Esc before the model produced anything, the input box empty, withdraws the prompt: it is back in the box, with no spinner's row above it; no hook fires, the transcript records nothing of the withdrawal, and the next prompt's conversation leaves it out", async () => {
+it("23 — Esc before the model produced anything, the input box empty, withdraws the prompt: it is back in the box, with no spinner's row above it; no hook fires, the transcript records nothing of the withdrawal, and the next prompt's conversation leaves it out", {
+  tags: ['agent'],
+}, async () => {
   const agent = await startContractAgent();
   agent.api.script(heldTurn(), NEXT_ANSWER);
   const session = await agent.startNew();
@@ -274,7 +278,9 @@ it("23 — Esc before the model produced anything, the input box empty, withdraw
   await agent.eventually(() => expect(userTexts(session)).toEqual([WITHDRAWN, NEXT_PROMPT]));
 });
 
-it('24 — One Esc on an idle session, its input box empty, changes nothing; two quick Escs open the rewind menu', async () => {
+it('24 — One Esc on an idle session, its input box empty, changes nothing; two quick Escs open the rewind menu', {
+  tags: ['agent'],
+}, async () => {
   const agent = await startContractAgent();
   agent.api.script(turn('Ready.'));
   const session = await agent.startNew();
@@ -315,7 +321,9 @@ it('24 — One Esc on an idle session, its input box empty, changes nothing; two
   expect(hooksSince()).toEqual([]);
 });
 
-it('25 — Ctrl+U clears the input box, and does nothing on an empty one: what the first cleared is still what Ctrl+Y puts back', async () => {
+it('25 — Ctrl+U clears the input box, and does nothing on an empty one: what the first cleared is still what Ctrl+Y puts back', {
+  tags: ['agent'],
+}, async () => {
   const agent = await startContractAgent();
   const session = await agent.startNew();
   await agent.hook('SessionStart');
@@ -336,7 +344,9 @@ it('25 — Ctrl+U clears the input box, and does nothing on an empty one: what t
 
 const TASK_PROMPT = 'Count the files.';
 
-it("28 — Esc does not stop a background subagent: it interrupts the session's turn, while the subagent runs on, finishes, and the session starts a turn of its own with a <task-notification> prompt", async () => {
+it("28 — Esc does not stop a background subagent: it interrupts the session's turn, while the subagent runs on, finishes, and the session starts a turn of its own with a <task-notification> prompt", {
+  tags: ['agent'],
+}, async () => {
   const agent = await startContractAgent();
   agent.api.script(
     turn(
@@ -481,7 +491,9 @@ const DRAFT_CASES: readonly DraftCase[] = [
 ];
 
 for (const { name, draft, submitWithDraft } of DRAFT_CASES) {
-  it(`128 — An Esc before the model produced anything, with ${name} in the input box, interrupts instead of withdrawing: the transcript records [Request interrupted by user], no hook fires, and the box holds the draft alone, exactly`, async () => {
+  it(`128 — An Esc before the model produced anything, with ${name} in the input box, interrupts instead of withdrawing: the transcript records [Request interrupted by user], no hook fires, and the box holds the draft alone, exactly`, {
+    tags: ['agent'],
+  }, async () => {
     const agent = await startContractAgent();
     const prompt = 'the prompt sent';
     agent.api.script(heldTurn(), NEXT_ANSWER);

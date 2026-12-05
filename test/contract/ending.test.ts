@@ -1,3 +1,8 @@
+/**
+ * @module-tag agent
+ * These rows run the pinned agent alone, no code of the cockpit's: its
+ * behavior, checked when the pin moves and before a push, not by CI's gate.
+ */
 import { expect, it } from 'vitest';
 import { readScreen } from '../../src/claude-code/screen-reading.ts';
 import { heldTurn, TEXT_WRITTEN, turn } from '../support/fake-api/index.ts';

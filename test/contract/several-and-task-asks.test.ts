@@ -1,3 +1,8 @@
+/**
+ * @module-tag agent
+ * These rows run the pinned agent alone, no code of the cockpit's: its
+ * behavior, checked when the pin moves and before a push, not by CI's gate.
+ */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';

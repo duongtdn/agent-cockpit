@@ -127,8 +127,20 @@ describe('package.json', () => {
       expect(run).toMatch(/--reporter=blob .*--outputFile\.blob=test-results\/coverage-runs\//);
     }
     expect(contract).toContain('--reporter=./test/contract/results-reporter.ts');
-    expect(manifest.scripts['test:coverage']).toMatch(
-      /&& pnpm test:coverage:fast && pnpm test:coverage:contract && vitest --merge-reports=test-results\/coverage-runs --coverage( |$)/,
+    expect(manifest.scripts['test:coverage']).toBe(
+      'pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract && pnpm test:coverage:merge',
+    );
+    expect(manifest.scripts['test:coverage:merge']).toMatch(
+      /^vitest --merge-reports=test-results\/coverage-runs --coverage( |$)/,
+    );
+  });
+
+  it('gates on the same runs as test:coverage, the contract rows of the pinned agent alone left out', () => {
+    expect(manifest.scripts['test:coverage:gate']).toBe(
+      manifest.scripts['test:coverage']?.replace(
+        'pnpm test:coverage:contract',
+        "pnpm test:coverage:contract --tags-filter='!agent'",
+      ),
     );
   });
 });
@@ -154,8 +166,12 @@ describe('the check script and CI', () => {
     ]);
   });
 
-  it('CI runs the steps of check, in its order', () => {
-    expect(scriptsOfCi).toEqual(scriptsOfCheck);
+  it('CI runs the steps of check, in its order: the coverage gate on one Node, the unit and integration suites on the other', () => {
+    expect(scriptsOfCi).toEqual(
+      scriptsOfCheck.flatMap((script) =>
+        script === 'test:coverage' ? ['test:coverage:gate', 'test', 'test:integration'] : [script],
+      ),
+    );
   });
 
   it("CI installs Playwright's Chromium before the browser tests", () => {

@@ -199,7 +199,9 @@ for (const mode of ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as co
   });
 }
 
-it("120 — While a hook of a turn runs (UserPromptSubmit, PreToolUse, PostToolUse, Stop), the spinner's row shows above the input box, a draft in the box or none; over the draft the footer is the mode's hint alone: the driver reads each screen as nothing", async () => {
+it("120 — While a hook of a turn runs (UserPromptSubmit, PreToolUse, PostToolUse, Stop), the spinner's row shows above the input box, a draft in the box or none; over the draft the footer is the mode's hint alone: the driver reads each screen as nothing", {
+  tags: ['agent'],
+}, async () => {
   const agent = await startContractAgent();
   agent.api.script(
     turn(toolUse('Bash', { command: 'true', description: 'Nothing' })),
@@ -236,7 +238,9 @@ it("120 — While a hook of a turn runs (UserPromptSubmit, PreToolUse, PostToolU
   }
 });
 
-it("126 — While a reply streams over a draft in the input box, the screen shows no spinner's row and the footer is the mode's hint alone: the driver reads it as the input box free to type into, as it reads an idle session with that draft, though the turn runs (no Stop yet); no decision may rest on the screen then", async () => {
+it("126 — While a reply streams over a draft in the input box, the screen shows no spinner's row and the footer is the mode's hint alone: the driver reads it as the input box free to type into, as it reads an idle session with that draft, though the turn runs (no Stop yet); no decision may rest on the screen then", {
+  tags: ['agent'],
+}, async () => {
   const agent = await startContractAgent();
   // Long enough to stream on, a piece every 20 ms, for longer than the test reads.
   const reply = Array.from(
