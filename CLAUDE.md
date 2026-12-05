@@ -299,9 +299,10 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   showing a stray form, a `cancel` nothing; 153 let go: the form in the
   terminal, `elicitation_dialog`, Accept, Decline and Esc each firing
   `ElicitationResult` and the turn going on, Ctrl+C nothing, Esc on the
-  form then Esc stopping the turn, one Esc on an idle box nothing, a URL
-  accepted; 154 a server that gives up, held and shown, a nested schema
-  refused before any hook, unknown keywords dropped, a plugin's server
+  form then Esc stopping the turn (one marker, of either kind), one Esc on
+  an idle box after such a turn ended nothing, a URL accepted; 154 a
+  server that gives up, held and shown, a nested schema refused before any
+  hook, unknown keywords dropped, a plugin's server
   named `plugin:<plugin>:<server>` and absent under
   `--strict-mcp-config`), `input-asks` (the cockpit's half, 155–156: 155
   with `elicitations: 'app'`: offered with its form or URL, accepted,
@@ -311,9 +312,10 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   by default: offered `terminal`, the app refused `terminal-only`, a
   person's accept and Esc settled `terminal` with their answer, a server
   that gives up `cancelled`, `interrupt` and `end` by two Escs, the second
-  after `ElicitationResult`), `several-and-task-asks` (the agent's half of
-  several asks and a background task's, through `startContractAgent`: 157
-  a `Read`, a question and a `Read` in one reply, three
+  after `ElicitationResult`, one marker of either kind),
+  `several-and-task-asks` (the agent's half of several asks and a
+  background task's, through `startContractAgent`: 157 a `Read`, a
+  question and a `Read` in one reply, three
   `PermissionRequest`s held at once in the calls' order, answered out of
   order by their hooks and in the terminal, each its own call; 158 a
   task's `PermissionRequest` held: no dialog and no `Notification`; let
@@ -360,6 +362,23 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   driver; 182 a denied call; 183 an ask; 184 the channel's calls; 185 a
   background task; 186 `/compact`; 187 a failed turn; 188 Esc while a
   text streams).
+- **An Esc whose moment the test does not set meets the agent wherever its
+  own timing put it.** Pressed as a tool call ends (once `ElicitationResult`
+  came, say), it lands while the call is still open, or after its result was
+  taken and before the next request, or while the reply after it streams:
+  the marker is then `[Request interrupted by user for tool use]` or the
+  plain one (`INTERRUPTION_MARKERS`, which the driver reads alike), and the
+  answer scripted for the request after the call may never be asked for. A
+  row asserts one marker of either kind there, and scripts nothing after
+  such an Esc in the same session: the API double gives each request the
+  next answer in order, and an answer left over would go to the next
+  prompt.
+- **A case the agent's timing sets up is checked, not assumed**: a row
+  whose case needs the agent to do one thing before another it does not
+  order (row 179: its first request before it listed the channel) checks
+  that the case was met, and sets it up again, anew, while it was not, a
+  few times at most, as a dropped key is pressed again. Its assertions are
+  made once, on the run that met the case.
 - **A behavior that does not hold is a finding**: the test keeps stating the
   behavior and fails; it is never bent to pass.
 - **A test is written with `test/contract/harness.ts`**:

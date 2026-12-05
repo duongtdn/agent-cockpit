@@ -418,9 +418,26 @@ it(
   PATIENCE.longContractTest,
 );
 
-it(
-  "179 — A channel call in the first reply to a run's prompt: the first request names none of the channel's tools; the call is held until the channel is listed, then told to channel.on with the session's key, the model given `Delivered to the app.`",
-  async () => {
+/** How many cockpits row 179 starts at most to meet its case: the agent listing the channel late. */
+const FIRST_REPLY_TRIES = 3;
+
+/**
+ * Runs `publish now` in a cockpit whose first reply calls the channel,
+ * until the agent sent its first request before it listed the channel (the
+ * request names none of the channel's tools): the case of row 179. Which
+ * comes first is the agent's own timing: it connects the channel's server
+ * as it submits the launch prompt, and under load it was seen to list the
+ * channel first (`pnpm check:ci`, Node 24), a run that is not the row's
+ * case. Such a run is left, and the case set up again in a new cockpit, a
+ * few times at most.
+ *
+ * @throws Error when each try listed the channel before the first request.
+ */
+async function firstReplyBeforeTheChannel(): Promise<{
+  channel: ChannelCockpit;
+  later: unknown[];
+}> {
+  for (let tries = 1; tries <= FIRST_REPLY_TRIES; tries++) {
     const channel = await channelCockpit();
     const { cockpit } = channel;
     const publish = channel.tool('publishModel');
@@ -431,8 +448,21 @@ it(
 
     const [first, ...later] = cockpit.api
       .requests()
-      .filter((request) => request.kind === 'conversation');
-    expect(JSON.stringify(first?.body)).not.toContain(publish);
+      .filter((request) => request.kind === 'conversation')
+      .map((request) => request.body);
+    if (!JSON.stringify(first).includes(publish)) return { channel, later };
+  }
+  throw new Error(
+    `The agent listed the channel before its first request in each of ${FIRST_REPLY_TRIES} cockpits.`,
+  );
+}
+
+it(
+  "179 — A channel call in the first reply to a run's prompt, the first request naming none of the channel's tools: the call is held until the channel is listed, then told to channel.on with the session's key, the model given `Delivered to the app.`",
+  async () => {
+    const { channel, later } = await firstReplyBeforeTheChannel();
+    const { cockpit } = channel;
+
     expect(channel.calls).toEqual([
       expect.objectContaining({
         message: 'publishModel',
@@ -442,7 +472,9 @@ it(
       }),
     ]);
     expect(toolResultTexts(cockpit)).toContain('Delivered to the app.');
-    expect(later.some((request) => JSON.stringify(request.body).includes(publish))).toBe(true);
+    expect(later.some((body) => JSON.stringify(body).includes(channel.tool('publishModel')))).toBe(
+      true,
+    );
   },
   PATIENCE.longContractTest,
 );

@@ -8,6 +8,7 @@ import { heldTurn, TEXT_WRITTEN, toolUse, turn } from '../support/fake-api/index
 import { PATIENCE } from '../support/patience.ts';
 import type { AgentSession } from '../support/real-agent/runner.ts';
 import { type Moment, SAID_KEY, sessionAfter, startContractCockpit } from './cockpit-harness.ts';
+import { pressOnDialog } from './dialog-keys.ts';
 import {
   type ContractAgent,
   conversationTexts,
@@ -405,19 +406,35 @@ interface DraftCase {
 }
 
 /**
- * Types a draft as a person does, a line break between its lines, and waits
- * until the box shows it.
+ * Types a draft as a person does, a line break between its lines, each
+ * write once the box shows the one before: a line and the line break
+ * pressed after it in the same moment were seen, under load, to leave the
+ * line break out (CI, 2.1.332), and a draft the box does not hold is no
+ * case of the row's. A line break the box does not show is pressed again,
+ * as a dropped key is.
  */
 async function typeDraft(
   agent: ContractAgent,
   session: AgentSession,
   draft: string,
 ): Promise<void> {
+  let typed = '';
   for (const [index, line] of draft.split('\n').entries()) {
-    if (index > 0) await session.press('M-Enter');
+    if (index > 0) {
+      const withBreak = `${typed}\n`;
+      await pressOnDialog(session, 'M-Enter', (screen) => rawBoxOf(screen) === withBreak);
+      typed = withBreak;
+    }
     await session.type(line);
+    typed += line;
+    const soFar = typed;
+    await agent.eventually(async () => expect(rawBoxOf(await session.screen())).toBe(soFar));
   }
-  await agent.eventually(async () => expect(boxOf(await session.screen())).toBe(draft));
+}
+
+/** What a screen's input box holds, a line break it ends with kept. */
+function rawBoxOf(screen: string | undefined): string | undefined {
+  return screen === undefined ? undefined : readInputBoxView(screen)?.text;
 }
 
 /**

@@ -25,8 +25,8 @@ import { pressOnDialog } from './dialog-keys.ts';
 import { acceptFlat, cancelByEsc, decline } from './form-keys.ts';
 import {
   type ContractAgent,
-  INTERRUPTED,
   INTERRUPTED_FOR_TOOL_USE,
+  INTERRUPTION_MARKERS,
   startContractAgent,
   submitPrompt,
   userTexts,
@@ -295,11 +295,13 @@ it(
 );
 
 it(
-  '153 — Let go: Ctrl+C on the form changes nothing; Esc on the form, then Esc once ElicitationResult came, stops the turn (the marker); after a turn that ended, one Esc on the idle, empty box changes nothing',
+  '153 — Let go: Ctrl+C on the form changes nothing; Esc on the form, then Esc once ElicitationResult came, stops the turn: one interruption marker, of tool use or plain, as the Esc meets the call still open or its result taken',
   async () => {
     const agent = await elicitingAgent();
     const session = await startedSession(agent);
 
+    // The reply after the form keeps the turn going should the Esc come once it is asked for; an
+    // Esc that comes before stops the turn without it: nothing is scripted after it in this session.
     const slow = pacedTurn(
       turn('A slow answer after the form, written a few words at a time. '.repeat(8)),
       { pieceLength: 6, gapMs: 200 },
@@ -316,18 +318,30 @@ it(
     await cancelByEsc(session);
     await agent.hook('ElicitationResult');
     await session.press('Escape');
-    await agent.eventually(async () => expect(userTexts(session)).toContain(INTERRUPTED));
+    const markers = () => userTexts(session).filter((text) => INTERRUPTION_MARKERS.includes(text));
+    await agent.eventually(() => expect(markers()).not.toEqual([]));
+
+    expect(markers()).toHaveLength(1);
     expect(received(agent, 'Stop')).toEqual([]);
+  },
+  PATIENCE.longContractTest,
+);
+
+it(
+  '153 — Let go: after a turn with a form cancelled by Esc that ended, one Esc on the idle, empty box changes nothing',
+  async () => {
+    const agent = await elicitingAgent();
+    const session = await startedSession(agent);
 
     await called(agent, session, ROOF_TOOL);
     await untilShown(agent, session, FORM_SHOWN);
     await cancelByEsc(session);
     await agent.hook('ElicitationResult');
     await agent.hook('Stop');
-    const interruptions = userTexts(session).filter((text) => text === INTERRUPTED).length;
     await session.press('Escape');
+
     expect(await shownWithin(session, 'Rewind', PATIENCE.keyWithoutEffect)).toBe(false);
-    expect(userTexts(session).filter((text) => text === INTERRUPTED)).toHaveLength(interruptions);
+    expect(userTexts(session).filter((text) => INTERRUPTION_MARKERS.includes(text))).toEqual([]);
   },
   PATIENCE.longContractTest,
 );

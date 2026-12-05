@@ -26,7 +26,7 @@ import {
 import { SAID_KEY } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
 import { acceptFlat, cancelByEsc } from './form-keys.ts';
-import { INTERRUPTED, INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
+import { INTERRUPTED_FOR_TOOL_USE, INTERRUPTION_MARKERS } from './harness.ts';
 
 /**
  * The cockpit's half of the input request rows: an MCP server's
@@ -346,7 +346,7 @@ function secondKeyAfterTheFormClosed(asking: AskingCockpit, before: number): Pro
 }
 
 it(
-  '156 — cockpit.interrupt on a form shown in the terminal closes the form with one Esc, then, once the agent told it closed, stops the turn with one more: the ask settled cancelled, not terminal; the marker; interrupted, idle',
+  '156 — cockpit.interrupt on a form shown in the terminal closes the form with one Esc, then, once the agent told it closed, stops the turn with one more: the ask settled cancelled, not terminal; one marker, of tool use or plain, as the Esc meets the call still open or its result taken; interrupted, idle',
   async () => {
     const asking = await formsCockpit();
     const { cockpit } = asking;
@@ -364,7 +364,9 @@ it(
     expect(await inOrder).toBe(true);
     expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
     expect(asking.seen.settled.filter((each) => each.id === ask.id)).toHaveLength(1);
-    expect(markersIn(asking.terminal())).toEqual([INTERRUPTED]);
+    const markers = markersIn(asking.terminal());
+    expect(markers).toHaveLength(1);
+    expect(INTERRUPTION_MARKERS).toContain(markers[0]);
   },
   PATIENCE.longContractTest,
 );

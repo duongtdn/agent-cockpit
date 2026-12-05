@@ -415,6 +415,14 @@ export const INTERRUPTED = '[Request interrupted by user]';
 export const INTERRUPTED_FOR_TOOL_USE = '[Request interrupted by user for tool use]';
 
 /**
+ * Either marker, for an Esc whose moment the test does not set: pressed as
+ * a tool call ends, it lands while the call is still open (the marker of
+ * tool use) or after its result was taken (the plain marker), as the
+ * agent's own timing decides. The driver reads both alike.
+ */
+export const INTERRUPTION_MARKERS: readonly string[] = [INTERRUPTED, INTERRUPTED_FOR_TOOL_USE];
+
+/**
  * Gives the texts a session's transcript records in one side's name: the
  * user's (the prompts, and the markers the agent writes in the user's
  * name) or the assistant's (its answers, as far as each was written).
