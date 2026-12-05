@@ -1829,7 +1829,10 @@ class SessionRegistry implements Sessions {
   /**
    * The session an event of the agent applies to: a session that waited in
    * the terminal for a start-up dialog is `starting` again once the agent
-   * goes on, whose hooks come only once every dialog is answered.
+   * goes on, whose hooks come only once every dialog is answered. One that
+   * waited on a panel waits on it still: only its launch prompt opens one,
+   * past every start-up dialog, and a first hook late under load may come
+   * after it showed.
    */
   #sessionAfterStartUp(entry: Entry, session: Session, event: DriverEvent): Session {
     return event.type === 'ending' ? session : this.#sessionPastStartUp(entry, session);
@@ -1837,7 +1840,7 @@ class SessionRegistry implements Sessions {
 
   /** The session once the agent was heard past its start: no longer waiting on a start-up dialog. */
   #sessionPastStartUp(entry: Entry, session: Session): Session {
-    if (entry.heard || session.state !== 'waiting') return session;
+    if (entry.heard || session.state !== 'waiting' || launchPanelSeen(entry)) return session;
     return { key: session.key, state: 'starting', since: now() };
   }
 
@@ -1849,7 +1852,15 @@ class SessionRegistry implements Sessions {
    * screen.
    */
   #awaitPrompt(entry: Entry): void {
-    if (!entry.launchedWithPrompt || entry.session.state !== 'starting') return;
+    if (!entry.launchedWithPrompt) return;
+    if (launchPanelSeen(entry)) {
+      // The prompt was taken and opened its panel: its close is all that is left to read, once.
+      if (entry.promptWatch === undefined && entry.session.state === 'waiting') {
+        this.#watchForPanel(entry);
+      }
+      return;
+    }
+    if (entry.session.state !== 'starting') return;
     if (entry.firstPrompt.typeOnceReady(this.#starting(entry))) return;
     this.#watchForPanel(entry);
   }
@@ -1868,6 +1879,7 @@ class SessionRegistry implements Sessions {
       signs: driver.screenStateSigns,
       onPanel: (shown) => this.#waitInTerminal(entry, shown),
       onPanelClosed: () => this.#update(entry, { key: entry.key, state: 'idle', since: now() }),
+      panelSeen: launchPanelSeen(entry),
     });
     entry.promptWatch = watch;
     watch.start();
@@ -2141,6 +2153,11 @@ function oldestTerminalAsk(entry: Entry): TerminalAsk | undefined {
   const oldest = asks[0];
   if (oldest === undefined) return undefined;
   return { ref: oldest.ref, interrupt: oldest.interrupt === 'close' ? 'close' : 'keys' };
+}
+
+/** Whether the start-up watch saw a panel: the launch prompt's, opened before the first hook was heard. */
+function launchPanelSeen(entry: Entry): boolean {
+  return entry.startUp?.panelSeen === true;
 }
 
 /**

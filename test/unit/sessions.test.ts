@@ -792,6 +792,53 @@ describe('a launch prompt that no hook says was taken', () => {
     expect(host.screenReads).toBe(reads);
   });
 
+  describe('whose panel shows before the first hook (a hook late under load)', () => {
+    it('keeps waiting on it as the hook comes, then is `idle` once the driver reads it closed', async () => {
+      const { result } = await launched();
+      host.show(KEY, stubScreen('panel'));
+      await nextRead();
+      await expect(result).resolves.toMatchObject({ state: 'waiting' });
+      const waiting = sessionOf();
+
+      hook('/ready');
+      expect(sessionOf()).toBe(waiting);
+
+      host.show(KEY, stubScreen('input-box'));
+      await nextRead();
+      expect(sessionOf()?.state).toBe('idle');
+    });
+
+    it('reads no panel at a later start of the agent (a /clear): the launch prompt is awaited once', async () => {
+      await launched();
+      host.show(KEY, stubScreen('panel'));
+      await nextRead();
+      hook('/ready');
+      host.show(KEY, stubScreen('input-box'));
+      await nextRead();
+      hook('/prompt-taken');
+      expect(sessionOf()?.state).toBe('busy');
+
+      hook('/ready');
+      await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS * 4);
+
+      expect(sessionOf()?.state).toBe('busy');
+    });
+
+    it('is `idle` once the hook comes when the panel was closed before it', async () => {
+      await launched();
+      host.show(KEY, stubScreen('panel'));
+      await nextRead();
+      host.show(KEY, stubScreen('input-box'));
+      await nextRead();
+      expect(sessionOf()?.state).toBe('waiting');
+
+      hook('/ready');
+      await nextRead();
+
+      expect(sessionOf()?.state).toBe('idle');
+    });
+  });
+
   it('waits in the terminal for a dialog with no name as for a panel', async () => {
     await ready();
     host.show(KEY, stubScreen('dialog'));

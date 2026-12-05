@@ -228,7 +228,8 @@ Nothing is published yet.
   the command's end into its conversation (for `/clear`, the new one). A
   panel it opens (`/help`, `/cost`, `/status`, `/config`, `/model`) is
   read on the screen: `waiting` (`kind: 'terminal'`) while it shows,
-  `idle` once it closed; a screen the driver does not know, shown 5
+  `idle` once it closed, even when the agent's first hook came after the
+  panel showed or closed (never `starting` again); a screen the driver does not know, shown 5
   seconds after the first hook, or a dialog of no name, is `waiting` the
   same way, and stays so when the input box shows again, until the
   agent's next hook or entry: only a named panel's close is `idle`. The

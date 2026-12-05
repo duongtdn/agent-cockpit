@@ -467,9 +467,12 @@ the command's end into its conversation (for `/clear`, the new one), and
 the cockpit reads it there (within half a second): the session is `idle`.
 A command that opens a panel (`/help`, `/cost`, `/status`, `/config`,
 `/model`) writes nothing while it shows: the cockpit reads the screen from
-the agent's first hook on, the panel makes the session `waiting`,
+the launch on, the panel makes the session `waiting`,
 `pending: [{ kind: 'terminal' }]`, and the panel closed (the input box
-back, the agent showing no work above it) makes it `idle`. A screen the
+back, the agent showing no work above it) makes it `idle`, read once the
+agent's first hook came: a hook late under load, after the panel showed or
+even after it closed, leaves the session `waiting` on it until then, never
+`starting` again. A screen the
 driver does not know, shown 5 seconds after the agent's first hook, is
 taken for a panel it has no name for: `waiting` the same way, for the
 person to look. Only the close of a panel the driver names is read as

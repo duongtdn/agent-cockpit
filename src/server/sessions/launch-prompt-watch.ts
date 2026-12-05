@@ -32,6 +32,12 @@ export interface LaunchPromptWatchOptions {
   readonly onPanel: (shown: DialogShown) => void;
   /** Called once a named panel seen is closed: the watch has stopped, and the agent waits for a prompt. */
   readonly onPanelClosed: () => void;
+  /**
+   * Whether a named panel showed before the watch began: the start-up watch
+   * saw it before the agent's first hook was heard. Its close, read from the
+   * first reading on, ends the command, though it closed before the watch.
+   */
+  readonly panelSeen?: boolean;
 }
 
 /**
@@ -58,6 +64,7 @@ export class LaunchPromptWatch {
   /** @param options - See {@link LaunchPromptWatchOptions}. */
   constructor(options: LaunchPromptWatchOptions) {
     this.#options = options;
+    this.#namedPanelSeen = options.panelSeen ?? false;
     this.#screen = new ScreenWatch({ read: options.read, onReading: (text) => this.#take(text) });
   }
 

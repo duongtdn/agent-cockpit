@@ -73,6 +73,7 @@ export class StartUpWatch {
   #deadline: NodeJS.Timeout | undefined;
   #boxSeen = false;
   #dialogShown: DialogShown | undefined;
+  #panelSeen = false;
 
   /** @param options - See {@link StartUpWatchOptions}. */
   constructor(options: StartUpWatchOptions) {
@@ -89,6 +90,15 @@ export class StartUpWatch {
    */
   get dialogShown(): DialogShown | undefined {
     return this.#dialogShown;
+  }
+
+  /**
+   * Whether a panel showed: one only a launch prompt opens, past every
+   * start-up dialog, so that the agent was past its start then, though its
+   * first hook was not heard yet.
+   */
+  get panelSeen(): boolean {
+    return this.#panelSeen;
   }
 
   /** Starts watching, with the deadline from now. */
@@ -108,6 +118,7 @@ export class StartUpWatch {
     switch (reading.shows) {
       case 'dialog':
       case 'panel':
+        if (reading.shows === 'panel') this.#panelSeen = true;
         this.#dialogShown = dialogShown(reading);
         this.#boxSeen = false;
         clearTimeout(this.#deadline);
