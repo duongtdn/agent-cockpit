@@ -21,6 +21,20 @@ import { PATIENCE } from '../support/patience.ts';
 /** Shorter than the test's timeout, so that a failed wait says what it waited for. */
 const WAIT_MS = PATIENCE.exampleApp;
 
+/**
+ * What the page tells of a prompt sent into an idle session: `sent`, with
+ * the state the session is in once the send returns. The turn runs on as it
+ * returns, so that state is any the turn may have reached by then: `busy`,
+ * or already `waiting` on what it asks, or `idle` when its short scripted
+ * turn ended first (seen on CI).
+ *
+ * @param said - What the page says before the result.
+ * @param states - The states the turn may be in when the send returns.
+ */
+function sentInto(said: string, states: readonly string[]): RegExp {
+  return new RegExp(`^${said}: sent → (${states.join('|')})\\.$`);
+}
+
 let app: ExampleApp;
 let browser: Browser;
 let page: Page;
@@ -155,7 +169,10 @@ describe('house design, against the scripted API', () => {
 
   it('a reload while the agent waits finds its panel and plan again; Stop closes the panel, settled cancelled; the next prompt, asking for a later review, is taken in its own mode', async () => {
     await design('cottage', 'now');
-    await page.locator('#run-result').getByText('sent → busy').waitFor();
+    await page
+      .locator('#run-result')
+      .getByText(sentInto('design on cottage', ['busy', 'waiting']))
+      .waitFor();
     await reviewPanel('now', 'cottage', 3).waitFor();
 
     await page.reload();
@@ -236,7 +253,10 @@ describe('house design, against the scripted API', () => {
 
     await second.getByRole('button', { name: 'Approve', exact: true }).click();
 
-    await page.locator('#run-result').getByText('sent → busy').waitFor();
+    await page
+      .locator('#run-result')
+      .getByText(sentInto('barn: review sent', ['busy', 'idle']))
+      .waitFor();
     await inState('barn', 'idle');
     await expect
       .poll(() => sessionRow('barn').locator('.last-answer').textContent(), { timeout: WAIT_MS })
