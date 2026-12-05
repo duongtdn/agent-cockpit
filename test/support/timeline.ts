@@ -78,12 +78,31 @@ export function timelineText(): string {
  */
 export function writeTimeline(repository: string, file: string, title: string): string | undefined {
   if (moments.length === 0) return undefined;
+  const path = failedTestPath(repository, file, title, '.txt');
+  writeFileSync(path, `${relative(repository, file)} > ${title}\n\n${timelineText()}\n`);
+  return path;
+}
+
+/**
+ * Where a failed test's record is written, under `test-results/timelines/`
+ * (CI keeps the folder), named by the test; the folder made if missing.
+ *
+ * @param repository - The repository's root.
+ * @param file - The test's file.
+ * @param title - The test's full title.
+ * @param ending - What ends the file's name: its extension, with what tells it apart.
+ * @returns The path.
+ */
+export function failedTestPath(
+  repository: string,
+  file: string,
+  title: string,
+  ending: string,
+): string {
   const folder = join(repository, 'test-results', 'timelines');
   mkdirSync(folder, { recursive: true });
   const name = `${relative(repository, file)} ${title}`
     .replace(/[^\p{L}\p{N}.-]+/gu, '-')
     .slice(0, 180);
-  const path = join(folder, `${name}.txt`);
-  writeFileSync(path, `${relative(repository, file)} > ${title}\n\n${timelineText()}\n`);
-  return path;
+  return join(folder, `${name}${ending}`);
 }

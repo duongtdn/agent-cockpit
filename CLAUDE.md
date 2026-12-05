@@ -511,7 +511,8 @@ whose assertion is made at its owning level is not written.
   whole scaled patience passed with no effect, at most three times, then the
   test fails saying what the terminal shows. A failed test's hooks, keys,
   screens and states are written under `test-results/timelines/` (CI keeps
-  them).
+  them); a failed end-to-end test's page (its text and a screenshot) and
+  what its example printed too (`test/support/page-on-failure.ts`).
 - **Simple, not easy.** The design that is simple to read and extend, not the
   one quickest to type; no shortcut that leaves debt.
 - **Clean code.** Clear names, small functions, one job each, no duplicated

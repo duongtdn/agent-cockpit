@@ -6,6 +6,7 @@ import { type Browser, chromium, type Locator, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type ExampleApp, startExampleApp } from '../support/example-app.ts';
+import { keepPageOnFailure } from '../support/page-on-failure.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 
 /**
@@ -44,6 +45,8 @@ const WAIT_MS = PATIENCE.exampleApp;
 let app: ExampleApp;
 let browser: Browser;
 let page: Page;
+
+keepPageOnFailure({ page: () => page, app: () => app });
 
 beforeAll(async () => {
   app = await startExampleApp('asks-on-page', ['--port', '0']);

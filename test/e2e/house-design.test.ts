@@ -3,6 +3,7 @@ import { type Browser, chromium, type Locator, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TOKEN_HEADER } from '../../src/shared/wire.ts';
 import { type ExampleApp, startExampleApp } from '../support/example-app.ts';
+import { keepPageOnFailure } from '../support/page-on-failure.ts';
 import { PATIENCE } from '../support/patience.ts';
 
 /**
@@ -23,6 +24,8 @@ const WAIT_MS = PATIENCE.exampleApp;
 let app: ExampleApp;
 let browser: Browser;
 let page: Page;
+
+keepPageOnFailure({ page: () => page, app: () => app });
 
 beforeAll(async () => {
   app = await startExampleApp('house-design', ['--port', '0']);
