@@ -30,7 +30,6 @@ const TASK: BackgroundTask = { id: 'a1', type: 'general-purpose' };
 const COMMAND_LINE: LaunchFacts = { prompt: 'command-line', launchedAt: T0 };
 const NO_PROMPT: LaunchFacts = { prompt: 'none', launchedAt: T0 };
 const TYPED: LaunchFacts = { prompt: 'typed', launchedAt: T0 };
-const NOT_READ: ScreenSeen = { seen: 'not-read' };
 const UNREADABLE: ScreenSeen = { seen: 'unreadable' };
 
 function read(
@@ -70,7 +69,7 @@ describe('a session whose last turn is over (its record resting)', () => {
     const rebuilt = rebuiltCourse(
       KEY,
       standing({ kind: 'resting', at: T1, lastMessage: 'Done.' }),
-      NOT_READ,
+      read('input-box'),
       COMMAND_LINE,
     );
 
@@ -90,8 +89,12 @@ describe('a session whose last turn is over (its record resting)', () => {
     const error = { kind: 'server', message: 'Overloaded.' } as const;
 
     expect(
-      rebuiltCourse(KEY, standing({ kind: 'resting', at: T1, error }), NOT_READ, COMMAND_LINE)
-        .course.session,
+      rebuiltCourse(
+        KEY,
+        standing({ kind: 'resting', at: T1, error }),
+        read('input-box'),
+        COMMAND_LINE,
+      ).course.session,
     ).toEqual({
       key: KEY,
       state: 'idle',
@@ -99,8 +102,8 @@ describe('a session whose last turn is over (its record resting)', () => {
       error,
     });
     expect(
-      rebuiltCourse(KEY, standing({ kind: 'resting', at: T1 }), NOT_READ, COMMAND_LINE).course
-        .session,
+      rebuiltCourse(KEY, standing({ kind: 'resting', at: T1 }), read('input-box'), COMMAND_LINE)
+        .course.session,
     ).toEqual({
       key: KEY,
       state: 'idle',
@@ -112,7 +115,7 @@ describe('a session whose last turn is over (its record resting)', () => {
     const rebuilt = rebuiltCourse(
       KEY,
       standing({ kind: 'resting', at: T1 }, [TASK]),
-      NOT_READ,
+      read('input-box'),
       NO_PROMPT,
     );
 
@@ -130,7 +133,12 @@ describe('a session whose last turn is over (its record resting)', () => {
   });
 
   it("stays idle through a compaction's end it never saw begin, its time kept", () => {
-    const rebuilt = rebuiltCourse(KEY, standing({ kind: 'resting', at: T1 }), NOT_READ, NO_PROMPT);
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing({ kind: 'resting', at: T1 }),
+      read('input-box'),
+      NO_PROMPT,
+    );
 
     expect(rebuilt.course.session.state).toBe('idle');
     expect(next(rebuilt.course, { type: 'compaction-ended' })).toEqual({
@@ -146,7 +154,7 @@ describe('a session in a turn with no call open', () => {
     const rebuilt = rebuiltCourse(
       KEY,
       standing(inTurn([], 'Explain a.'), [TASK]),
-      NOT_READ,
+      read('input-box'),
       COMMAND_LINE,
     );
 
@@ -276,7 +284,7 @@ describe('a session in a turn with a call open', () => {
 describe("a session in a turn with the app channel's call open", () => {
   const channelCall = call('toolu_1', T2, 'awaitReview');
 
-  it.each([read('nothing'), read('input-box'), NOT_READ])(
+  it.each([read('nothing'), read('input-box')])(
     'waits on the request, lost with the stopped server, since the call, whatever its screen shows over a box (%o)',
     (screen) => {
       const rebuilt = rebuiltCourse(KEY, standing(inTurn([channelCall])), screen, COMMAND_LINE);
@@ -501,7 +509,7 @@ describe('a session whose agent recorded nothing since a launch with a prompt on
     });
   });
 
-  it.each([read('input-box', true), read('nothing'), UNREADABLE, NOT_READ])(
+  it.each([read('input-box', true), read('nothing'), UNREADABLE])(
     'is starting from the launch, its prompt not taken yet, when the screen shows %o',
     (screen) => {
       const rebuilt = rebuiltCourse(KEY, standing({ kind: 'nothing' }), screen, COMMAND_LINE);

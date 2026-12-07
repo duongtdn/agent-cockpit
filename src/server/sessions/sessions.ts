@@ -2027,7 +2027,7 @@ class SessionRegistry implements Sessions {
   /**
    * Rebuilds a session being taken back, then makes it live: where its
    * agent stands in its record since its launch, read with the app's
-   * channel; its screen where that cannot tell; its course from those.
+   * channel; its screen; its course from those.
    * Nothing is done for one gone or closed meanwhile.
    */
   async #rebuild(entry: Entry, launch: LaunchFacts, since: string | undefined): Promise<void> {
@@ -2075,12 +2075,11 @@ class SessionRegistry implements Sessions {
   }
 
   /**
-   * Reads what a rebuild needs of the screen: nothing; what it shows; or
-   * that, read twice in a row, and whether the agent showed it waits for a
-   * prompt on both readings alike.
+   * Reads what a rebuild needs of the screen: what it shows; or that, read
+   * twice in a row, and whether the agent showed it waits for a prompt on
+   * both readings alike.
    */
   async #screenSeen(key: string, need: ScreenNeed): Promise<ScreenSeen> {
-    if (need === 'none') return { seen: 'not-read' };
     const first = await this.#readScreenForReadiness(key);
     if (first === undefined) return { seen: 'unreadable' };
     if (need === 'shows') return seenOf(first, false);

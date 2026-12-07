@@ -34,12 +34,8 @@ export interface LaunchFacts {
   readonly launchedAt: string;
 }
 
-/** What a rebuild read of the screen, or why it read none. */
+/** What a rebuild read of the screen, or that it could read none. */
 export type ScreenSeen =
-  | {
-      /** The row reads no screen. */
-      readonly seen: 'not-read';
-    }
   | {
       /** The screen could not be read: gone, or a person scrolling back. */
       readonly seen: 'unreadable';
@@ -57,8 +53,8 @@ export type ScreenSeen =
       readonly ready: boolean;
     };
 
-/** What a rebuild reads of the screen: nothing, what it shows, or that and whether the agent is ready. */
-export type ScreenNeed = 'none' | 'shows' | 'shows-and-ready';
+/** What a rebuild reads of the screen: what it shows, or that and whether the agent is ready. */
+export type ScreenNeed = 'shows' | 'shows-and-ready';
 
 /**
  * What watches a rebuilt session once it is live: none; the start-up
@@ -147,8 +143,7 @@ function mayBeAnAsksDialog(screen: ScreenSeen): boolean {
 
 /**
  * Rebuilds a session found live: its course, whether it is heard past its
- * start, and what watches it. A screen the row does not read is taken as
- * not read.
+ * start, and what watches it.
  *
  * @param key - The session's key.
  * @param read - Where its agent stands and its tasks; `undefined` when its record could not be read.
