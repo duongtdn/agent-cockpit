@@ -198,6 +198,19 @@ function launchedConversation(app: App, key = KEY): string {
   return file.launch.conversationId;
 }
 
+/**
+ * Waits until the key's record names its conversation, and gives it: the
+ * record is written once the launch settled, and the session may be listed,
+ * even waiting on an ask, before.
+ */
+function recordedConversation(app: App, key = KEY): Promise<string> {
+  return eventually(() => {
+    const conversationId = sessionOf(app, key)?.record?.conversationId;
+    expect(conversationId).toBeDefined();
+    return conversationId as string;
+  });
+}
+
 /** The fake agent's transcript of a conversation in the app's folder, its entries parsed. */
 function transcriptOf(app: App, conversationId: string): Record<string, unknown>[] {
   const path = transcriptPathFor(configFolder, app.directory, conversationId);
@@ -292,7 +305,7 @@ async function heldAcrossRestart(call: AskedCall) {
   const app = await startApp(screenFirst(claudeCode(), 's8-permission-dialog', 'agent'));
   void runScript(app, [{ do: 'turn', reply: REPLY, asks: [call] }]);
   const asked = await appsAsk(app);
-  const conversation = sessionOf(app)?.record?.conversationId as string;
+  const conversation = await recordedConversation(app);
   const callAt = await recordedAt(app, conversation, isCall);
   await restart(app);
   return { app, asked, callAt, settled: settlementsOf(app) };
@@ -494,7 +507,7 @@ describe('a live session, after the server restarts on its state folder', () => 
     await eventually(() =>
       expect(listedPending(app)).toEqual([{ kind: 'request', id: request.id }]),
     );
-    await recordedAt(app, sessionOf(app)?.record?.conversationId as string, isCall);
+    await recordedAt(app, await recordedConversation(app), isCall);
 
     for (let restarts = 1; restarts <= 2; restarts += 1) {
       await restart(app);
@@ -528,7 +541,7 @@ describe('a live session, after the server restarts on its state folder', () => 
       expect(pending).toContainEqual({ kind: 'request', id: request.id });
       expect(pending).toContainEqual({ kind: 'ask', id: pendingAsks(app)[0]?.id });
     });
-    await recordedAt(app, sessionOf(app)?.record?.conversationId as string, isCall);
+    await recordedAt(app, await recordedConversation(app), isCall);
 
     await restart(app);
     const settled = settlementsOf(app);
@@ -555,7 +568,7 @@ describe('a live session, after the server restarts on its state folder', () => 
       { do: 'turn', reply: REPLY, asks: [{ ...call, recordWhenReleased: true }] },
     ]);
     await appsAsk(app);
-    const conversation = sessionOf(app)?.record?.conversationId as string;
+    const conversation = await recordedConversation(app);
     const promptAt = await recordedAt(app, conversation, isPromptEntry);
 
     await restart(app);
@@ -577,7 +590,7 @@ describe('a live session, after the server restarts on its state folder', () => 
       { do: 'turn', reply: REPLY, asks: [{ tool: 'Bash', input, recordWhenReleased: true }] },
     ]);
     await appsAsk(app);
-    const conversation = sessionOf(app)?.record?.conversationId as string;
+    const conversation = await recordedConversation(app);
     await recordedAt(app, conversation, isPromptEntry);
     const reading = firstStanding(driver);
 
