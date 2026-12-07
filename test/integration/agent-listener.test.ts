@@ -234,6 +234,7 @@ describe('the agent-facing listener', () => {
 
     it('binds the port it remembers, start after start', async () => {
       const first = await open();
+      await first.rememberPort();
       await closeListener(first);
       const second = await open();
       expect(second.port).toBe(first.port);
@@ -242,6 +243,7 @@ describe('the agent-facing listener', () => {
 
     it('remembers the port in the state folder, for the app’s user alone', async () => {
       const listener = await open();
+      await listener.rememberPort();
       const file = join(folder, 'agent-port');
       expect(readFileSync(file, 'utf8')).toBe(String(listener.port));
       expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -249,11 +251,13 @@ describe('the agent-facing listener', () => {
 
     it('binds another port when another program took the remembered one, and remembers it', async () => {
       const first = await open();
+      await first.rememberPort();
       await closeListener(first);
       await occupy(first.port);
       const second = await open();
       expect(second.port).not.toBe(first.port);
       expect(second.previousPort).toBe(first.port);
+      await second.rememberPort();
       await closeListener(second);
       const third = await open();
       expect(third.port).toBe(second.port);
@@ -264,6 +268,7 @@ describe('the agent-facing listener', () => {
       const listener = await open();
       expect(listener.port).toBeGreaterThan(0);
       expect(listener.previousPort).toBeUndefined();
+      await listener.rememberPort();
       expect(readFileSync(join(folder, 'agent-port'), 'utf8')).toBe(String(listener.port));
     });
 
@@ -271,11 +276,13 @@ describe('the agent-facing listener', () => {
       const port = await freePort();
       const listener = await open({ agentPort: port });
       expect(listener.port).toBe(port);
+      await listener.rememberPort();
       expect(readFileSync(join(folder, 'agent-port'), 'utf8')).toBe(String(port));
     });
 
     it('says the remembered port is left when the app fixes another', async () => {
       const first = await open();
+      await first.rememberPort();
       await closeListener(first);
       const port = await freePort();
       const second = await open({ agentPort: port });
@@ -287,13 +294,30 @@ describe('the agent-facing listener', () => {
       await expect(open({ agentPort: port })).rejects.toMatchObject({ code: 'EADDRINUSE' });
     });
 
-    it('fails when its port cannot be remembered', async () => {
+    it('fails when its port cannot be remembered: the listener opens, the remembering fails', async () => {
       chmodSync(folder, 0o500);
       try {
-        await expect(open()).rejects.toMatchObject({ code: 'EACCES' });
+        const listener = await open();
+        await expect(listener.rememberPort()).rejects.toMatchObject({ code: 'EACCES' });
       } finally {
         chmodSync(folder, 0o700);
       }
+    });
+
+    it('writes nothing when its port is the remembered one', async () => {
+      const first = await open();
+      await first.rememberPort();
+      await closeListener(first);
+      const file = join(folder, 'agent-port');
+      const before = statSync(file);
+      const second = await open();
+      await second.rememberPort();
+      const after = statSync(file);
+      expect(second.port).toBe(first.port);
+      expect({ ino: after.ino, mtimeMs: after.mtimeMs }).toEqual({
+        ino: before.ino,
+        mtimeMs: before.mtimeMs,
+      });
     });
 
     it('refuses a remembered port that is no regular file', async () => {
@@ -310,6 +334,7 @@ describe('the agent-facing listener', () => {
 
     it('narrows the remembered port’s file when others could reach it, binding that port', async () => {
       const first = await open();
+      await first.rememberPort();
       await closeListener(first);
       const file = join(folder, 'agent-port');
       chmodSync(file, 0o666);

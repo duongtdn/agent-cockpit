@@ -424,3 +424,30 @@ describe("the Claude Code driver's sign on screen that an early Esc withdrew the
     expect(claudeCode().screenStateSigns.promptWithdrawn(recalled, 'past prompt two')).toBe(false);
   });
 });
+
+describe("the Claude Code driver's sign on screen that the agent waits for a prompt", () => {
+  const ready = (name: string) => claudeCode().screenStateSigns.readyForAPrompt(screen(name));
+  const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
+
+  it.each([
+    's1-ready-noprompt-final',
+    ...MODES.flatMap((mode) => [`s6-${mode}-idle-empty`, `s6-${mode}-idle-draft`]),
+  ])('reads %s: the box, no spinner above it, empty or holding a draft', (name) => {
+    expect(ready(name)).toBe(true);
+  });
+
+  it.each(
+    Object.keys(EXPECTED).filter(
+      (name) => name.startsWith('s6-') && EXPECTED[name]?.shows === 'nothing',
+    ),
+  )('reads no wait on %s: the spinner shows above the box, a draft in it or none', (name) => {
+    expect(ready(name)).toBe(false);
+  });
+
+  it.each(['s8-permission-dialog', 's1-trust-0', 's2-help-launch'])(
+    'reads no wait on %s: no input box, a dialog or a panel in its place',
+    (name) => {
+      expect(ready(name)).toBe(false);
+    },
+  );
+});

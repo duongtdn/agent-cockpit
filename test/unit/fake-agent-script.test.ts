@@ -31,6 +31,20 @@ describe("the fake agent's script", () => {
     expect(read(steps, 'Find it')).toEqual(steps);
   });
 
+  it("reads holds before the turn that takes the launch's prompt, as an agent yet to take it", () => {
+    const once = [{ do: 'hold' }, { do: 'turn', reply: 'Done.' }];
+    const twice = [{ do: 'hold' }, { do: 'hold' }, { do: 'turn', reply: 'Done.' }];
+
+    expect(read(once, 'Explain a.ts')).toEqual(once);
+    expect(read(twice, 'Explain a.ts')).toEqual(twice);
+  });
+
+  it('reads a turn that holds once its prompt is taken, as a model at work', () => {
+    const steps = [{ do: 'turn', reply: 'Done.', holdAfterPrompt: true }];
+
+    expect(read(steps, 'Explain a.ts')).toEqual(steps);
+  });
+
   it('reads a launch with no prompt that only waits, or no script at all', () => {
     expect(read([{ do: 'hold' }, { do: 'exit' }])).toEqual([{ do: 'hold' }, { do: 'exit' }]);
     expect(read([])).toEqual([]);
@@ -74,7 +88,18 @@ describe("the fake agent's script", () => {
       'hi',
       'step 2 takes a prompt',
     ],
-    ['a prompt taken after the first step', [{ do: 'hold' }, { do: 'stay-busy' }], 'hi', 'step 2'],
+    [
+      'a prompt taken after a step that is no hold',
+      [{ do: 'turn', reply: 'a' }, { do: 'hold' }, { do: 'turn', reply: 'b' }],
+      'hi',
+      'step 3 takes a prompt',
+    ],
+    [
+      'a hold after the prompt that is no flag',
+      [{ do: 'turn', reply: 'a', holdAfterPrompt: 'yes' }],
+      'hi',
+      'step 1 cannot be played',
+    ],
     ['a step after the exit', [{ do: 'exit' }, { do: 'hold' }], undefined, 'goes on after step 1'],
     [
       'a step after staying busy',

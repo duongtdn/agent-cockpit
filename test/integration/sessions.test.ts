@@ -13,6 +13,7 @@ import {
   READY_BOUND_MS,
   type Sessions,
 } from '../../src/server/sessions/sessions.ts';
+import type { LaunchFile } from '../../src/server/state/launch-files.ts';
 import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
@@ -50,6 +51,7 @@ beforeEach(async () => {
 
 /** A sessions core of this test's host, folders and hook forwarder, with the driver. */
 function sessionsWith(driver: Driver): Sessions {
+  const launches = new Map<string, LaunchFile>();
   return createSessions({
     host,
     driver,
@@ -61,7 +63,14 @@ function sessionsWith(driver: Driver): Sessions {
         return folder;
       },
       async remove(key) {
+        launches.delete(key);
         rmSync(join(root, 'state', `${works}`, key), { recursive: true, force: true });
+      },
+      async writeLaunch(key, launch) {
+        launches.set(key, launch);
+      },
+      async readLaunch(key) {
+        return launches.get(key);
       },
     },
     environment: () => ({ PATH: process.env.PATH ?? '' }),

@@ -48,10 +48,20 @@ export function dialogShown(
     : {};
 }
 
+/**
+ * A reading of the screen at start-up: what it shows, and, for a watch
+ * that takes the agent's readiness from it, whether the agent shows it
+ * waits for a prompt.
+ */
+export type StartUpReading = ScreenReading & {
+  /** Whether the agent is ready for a prompt by its screen; read only for a watch given `onReady`. */
+  readonly ready?: boolean;
+};
+
 /** What a start-up watch works with. */
 export interface StartUpWatchOptions {
   /** Reads what the screen shows now; `undefined` when it cannot be read. */
-  readonly read: () => Promise<ScreenReading | undefined>;
+  readonly read: () => Promise<StartUpReading | undefined>;
   /** Called at each reading of a dialog: the session waits for a person in the terminal. */
   readonly onDialog: (shown: DialogShown) => void;
   /**
@@ -59,6 +69,19 @@ export interface StartUpWatchOptions {
    * stopped, and the session cannot be observed.
    */
   readonly onDeadline: () => void;
+  /**
+   * Called once two readings in a row showed the input box with the agent
+   * ready for a prompt, the watch stopped: for a session found live with no
+   * hook to come, launched with no prompt and idle since, which nothing but
+   * its screen tells. None for a launch, whose first hook tells it.
+   */
+  readonly onReady?: () => void;
+  /**
+   * The dialog the screen shows as the watch begins, read before it: for a
+   * session found live at a dialog. The deadline waits while it shows, and
+   * a process that goes before the next reading left it.
+   */
+  readonly shownAtStart?: DialogShown;
 }
 
 /**
@@ -69,15 +92,18 @@ export interface StartUpWatchOptions {
  */
 export class StartUpWatch {
   readonly #options: StartUpWatchOptions;
-  readonly #screen: ScreenWatch;
+  readonly #screen: ScreenWatch<StartUpReading>;
   #deadline: NodeJS.Timeout | undefined;
   #boxSeen = false;
   #dialogShown: DialogShown | undefined;
   #panelSeen = false;
+  /** Whether the last reading showed the agent ready for a prompt. */
+  #readySeen = false;
 
   /** @param options - See {@link StartUpWatchOptions}. */
   constructor(options: StartUpWatchOptions) {
     this.#options = options;
+    this.#dialogShown = options.shownAtStart;
     this.#screen = new ScreenWatch({
       read: options.read,
       onReading: (reading) => this.#take(reading),
@@ -101,9 +127,9 @@ export class StartUpWatch {
     return this.#panelSeen;
   }
 
-  /** Starts watching, with the deadline from now. */
+  /** Starts watching, with the deadline from now, but while a dialog shown at its start shows. */
   start(): void {
-    this.#arm(START_DEADLINE_MS);
+    if (this.#dialogShown === undefined) this.#arm(START_DEADLINE_MS);
     this.#screen.start();
   }
 
@@ -114,7 +140,8 @@ export class StartUpWatch {
     this.#deadline = undefined;
   }
 
-  #take(reading: ScreenReading): void {
+  #take(reading: StartUpReading): void {
+    if (this.#takenAsReady(reading)) return;
     switch (reading.shows) {
       case 'dialog':
       case 'panel':
@@ -138,6 +165,25 @@ export class StartUpWatch {
         if (this.#deadline === undefined) this.#arm(START_DEADLINE_MS);
         return;
     }
+  }
+
+  /** Whether the reading makes the agent ready, the second in a row to show it so: the watch is over. */
+  #takenAsReady(reading: StartUpReading): boolean {
+    const ready =
+      this.#options.onReady !== undefined &&
+      reading.shows === 'input-box' &&
+      reading.ready === true;
+    if (!ready) {
+      this.#readySeen = false;
+      return false;
+    }
+    if (!this.#readySeen) {
+      this.#readySeen = true;
+      return false;
+    }
+    this.stop();
+    this.#options.onReady?.();
+    return true;
   }
 
   #arm(ms: number): void {

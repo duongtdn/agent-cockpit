@@ -415,8 +415,9 @@ was launched with, and the history of its runs and opens — each with its
 job, arguments as the run was given them (never what the schema made of
 them), time, what it did (`started`, `resumed`, `sent`), why, and
 the conversation it acted in. A send is not in the history. Every listed
-session carries its `record`. A restarted server lists every recorded key,
-`ended` (`lost`) when no session of it lives, ready to be resumed.
+session carries its `record`. A restarted server takes back every session
+it finds live in tmux, in the state its agent's record and screen tell, and
+lists every other recorded key `ended` (`lost`), ready to be resumed.
 
 `createCockpit({ maxSessions })` caps the live sessions: at the cap a
 launch ends the `idle` session idle longest that has no background task, no

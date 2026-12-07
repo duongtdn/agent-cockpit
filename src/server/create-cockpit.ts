@@ -24,7 +24,7 @@ import type {
 } from '../shared/session.js';
 import { createActivity } from './activity/activity.js';
 import { createActivityHistory } from './activity/history.js';
-import { openAgentListener } from './agent-listener/agent-listener.js';
+import { type AgentListener, openAgentListener } from './agent-listener/agent-listener.js';
 import {
   type AgentStatus,
   type CockpitStatus,
@@ -51,8 +51,10 @@ import { choicesOf } from './job-options.js';
 import { type Job, jobOf } from './jobs.js';
 import { PACKAGE_VERSION } from './package-version.js';
 import type { SessionHost } from './session-host/session-host.js';
+import { SessionHostError } from './session-host/session-host-error.js';
 import { createTmuxSessionHost } from './session-host/tmux-session-host.js';
 import { createJobRuns } from './sessions/job-runs.js';
+import { findLiveSessions } from './sessions/live-sessions.js';
 import {
   createSessionChannels,
   noChannel,
@@ -585,12 +587,23 @@ async function openCockpit(
 ): Promise<Cockpit<ChannelShape> & LearnsAppPorts> {
   const folder = await openStateFolder(statePath);
   const lock = await takeAppLock(folder.path);
+  // What a later step's failure closes, in reverse.
+  const opened: { listener?: AgentListener; sessions?: Sessions } = {};
   try {
     const appToken = await openAppToken(folder.path);
     const failures = createFailureReport();
     const agentStatus = createAgentStatus(checked.driver.testedRange);
     const environment = () => serverEnvironment(checked.hiddenEnv);
     await readAgentVersion(checked.driver, environment(), agentStatus);
+    const records = await openRecordStore(folder.path);
+    const found = await onTheHost(() =>
+      findLiveSessions({
+        host,
+        folders: folder.sessions,
+        records,
+        appFolder: checked.directory,
+      }),
+    );
     // The listener takes hooks only with a session's token, and none is
     // granted before the sessions exist: nothing reaches `receive` early.
     const receiver: { sessions?: Sessions; channels?: SessionChannels } = {};
@@ -607,6 +620,7 @@ async function openCockpit(
               receiver.channels?.handle(request, response),
           }),
     });
+    opened.listener = listener;
     const channels =
       checked.channel === undefined
         ? undefined
@@ -654,17 +668,23 @@ async function openCockpit(
       ...(channels === undefined ? {} : { channel: channels }),
       activity,
     });
+    opened.sessions = sessions;
     receiver.sessions = sessions;
     read.sessions = sessions;
     channels?.bind(sessions);
+    // At once: the sessions found hold their tokens before anything is awaited, so that a hook
+    // they send meanwhile is kept, not refused.
+    const adopting = sessions.adopt(found, listener.url);
+    adopting.catch(() => {});
+    await listener.rememberPort();
     const channel: UntypedChannelMembers = channels ?? noChannel();
     const jobs = new Map<string, Job>(checked.jobs.map((job) => [job.id, job]));
-    const records = await openRecordStore(folder.path);
     const jobRuns = createJobRuns({
       jobs,
       appFolder: checked.directory,
       partIssues: (job) => jobPartIssues(checked, job),
     });
+    await onTheHost(() => adopting);
     const units = await openUnitsOfWork({
       sessions,
       records,
@@ -672,6 +692,7 @@ async function openCockpit(
       driver: checked.driver,
       environment,
       folders: folder.sessions,
+      found: { sessions: found, appFolder: checked.directory },
       ...unitsOfWorkLimits(checked),
     });
     read.units = units;
@@ -797,8 +818,29 @@ async function openCockpit(
       },
     };
   } catch (error) {
+    // The sessions found go on in tmux, untouched, as at any close.
+    opened.sessions?.close();
+    await opened.listener?.close();
     await lock.release();
     throw error;
+  }
+}
+
+/**
+ * Runs a step that lists or ends the app's sessions on the host as the
+ * cockpit starts: a host that fails it fails the start, as
+ * `host-unavailable`, the host's error its cause.
+ */
+async function onTheHost<T>(step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    if (!(error instanceof SessionHostError)) throw error;
+    throw new CockpitError(
+      'host-unavailable',
+      "The session host could not list or end the app's sessions: the cockpit cannot know which it keeps.",
+      { cause: error },
+    );
   }
 }
 

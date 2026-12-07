@@ -37,6 +37,7 @@ const fieldsByCode: {
   'invalid-options': { issues: 'required' },
   'unsupported-machine': { what: 'required', found: 'required', required: 'required' },
   'cockpit-locked': { holder: 'required' },
+  'host-unavailable': {},
   'unknown-job': { jobId: 'required' },
   'invalid-arguments': { issues: 'required' },
   'not-a-choice': { field: 'required', value: 'required' },

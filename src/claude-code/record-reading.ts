@@ -22,6 +22,7 @@ import {
   notificationOf,
   recordedAt,
   resultsOf,
+  type TranscriptLine,
   type TranscriptReading,
   textOf,
   turnRead,
@@ -66,15 +67,31 @@ export function historyEntriesIn(
   options: HistoryReadingOptions = {},
 ): { entries: RecordEntry[]; rest: Buffer } {
   const { lines, rest } = linesIn(unread, reading);
-  const entries = lines.flatMap(({ entry, span }): RecordEntry[] => {
-    if (!isRecord(entry)) return [];
-    const { at: own } = recordedAt(entry);
-    if (own !== undefined) reading.lastAt = own;
-    const facts = factsOf(entry, reading, options);
-    const at = reading.lastAt === undefined ? {} : { at: reading.lastAt };
-    return [{ from: span.from, to: span.to, ...at, facts }];
-  });
+  const entries = lines.flatMap((line) => historyEntryOf(line, reading, options) ?? []);
   return { entries, rest };
+}
+
+/**
+ * Reads one whole line of a transcript for history: its bytes, its time
+ * (its own, or the last one read before it) and the facts it tells, as
+ * {@link historyEntriesIn} reads each.
+ *
+ * @param line - The line, as {@link linesIn} cut it.
+ * @param reading - The reading of the same transcript. Updated as the entry is read.
+ * @param options - A task's record; the app's channel.
+ * @returns The entry; `undefined` for a line that is no JSON object.
+ */
+export function historyEntryOf(
+  { entry, span }: TranscriptLine,
+  reading: TranscriptReading,
+  options: HistoryReadingOptions = {},
+): RecordEntry | undefined {
+  if (!isRecord(entry)) return undefined;
+  const { at: own } = recordedAt(entry);
+  if (own !== undefined) reading.lastAt = own;
+  const facts = factsOf(entry, reading, options);
+  const at = reading.lastAt === undefined ? {} : { at: reading.lastAt };
+  return { from: span.from, to: span.to, ...at, facts };
 }
 
 function factsOf(
@@ -260,10 +277,7 @@ export async function readRecord(
           'subagents',
           `agent-${options.task}.jsonl`,
         );
-  const first = await chunkAt(path, 0).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  });
+  const first = await firstChunkOf(path);
   if (first === undefined) return undefined;
   const reading = createTranscriptReading(lookup.conversationId);
   const readingOptions: HistoryReadingOptions = {
@@ -272,19 +286,48 @@ export async function readRecord(
   };
   return {
     async *[Symbol.asyncIterator]() {
-      let chunk: Buffer = first;
-      let position = 0;
       let unread: Buffer = Buffer.alloc(0);
-      while (chunk.length > 0) {
-        position += chunk.length;
+      for await (const chunk of chunksFrom(path, first)) {
         const read = historyEntriesIn(Buffer.concat([unread, chunk]), reading, readingOptions);
         unread = read.rest;
         yield* read.entries;
-        await new Promise((resolve) => setImmediate(resolve));
-        chunk = await chunkAt(path, position);
       }
     },
   };
+}
+
+/**
+ * Reads the first chunk of a record: what tells whether the agent keeps it.
+ *
+ * @param path - The record's file.
+ * @returns Its first bytes, a chunk at most; `undefined` when there is no such file.
+ * @throws The file system's error, when the file exists but cannot be read.
+ */
+export async function firstChunkOf(path: string): Promise<Buffer | undefined> {
+  return chunkAt(path, 0).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+}
+
+/**
+ * Reads a record a chunk at a time from its start, the event loop free
+ * between two, up to what the file holds when the reading gets there.
+ *
+ * @param path - The record's file.
+ * @param first - Its first chunk, as {@link firstChunkOf} read it.
+ * @returns Its chunks, in order; the last ends wherever the file did, a line cut or not.
+ * @throws The file system's error, when the file can no longer be read.
+ */
+export async function* chunksFrom(path: string, first: Buffer): AsyncGenerator<Buffer> {
+  let chunk = first;
+  let position = 0;
+  while (chunk.length > 0) {
+    yield chunk;
+    position += chunk.length;
+    await new Promise((resolve) => setImmediate(resolve));
+    chunk = await chunkAt(path, position);
+  }
 }
 
 /** The bytes of a file from a position, a chunk at most; none at its end. */

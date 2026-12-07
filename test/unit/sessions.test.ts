@@ -502,6 +502,22 @@ describe("a launch's screen, read until its agent's first hook", () => {
     });
   });
 
+  it("waits at its dialog still when only the record's own facts come: its reading begun, an entry reached, a text", async () => {
+    const { result } = await launched();
+    host.show(KEY, stubScreen('trust-folder'));
+    await nextRead();
+    await expect(result).resolves.toMatchObject({ state: 'waiting' });
+
+    hook('/record-begun');
+    hook('/recorded-result');
+    hook('/message');
+
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'terminal', dialog: 'trust-folder' }],
+    });
+  });
+
   it('names no dialog the driver does not know', async () => {
     const { result } = await launched();
     host.show(KEY, stubScreen('dialog'));

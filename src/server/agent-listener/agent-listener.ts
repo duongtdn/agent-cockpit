@@ -116,6 +116,15 @@ export interface AgentListener {
   readonly previousPort?: number;
   /** Hands out and takes back the sessions' tokens. */
   readonly hooks: HookAccess;
+  /**
+   * Remembers its port in the state folder, readable by the app's user
+   * alone, for the next start; writes nothing when the port is the one
+   * remembered. Apart from the open, so that the sessions it serves can be
+   * taken back while it is written.
+   *
+   * @throws The file system's error when the port cannot be remembered.
+   */
+  rememberPort(): Promise<void>;
   /** Stops listening and ends every open connection. */
   close(): Promise<void>;
 }
@@ -126,7 +135,8 @@ export interface AgentListener {
  * sessions find the cockpit again after a restart. The port is the one the
  * app fixes, else the one remembered in the state folder, else one the
  * system chooses; a remembered port another program has taken is given up
- * for one the system chooses. The port bound is remembered.
+ * for one the system chooses. The port bound is remembered by
+ * {@link AgentListener.rememberPort}.
  *
  * It serves `POST /hooks`, every request carrying a live session's token as
  * `Authorization: Bearer`, and hands the app's channel the requests of its
@@ -139,8 +149,7 @@ export interface AgentListener {
  * @returns The listener, listening.
  * @throws The system's `EADDRINUSE` error when the port the app fixes is
  * taken; {@link UntrustedStateError} when the file of the remembered port is
- * a symbolic link, no regular file or another user's; the file system's
- * error when the port cannot be remembered.
+ * a symbolic link, no regular file or another user's.
  */
 export async function openAgentListener(options: AgentListenerOptions): Promise<AgentListener> {
   const portFile = join(options.folder, PORT_FILE);
@@ -162,17 +171,14 @@ export async function openAgentListener(options: AgentListenerOptions): Promise<
   server.on('request', (request, response) => {
     void serve(request, response, { port, tokens, held, ...options });
   });
-  if (port !== remembered) {
-    await writePrivateFile(portFile, String(port)).catch(async (error: unknown) => {
-      await close(server);
-      throw error;
-    });
-  }
   return {
     port,
     url,
     ...(remembered !== undefined && remembered !== port ? { previousPort: remembered } : {}),
     hooks: tokens,
+    rememberPort: async () => {
+      if (port !== remembered) await writePrivateFile(portFile, String(port));
+    },
     close: closeListener,
   };
 }

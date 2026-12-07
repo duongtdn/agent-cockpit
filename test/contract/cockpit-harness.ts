@@ -12,7 +12,12 @@ import type {
   HookRequest,
   LaunchCommand,
 } from '../../src/server/driver.ts';
-import { type Cockpit, createCockpit, type Job } from '../../src/server/index.ts';
+import {
+  type Cockpit,
+  type CockpitOptions,
+  createCockpit,
+  type Job,
+} from '../../src/server/index.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import type { ChannelShape } from '../../src/shared/channel-shape.ts';
 import type { Session, SessionState } from '../../src/shared/session.ts';
@@ -51,8 +56,20 @@ export interface ContractCockpit {
   readonly channel: Cockpit<typeof HOUSE>['channel'];
   /** The scripted double of the API the agent talks to. */
   readonly api: FakeApi;
-  /** The cockpit. */
+  /** The cockpit: the one {@link restart} made, once it did. */
   readonly cockpit: Cockpit;
+  /**
+   * Restarts the cockpit as an app's new process does: closes it, its
+   * sessions going on in tmux, then creates one anew with the same name,
+   * state folder, driver (this recording one: the hooks it reads, what it
+   * follows and the timeline go on), jobs and app port, served by the same
+   * app. {@link cockpit} names the new one from then on, and the teardown
+   * ends it.
+   *
+   * @returns Once the new cockpit was created.
+   * @throws What `createCockpit` throws; the closed cockpit stays the one named then.
+   */
+  restart(): Promise<void>;
   /** The folder the sessions work in: the cockpit's `directory`. */
   readonly workFolder: string;
   /** The run's temporary root, which holds the other folders. */
@@ -367,7 +384,7 @@ export async function startContractCockpit(
     typeof options.driver === 'function' ? options.driver(shim) : options.driver;
   const directory = options.directory?.(shim) ?? shim.workFolder;
   // Any declaration's cockpit, as the harness keeps it; the tests read its channel as HOUSE's.
-  const cockpit: Cockpit = await createCockpit<ChannelShape | undefined>({
+  const cockpitOptions: CockpitOptions<ChannelShape | undefined> = {
     name,
     directory,
     driver: recorded(shim.guarded(claudeCode(driverOptions)), {
@@ -386,7 +403,8 @@ export async function startContractCockpit(
     port: app.port,
     ...(options.elicitations === undefined ? {} : { elicitations: options.elicitations }),
     ...(options.channel === undefined ? {} : { channel: options.channel }),
-  });
+  };
+  let cockpit: Cockpit = await createCockpit<ChannelShape | undefined>(cockpitOptions);
   app.serve(cockpit);
   closers.push(() =>
     tearDownRun({
@@ -401,7 +419,8 @@ export async function startContractCockpit(
       root: shim.root,
     }),
   );
-  const following = followed(cockpit, api, timeline);
+  const following = followed(api, timeline);
+  following.watch(cockpit);
   closers.push(async () => following.stop());
 
   /** Remembers the agent a key's session runs, for the teardown, which waits for it to exit. */
@@ -428,9 +447,20 @@ export async function startContractCockpit(
 
   return {
     api,
-    cockpit,
+    get cockpit() {
+      return cockpit;
+    },
+    async restart() {
+      following.stop();
+      await cockpit.close();
+      cockpit = await createCockpit<ChannelShape | undefined>(cockpitOptions);
+      app.serve(cockpit);
+      following.watch(cockpit);
+    },
     name,
-    channel: cockpit.channel as Cockpit<typeof HOUSE>['channel'],
+    get channel() {
+      return cockpit.channel as Cockpit<typeof HOUSE>['channel'];
+    },
     workFolder: directory,
     root: shim.root,
     configFolder: shim.configFolder,
@@ -687,6 +717,8 @@ async function submittedInTerminal(submit: TerminalSubmit): Promise<HookPayload>
 }
 
 interface Following {
+  /** Follows a cockpit's sessions from now on, in place of any cockpit followed before; the states seen are kept. */
+  watch(cockpit: Cockpit): void;
   states(key: string): SessionState[];
   /**
    * Waits until the session of a key is in a state.
@@ -694,24 +726,33 @@ interface Following {
    * @param from - How many of the key's states to pass over: none by default.
    */
   sessionIn(key: string, state: SessionState, patienceMs?: number, from?: number): Promise<Session>;
+  /** Stops following the cockpit followed now. */
   stop(): void;
 }
 
-/** Follows the cockpit's sessions from now on, keeping each key's states, each change on the timeline. */
-function followed(cockpit: Cockpit, api: FakeApi, timeline: Moment[]): Following {
+/**
+ * Follows a cockpit's sessions, keeping each key's states, each change on
+ * the timeline: across a restart, the new cockpit's from where the old
+ * one's left off.
+ */
+function followed(api: FakeApi, timeline: Moment[]): Following {
   const seen = new Map<string, Session[]>();
   const waiters = new Set<() => void>();
-  const stop = cockpit.sessions.follow((sessions) => {
-    for (const session of sessions) {
-      const history = seen.get(session.key) ?? [];
-      if (history.at(-1)?.state !== session.state) {
-        seen.set(session.key, [...history, session]);
-        noteState(session.key, session.state);
-        timeline.push({ session });
+  let stop = () => {};
+  function watch(cockpit: Cockpit): void {
+    stop();
+    stop = cockpit.sessions.follow((sessions) => {
+      for (const session of sessions) {
+        const history = seen.get(session.key) ?? [];
+        if (history.at(-1)?.state !== session.state) {
+          seen.set(session.key, [...history, session]);
+          noteState(session.key, session.state);
+          timeline.push({ session });
+        }
       }
-    }
-    for (const waiter of waiters) waiter();
-  });
+      for (const waiter of waiters) waiter();
+    });
+  }
 
   function sessionIn(
     key: string,
@@ -754,8 +795,9 @@ function followed(cockpit: Cockpit, api: FakeApi, timeline: Moment[]): Following
   }
 
   return {
+    watch,
     states: (key) => (seen.get(key) ?? []).map((session) => session.state),
     sessionIn,
-    stop,
+    stop: () => stop(),
   };
 }

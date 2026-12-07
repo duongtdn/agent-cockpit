@@ -66,6 +66,12 @@ export interface FollowedTranscript extends TranscriptLookup {
    * it (a `/clear` writes the command's end within a poll of its hook).
    */
   readonly isNew: boolean;
+  /**
+   * Where to begin reading, whatever {@link isNew} says: where an earlier
+   * reading of the same record stopped, so that no entry is read twice or
+   * missed.
+   */
+  readonly from?: number;
 }
 
 /**
@@ -75,9 +81,11 @@ export interface FollowedTranscript extends TranscriptLookup {
  * entries the hooks' facts name (a prompt's, a call's, a turn's end), in
  * the order the agent recorded them. A conversation known to
  * be new is read from its start; another's earlier entries are not
- * reported, so that a resumed conversation's past is not told again. The
- * transcript may not exist yet: a new conversation writes it with its first
- * entry, and it is looked for as {@link transcriptSearch} does until found.
+ * reported, so that a resumed conversation's past is not told again; one
+ * told where to begin begins there, where a reading of where the agent
+ * stands stopped. The transcript may not exist yet: a new conversation
+ * writes it with its first entry, and it is looked for as
+ * {@link transcriptSearch} does until found.
  * A transcript that shrank was written anew, and is read again from its
  * start.
  *
@@ -107,7 +115,8 @@ export function followTranscript(
   async function begin(): Promise<void> {
     // What it tells reaches the session after its follow began, never within the call.
     await Promise.resolve();
-    if (!transcript.isNew) {
+    if (transcript.from !== undefined) offset = transcript.from;
+    else if (!transcript.isNew) {
       path = await find();
       if (path !== undefined) offset = (await stat(path)).size;
     }

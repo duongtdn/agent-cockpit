@@ -29,6 +29,7 @@ export const DRIVER_DEFAULTS: Pick<
   | 'channelIssues'
   | 'callRefOf'
   | 'readRecord'
+  | 'readStanding'
 > = {
   testedRange: { oldest: '0.0.0', newest: '0.0.0' },
   agentVersion: async () => ({ found: false, command: 'claude' }),
@@ -37,7 +38,11 @@ export const DRIVER_DEFAULTS: Pick<
   networkOf: () => ({ reach: 'confined' }),
   modeAfterPlan: () => ({ reach: 'confined' }),
   readScreen: () => ({ shows: 'nothing' }),
-  screenStateSigns: { launchPanelClosed: () => false, promptWithdrawn: () => false },
+  screenStateSigns: {
+    launchPanelClosed: () => false,
+    promptWithdrawn: () => false,
+    readyForAPrompt: () => false,
+  },
   follow: () => async () => {},
   readInputBox: () => undefined,
   typePrompt: async () => 'not-taken',
@@ -56,4 +61,5 @@ export const DRIVER_DEFAULTS: Pick<
   channelIssues: () => [],
   callRefOf: () => undefined,
   readRecord: async () => undefined,
+  readStanding: async () => ({ offset: 0, tasks: [], standing: { kind: 'nothing' } }),
 };

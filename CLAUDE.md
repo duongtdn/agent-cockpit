@@ -365,7 +365,19 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   agent's order; 181 a prompt typed in the terminal, a send typed by the
   driver; 182 a denied call; 183 an ask; 184 the channel's calls; 185 a
   background task; 186 `/compact`; 187 a failed turn; 188 Esc while a
-  text streams).
+  text streams), `restart-standings` (202–208: the agent's record and
+  screen as a restarted cockpit reads them: 202 the input box ready for a
+  prompt, and not while a turn, a `/compact` or a permission dialog is
+  held; 203 nothing recorded by a session launched with no prompt; 204 at
+  rest after a turn and after an Esc on a dialog; 205 a held turn, its
+  prompt withdrawable; 206 a tool running and a dialog no hook holds
+  recorded alike, told apart on screen; 207 `/compact` held, the turn
+  before's rest; 208 a resumed conversation read since its launch),
+  `restart` (200, 201, 209, 210, through the cockpit harness's `restart()`:
+  200 a busy session's hooks reaching the new cockpit, then a send; 201 a
+  session launched with no prompt `idle`, then a run; 209 an ask held at
+  the close waiting in the terminal, answered there; 210 an interrupt of a
+  found `busy` session).
 - **The rows of the pinned agent alone are tagged `agent`** (a file's
   `@module-tag agent`, or a test's `{ tags: ['agent'] }`): a row that
   starts the agent with `startContractAgent()` and runs no code of the
@@ -442,7 +454,9 @@ real screens kept as fixtures (`test/fixtures/screens`,
 without `CLAUDE_CONFIG_DIR` (it never writes the person's configuration).
 It fires `SessionStart` once started; then a script's steps: `turn` (the
 launch prompt's `UserPromptSubmit`, its `asks`, then `Stop` with the
-reply, its `texts` and reply written to the transcript first; each
+reply, its `texts` and reply written to the transcript first; with
+`holdAfterPrompt`, a wait for the test's `release` once the prompt is
+taken and recorded, as a model at work; each
 transcript entry written once its hook was posted, as the agent records
 a moment behind its hooks; each ask a tool and input: `PreToolUse`, then `PermissionRequest`
 held for its reply — `allow` fires `PostToolUse` then `PostToolBatch`,
@@ -454,7 +468,8 @@ interrupts, `yes` fires `PostToolUse` then `PostToolBatch`, `amended-no`
 the refused call's `PostToolBatch`, both leaving the hook open; every hook
 of the turn carries its prompt's id),
 `stay-busy` (`UserPromptSubmit`, then nothing until killed), `hold` (until
-the test's `release`), `exit` (`SessionEnd` with the reason of the agent's
+the test's `release`; holds may come before the step that takes the launch's
+prompt, as an agent yet to take it), `exit` (`SessionEnd` with the reason of the agent's
 own exit, then status 0). On SIGTERM, as the cockpit ends a session, it
 fires `SessionEnd` (`other`) and exits with 143. It writes a transcript of
 what it played where the driver looks for one, so that an ended session

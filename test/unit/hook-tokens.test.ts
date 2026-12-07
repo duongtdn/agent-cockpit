@@ -54,3 +54,35 @@ describe('hook tokens', () => {
     expect(tokens.keyOf(token)).toBe('a');
   });
 });
+
+describe('a token accepted again, as a restarted cockpit takes a live session back', () => {
+  const KEPT = 'k'.repeat(43);
+
+  it('is taken for its key, though this listener never granted it', () => {
+    const tokens = createHookTokens(URL);
+    tokens.accept('a', KEPT);
+    expect(tokens.keyOf(KEPT)).toBe('a');
+  });
+
+  it('replaces the token the key was granted: only one of the key passes', () => {
+    const tokens = createHookTokens(URL);
+    const granted = tokens.grant('a');
+    tokens.accept('a', KEPT);
+    expect(tokens.keyOf(granted.token)).toBeUndefined();
+    expect(tokens.keyOf(KEPT)).toBe('a');
+  });
+
+  it('is replaced by a later launch of the key', () => {
+    const tokens = createHookTokens(URL);
+    tokens.accept('a', KEPT);
+    tokens.grant('a');
+    expect(tokens.keyOf(KEPT)).toBeUndefined();
+  });
+
+  it('is revoked as any token is', () => {
+    const tokens = createHookTokens(URL);
+    tokens.accept('a', KEPT);
+    tokens.revoke('a');
+    expect(tokens.keyOf(KEPT)).toBeUndefined();
+  });
+});

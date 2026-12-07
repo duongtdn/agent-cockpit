@@ -30,6 +30,9 @@ export function createHookTokens(url: string): HookTokens {
       tokens.set(key, token);
       return { url, token };
     },
+    accept(key, token) {
+      tokens.set(key, token);
+    },
     revoke(key) {
       tokens.delete(key);
     },

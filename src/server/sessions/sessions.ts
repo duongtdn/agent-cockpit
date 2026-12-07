@@ -45,8 +45,17 @@ import {
 } from '../driver.js';
 import type { Attachment, SessionHost, TerminalSize } from '../session-host/session-host.js';
 import { SessionHostError } from '../session-host/session-host-error.js';
+import type { LaunchFile } from '../state/launch-files.js';
 import type { TerminalHold } from '../terminal-hold.js';
 import { fulfilledWithin, settlesBeforeAbort } from './abort-race.js';
+import {
+  type LaunchFacts,
+  type Rebuilt,
+  rebuiltCourse,
+  type ScreenNeed,
+  type ScreenSeen,
+  screenNeeded,
+} from './adoption.js';
 import { ATTACH_INTERVAL_MS, type AttachWatch, createAttachWatch } from './attach-watch.js';
 import {
   endAfterInterrupt,
@@ -57,6 +66,7 @@ import { FirstPrompt, type StartingSession } from './first-prompt.js';
 import { Followers } from './followers.js';
 import { Launches } from './launch.js';
 import { LaunchPromptWatch } from './launch-prompt-watch.js';
+import type { FoundSession } from './live-sessions.js';
 import { LivenessWatch } from './liveness-watch.js';
 import { typingFailure, wrongState } from './refusals.js';
 import { SessionLifecycle } from './session-lifecycle.js';
@@ -75,7 +85,12 @@ import {
   tasksKnown,
   waitsOnAnAsk,
 } from './session-states.js';
-import { type DialogShown, StartUpWatch } from './start-up-watch.js';
+import {
+  type DialogShown,
+  type StartUpReading,
+  StartUpWatch,
+  type StartUpWatchOptions,
+} from './start-up-watch.js';
 import {
   type InterruptedSession,
   interruptTurn,
@@ -131,6 +146,17 @@ export interface HookAccess {
    * @returns Where its hooks report, and with which token.
    */
   grant(key: string): HookAddress;
+  /**
+   * Accepts again the token a live session was launched with, by an
+   * earlier process of the app: the listener takes it for the key from now
+   * on, in place of any earlier one, as {@link grant} does without minting.
+   * The session's agent keeps the address and the token it was launched
+   * with, and cannot be given new ones.
+   *
+   * @param key - The session's key.
+   * @param token - The token its launch file keeps.
+   */
+  accept(key: string, token: string): void;
   /**
    * Revokes the session's token: the listener refuses it from now on.
    *
@@ -196,6 +222,28 @@ export interface SessionFolders {
    * The file system's error when the folder cannot be deleted whole.
    */
   remove(key: string): Promise<void>;
+  /**
+   * Writes the launch file of the session, in its prepared folder, in
+   * place of an earlier launch's: aside, then renamed, readable by the
+   * app's user alone.
+   *
+   * @param key - The session's key.
+   * @param launch - The launch.
+   * @throws `TypeError` when the key is not of the form `[a-z0-9-]+`. The
+   * file system's error when it cannot be written.
+   */
+  writeLaunch(key: string, launch: LaunchFile): Promise<void>;
+  /**
+   * Reads the launch file of the session.
+   *
+   * @param key - The session's key.
+   * @returns The launch; `undefined` when the key has no file, or one that
+   * holds no launch of this version.
+   * @throws `UntrustedStateError` when the file is a symbolic link, no
+   * regular file or another user's; `TypeError` when the key is not of the
+   * form `[a-z0-9-]+`; the file system's error when it cannot be read.
+   */
+  readLaunch(key: string): Promise<LaunchFile | undefined>;
 }
 
 /** What the sessions core works with. */
@@ -583,6 +631,32 @@ export interface Sessions {
    */
   keyOfConnection(connection: string): string | undefined;
   /**
+   * Takes back the app's sessions found live on the host as the cockpit
+   * starts, left by an earlier process of the app. At once, before it
+   * returns: each found session with a launch file or a record is held
+   * live (not listed yet: nothing is told of it before its state is
+   * rebuilt), its token accepted again when its agent reports to
+   * `listenerUrl`, and what it tells from then on kept. Then each, side by
+   * side: its state rebuilt from where its agent stands in its record since
+   * its launch and, where that cannot tell, from its screen; it is listed
+   * in that state, what it told meanwhile taken in order, its record
+   * followed from where the reading stopped and its watches armed as a
+   * launch's. Nothing is typed into it meanwhile. A session whose agent
+   * reports to another address, or that has no launch file, cannot be
+   * observed: once rebuilt it is ended `unobservable`, its turn interrupted
+   * first where one runs (not awaited). A found session with neither a
+   * launch file nor a record is killed (no key pressed), and never listed.
+   *
+   * @param found - The sessions found live, as `findLiveSessions` gives them.
+   * @param listenerUrl - The agent-facing listener's address.
+   * @returns Settles once every found session is live or gone, and every
+   * one with neither file nor record killed.
+   * @throws `SessionsClosedError` when the core is closed first, or was;
+   * the host's error when a session with neither file nor record cannot
+   * be killed.
+   */
+  adopt(found: readonly FoundSession[], listenerUrl: string): Promise<void>;
+  /**
    * Stops watching: no timer of the core runs any more, and none starts.
    * Every launch still pending settles with `SessionsClosedError`; a launch
    * not yet on the host goes no further. The sessions themselves go on, on
@@ -710,6 +784,56 @@ interface Entry {
   readonly callTasks: Map<string, AskingTask>;
   /** The rules that hide the channel from its agent, as its launch found them. */
   channelDenied?: readonly ChannelDenial[];
+  /**
+   * What a session found live as the cockpit started heard while its state
+   * was rebuilt, in order: taken once its rebuilt course is set. Present
+   * only until then, or until it goes: it is not listed meanwhile.
+   */
+  heardWhileAdopting?: HeardWhileAdopting[];
+  /** Whether it was found live on the panel its launch prompt opened, which the start-up watch never saw. */
+  panelFound?: true;
+  /** The end the core began of it, taken back and not observable; none for any other. */
+  endingUnobserved?: Promise<void>;
+  /** Where the first following of its record begins: the end of what its rebuild read; none for a launch. */
+  followFrom?: number;
+}
+
+/** What a new entry is made of: a launch's, or a session's found live. */
+interface NewEntry
+  extends Pick<
+    Entry,
+    | 'key'
+    | 'directory'
+    | 'conversationId'
+    | 'conversationIsNew'
+    | 'launchedWithPrompt'
+    | 'firstPrompt'
+  > {
+  readonly start: 'reserved' | 'adopting';
+  /** Its placeholder state's time: now, for a launch. */
+  readonly since?: string;
+  readonly replaces?: Entry;
+}
+
+/**
+ * What a session being taken back heard: a hook, read, its request held
+ * when its ask would be; or a channel request opened.
+ */
+type HeardWhileAdopting =
+  | HeardHook
+  | { readonly kind: 'request'; readonly id: string; readonly task?: AskingTask };
+
+/** A hook a session being taken back sent, read. */
+interface HeardHook {
+  readonly kind: 'hook';
+  readonly events: readonly DriverEvent[];
+  readonly ask?: AskOfCall;
+  /** The ask's request, held as it came; none when its ask is let go at once. */
+  held?: HeldHook;
+  /** Whether the agent closed that request meanwhile: no ask opens for it. */
+  closed: boolean;
+  /** Called when the agent closes it once its ask opened. */
+  onClosed?: () => void;
 }
 
 /** The second half of an end asked by an app, its turn interrupted already: see `Sessions.interruptToEnd`. */
@@ -791,6 +915,8 @@ class SessionRegistry implements Sessions {
   readonly #stopHearingAnswers: () => void;
   /** Counts the terminals of each session holding a background task's ask for the app. */
   readonly #attachWatch: AttachWatch;
+  /** While above zero, a change is not told: a step that makes several tells the last once. */
+  #untold = 0;
 
   constructor(options: SessionsOptions) {
     this.#options = options;
@@ -834,6 +960,7 @@ class SessionRegistry implements Sessions {
     try {
       const command = await this.#launches.start(entry, {
         prompt: typed ? undefined : prompt,
+        ...(typed ? { typed } : {}),
         ...(resume === undefined ? {} : { resume }),
         ...(part === undefined ? {} : { part }),
       });
@@ -867,6 +994,8 @@ class SessionRegistry implements Sessions {
 
   async end(key: string, reason: EndReason): Promise<readonly BackgroundTask[]> {
     this.#refuseIfClosed(key);
+    const unobserved = this.#unobservedEnd(key);
+    if (unobserved !== undefined) await unobserved;
     const entry = this.#entries.get(key);
     return entry === undefined ? [] : this.#endIfLive(entry, reason);
   }
@@ -880,6 +1009,8 @@ class SessionRegistry implements Sessions {
 
   async interruptAndEnd(key: string, reason: EndReason): Promise<EndResult> {
     this.#refuseIfClosed(key);
+    const unobserved = this.#unobservedEnd(key);
+    if (unobserved !== undefined) await unobserved;
     const entry = this.#entries.get(key);
     if (entry === undefined) return { action: 'nothing-to-end' };
     const asked = this.#askToEnd(entry, reason);
@@ -895,6 +1026,8 @@ class SessionRegistry implements Sessions {
 
   async interruptToEnd(key: string, reason: EndReason): Promise<EndToCarryOut> {
     this.#refuseIfClosed(key);
+    const unobserved = this.#unobservedEnd(key);
+    if (unobserved !== undefined) await unobserved;
     const entry = this.#entries.get(key);
     if (entry === undefined) return { end: async () => [], abandon: () => {} };
     const asked = this.#askToEnd(entry, reason);
@@ -1034,6 +1167,8 @@ class SessionRegistry implements Sessions {
 
   async interrupt(key: string): Promise<InterruptResult> {
     this.#refuseIfClosed(key);
+    const unobserved = this.#unobservedEnd(key);
+    if (unobserved !== undefined) await unobserved;
     const entry = this.#entries.get(key);
     if (entry === undefined) return { action: 'nothing-to-interrupt' };
     const { driver } = this.#options;
@@ -1190,6 +1325,7 @@ class SessionRegistry implements Sessions {
 
   session(key: string): Session | undefined {
     const entry = this.#entries.get(key);
+    if (entry?.heardWhileAdopting !== undefined) return undefined;
     if (entry === undefined || !entry.lifecycle.isReserved) return entry?.session;
     return entry.replaces?.session;
   }
@@ -1282,8 +1418,42 @@ class SessionRegistry implements Sessions {
     const entry = this.#entries.get(key);
     if (entry === undefined || !entry.lifecycle.isListened) return;
     const { events, ask } = this.#options.driver.readHook({ key, path, body });
+    const kept = entry.heardWhileAdopting;
+    if (kept !== undefined) {
+      kept.push(this.#heardWhileAdopting(events, ask, hold));
+      return;
+    }
     this.#told(entry, events);
     if (ask === undefined || !this.#opensAsks(entry)) return;
+    this.#takeAsk(entry, ask, hold);
+  }
+
+  /**
+   * Keeps a hook a session being taken back sent: its request held at once
+   * when its ask would be held (the listener needs it before `receive`
+   * returns), the agent's close of it noted until its ask opens.
+   */
+  #heardWhileAdopting(
+    events: readonly DriverEvent[],
+    ask: AskOfCall | undefined,
+    hold: HookHold,
+  ): HeardHook {
+    const heard: HeardHook = {
+      kind: 'hook',
+      events,
+      closed: false,
+      ...(ask === undefined ? {} : { ask }),
+    };
+    if (ask === undefined || this.#routeOf(ask) === 'let-go') return heard;
+    heard.held = hold(() => {
+      if (heard.onClosed === undefined) heard.closed = true;
+      else heard.onClosed();
+    });
+    return heard;
+  }
+
+  /** Puts an ask of the agent's where its route says: held for the app, let go to the terminal, or by its terminals. */
+  #takeAsk(entry: Entry, ask: AskOfCall, hold: HookHold): void {
     const route = this.#routeOf(ask);
     if (route === 'by-terminal') this.#openTaskAsk(entry, ask, hold);
     // An ask the core lets go holds no request: the listener answers it at once, the terminal shows it.
@@ -1500,6 +1670,14 @@ class SessionRegistry implements Sessions {
     return !this.#closing.signal.aborted && (phase === 'launching' || phase === 'live');
   }
 
+  /** Whether the session takes the channel's requests: as it opens asks, or keeping them while it is taken back. */
+  #takesRequests(entry: Entry): boolean {
+    return (
+      this.#opensAsks(entry) ||
+      (entry.lifecycle.phase === 'adopting' && !this.#closing.signal.aborted)
+    );
+  }
+
   /**
    * Opens an ask of the session's agent: held for the app's answer when its
    * request is held, else answerable in the terminal only; the session waits
@@ -1621,7 +1799,13 @@ class SessionRegistry implements Sessions {
   }
 
   #follow(entry: Entry): void {
-    const followed = { ...conversationOf(entry), isNew: entry.conversationIsNew };
+    const from = entry.followFrom;
+    delete entry.followFrom;
+    const followed = {
+      ...conversationOf(entry),
+      isNew: entry.conversationIsNew,
+      ...(from === undefined ? {} : { from }),
+    };
     entry.stopFollowing = this.#options.driver.follow(followed, (events) =>
       this.#read(entry, events),
     );
@@ -1658,6 +1842,7 @@ class SessionRegistry implements Sessions {
 
   list(): Session[] {
     return [...this.#entries.values()].flatMap((entry) => {
+      if (entry.heardWhileAdopting !== undefined) return [];
       if (!entry.lifecycle.isReserved) return [entry.session];
       return entry.replaces === undefined ? [] : [entry.replaces.session];
     });
@@ -1670,29 +1855,269 @@ class SessionRegistry implements Sessions {
   connectionOf(token: string): string | undefined {
     const key = this.#options.hooks.keyOf(token);
     const entry = key === undefined ? undefined : this.#entries.get(key);
-    return entry !== undefined && this.#opensAsks(entry) ? entry.connection : undefined;
+    return entry !== undefined && this.#takesRequests(entry) ? entry.connection : undefined;
   }
 
   requestOpened(connection: string, id: string, ref: string | undefined): RequestPlace | undefined {
     const entry = this.#byConnection(connection);
-    if (entry === undefined || !this.#opensAsks(entry)) return undefined;
-    const task = ref === undefined ? undefined : entry.callTasks.get(ref);
-    if (ref !== undefined) entry.callTasks.delete(ref);
+    if (entry === undefined || !this.#takesRequests(entry)) return undefined;
+    const kept = entry.heardWhileAdopting;
+    const task = ref === undefined ? undefined : this.#taskOfCall(entry, ref);
+    if (kept !== undefined)
+      kept.push({ kind: 'request', id, ...(task === undefined ? {} : { task }) });
+    else this.#openRequest(entry, id, task);
+    return task === undefined ? { key: entry.key } : { key: entry.key, task };
+  }
+
+  /**
+   * The background task whose call the agent's id names, forgotten as its
+   * call is now a request; for a session being taken back, as the hooks it
+   * sent meanwhile tell it.
+   */
+  #taskOfCall(entry: Entry, ref: string): AskingTask | undefined {
+    const kept = entry.heardWhileAdopting;
+    if (kept === undefined) {
+      const task = entry.callTasks.get(ref);
+      entry.callTasks.delete(ref);
+      return task;
+    }
+    const started = kept
+      .flatMap((heard) => (heard.kind === 'hook' ? heard.events : []))
+      .find((event) => event.type === 'call-started' && event.ref === ref);
+    return started?.type === 'call-started' ? started.task : undefined;
+  }
+
+  /** Lists a channel request of the session's agent: the session waits on it. */
+  #openRequest(entry: Entry, id: string, task: AskingTask | undefined): void {
     entry.requests.set(id, task === undefined ? {} : { task });
     // A first prompt waiting for the input box is never typed over a request.
     entry.firstPrompt.agentAsked();
     this.#waitOn(entry, { kind: 'request', id }, task);
-    return task === undefined ? { key: entry.key } : { key: entry.key, task };
   }
 
   requestSettled(connection: string, id: string): void {
     const entry = this.#byConnection(connection);
+    const kept = entry?.heardWhileAdopting;
+    if (kept !== undefined) {
+      const at = kept.findIndex((heard) => heard.kind === 'request' && heard.id === id);
+      if (at >= 0) kept.splice(at, 1);
+      return;
+    }
     if (entry === undefined || !entry.requests.delete(id)) return;
     this.#take(entry, courseSettled(courseOf(entry), [id], now()));
   }
 
   keyOfConnection(connection: string): string | undefined {
     return this.#byConnection(connection)?.key;
+  }
+
+  async adopt(found: readonly FoundSession[], listenerUrl: string): Promise<void> {
+    const keys = found.map(({ key }) => key).join(', ');
+    this.#refuseIfClosed(keys);
+    const startedAt = now();
+    // Each one's first part runs here, before this returns: held live, its token accepted.
+    const adoptions = Promise.all(
+      found.map((each) => this.#adoptOne(each, listenerUrl, startedAt)),
+    );
+    adoptions.catch(() => {});
+    if (!(await settlesBeforeAbort(adoptions, this.#closing.signal))) {
+      throw new SessionsClosedError(keys);
+    }
+    await adoptions;
+  }
+
+  /**
+   * Takes back one session found live: at once, its entry held live and
+   * its token accepted when its agent reports here; then its state rebuilt;
+   * then, for one that cannot be observed, its end begun. One with neither
+   * a launch file nor a record has no entry: it is killed.
+   */
+  async #adoptOne(found: FoundSession, listenerUrl: string, startedAt: string): Promise<void> {
+    const { key, launch, conversationId, directory } = found;
+    if (conversationId === undefined || directory === undefined) {
+      await this.#options.host.kill(key);
+      return;
+    }
+    const facts: LaunchFacts =
+      launch === undefined
+        ? { prompt: 'none', launchedAt: startedAt }
+        : { prompt: launch.prompt, launchedAt: launch.launchedAt };
+    const entry = this.#adoptedEntry(found, conversationId, directory, facts.launchedAt);
+    this.#entries.set(key, entry);
+    const observable = launch?.address.url === listenerUrl;
+    if (observable) this.#options.hooks.accept(key, launch.address.token);
+    this.#watch.watch(key);
+    await this.#rebuild(entry, facts, launch?.launchedAt);
+    if (entry.lifecycle.phase !== 'live') {
+      // Gone meanwhile: taken back once its end is told. Closed: `adopt` has settled.
+      if (!this.#closing.signal.aborted) await entry.lifecycle.ended;
+      return;
+    }
+    if (!observable) void this.#endUnobserved(entry);
+  }
+
+  /**
+   * Rebuilds a session being taken back, then makes it live: where its
+   * agent stands in its record since its launch, read with the app's
+   * channel; its screen where that cannot tell; its course from those.
+   * Nothing is done for one gone or closed meanwhile.
+   */
+  async #rebuild(entry: Entry, launch: LaunchFacts, since: string | undefined): Promise<void> {
+    const channel = this.#options.channel?.launch;
+    const read = await this.#options.driver
+      .readStanding(conversationOf(entry), {
+        ...(since === undefined ? {} : { since }),
+        ...(channel === undefined
+          ? {}
+          : { channel: { server: channel.server, messages: channel.messages } }),
+      })
+      // A record that cannot be read is no record: the session is observed by its hooks alone, as a launch.
+      .catch(() => undefined);
+    if (!this.#isAdopting(entry)) return;
+    const screen = await this.#screenSeen(entry.key, screenNeeded(read?.standing, launch));
+    if (!this.#isAdopting(entry)) return;
+    this.#goLive(entry, rebuiltCourse(entry.key, read, screen, launch), read?.offset);
+  }
+
+  /** Whether the session is still being taken back: not gone, the core not closed. */
+  #isAdopting(entry: Entry): boolean {
+    return entry.lifecycle.phase === 'adopting' && !this.#closing.signal.aborted;
+  }
+
+  /**
+   * Reads what a rebuild needs of the screen: nothing; what it shows; or
+   * that, read twice in a row, and whether the agent showed it waits for a
+   * prompt on both readings alike.
+   */
+  async #screenSeen(key: string, need: ScreenNeed): Promise<ScreenSeen> {
+    if (need === 'none') return { seen: 'not-read' };
+    const first = await this.#readScreenForReadiness(key);
+    if (first === undefined) return { seen: 'unreadable' };
+    if (need === 'shows') return seenOf(first, false);
+    const second = await this.#readScreenForReadiness(key);
+    if (second === undefined) return { seen: 'unreadable' };
+    const alike = first.shows === second.shows && first.ready === true && second.ready === true;
+    return seenOf(second, alike);
+  }
+
+  /**
+   * Reads the screen as the start-up watch of a session found live with no
+   * hook to come reads it: what it shows, and whether the agent waits for a
+   * prompt by its screen.
+   */
+  async #readScreenForReadiness(key: string): Promise<StartUpReading | undefined> {
+    const text = await this.#readScreenText(key);
+    if (text === undefined) return undefined;
+    const { driver } = this.#options;
+    return { ...driver.readScreen(text), ready: driver.screenStateSigns.readyForAPrompt(text) };
+  }
+
+  /**
+   * Makes a rebuilt session live, in one step: its course taken (it is
+   * listed from here), what it heard meanwhile taken in order as a live
+   * session takes it, its record followed from where the rebuild read it,
+   * and the watch its course needs armed.
+   */
+  #goLive(entry: Entry, { course, heard, watch }: Rebuilt, followFrom: number | undefined): void {
+    const kept = entry.heardWhileAdopting ?? [];
+    delete entry.heardWhileAdopting;
+    entry.lifecycle.move('live');
+    entry.heard = heard;
+    // Found on its launch prompt's panel: what it heard meanwhile is taken as at a launch that saw it.
+    if (watch === 'panel') entry.panelFound = true;
+    // Told once, with what it heard meanwhile: a follower never sees it without a request
+    // the channel already lists.
+    this.#untold += 1;
+    try {
+      this.#take(entry, course);
+      for (const each of kept) this.#takeHeard(entry, each);
+    } finally {
+      this.#untold -= 1;
+    }
+    this.#notify();
+    if (followFrom !== undefined) entry.followFrom = followFrom;
+    this.#follow(entry);
+    // From the first hook on, the hooks tell: a hook it sent meanwhile ended its start-up, as at a
+    // launch, and any hook ends the watch of a panel.
+    if (!entry.heard) this.#watchRebuilt(entry, watch, dialogWaitedOn(course.session));
+  }
+
+  /** Takes what a session heard while it was taken back, as `receive` and `requestOpened` take it once it is live. */
+  #takeHeard(entry: Entry, heard: HeardWhileAdopting): void {
+    if (heard.kind === 'request') {
+      if (this.#opensAsks(entry)) this.#openRequest(entry, heard.id, heard.task);
+      return;
+    }
+    this.#told(entry, heard.events);
+    const { ask, held } = heard;
+    if (ask === undefined || heard.closed || !this.#opensAsks(entry)) {
+      closeHeardHold(heard);
+      return;
+    }
+    // Let go by the listener as it came: the terminal shows it, and no key is pressed now.
+    if (held === undefined) this.#openAsk(entry, ask);
+    else {
+      this.#takeAsk(entry, ask, (onClosed) => {
+        heard.onClosed = onClosed;
+        return held;
+      });
+    }
+  }
+
+  /** Arms the watch a rebuilt session not heard past its start needs, as its course says, from the dialog its rebuild read. */
+  #watchRebuilt(entry: Entry, watch: Rebuilt['watch'], shown: DialogShown | undefined): void {
+    const atStart = shown === undefined ? {} : { shownAtStart: shown };
+    if (watch === 'start-up') this.#watchStartUp(entry, atStart);
+    else if (watch === 'start-up-idle-box') {
+      this.#watchStartUp(entry, { ...atStart, onReady: () => this.#readyByItsBox(entry) });
+    } else if (watch === 'panel') this.#watchForPanel(entry);
+  }
+
+  /**
+   * A session found live with no hook to come, launched with no prompt,
+   * showed its free input box twice: it is `idle`, and heard past its start.
+   */
+  #readyByItsBox(entry: Entry): void {
+    this.#hear(entry);
+    this.#update(entry, { key: entry.key, state: 'idle', since: now() });
+  }
+
+  /**
+   * Ends a session taken back that cannot be observed (its agent reports to
+   * another address, or its token is unknown), as an app's end does: its
+   * turn interrupted first where one runs; one still starting has none.
+   */
+  async #endUnobserved(entry: Entry): Promise<void> {
+    const ending =
+      entry.session.state === 'starting'
+        ? this.end(entry.key, 'unobservable')
+        : this.interruptAndEnd(entry.key, 'unobservable');
+    // Not an app's call, it runs beside them: an app's interrupt or end joins it, as an end under
+    // way, rather than press the interrupt's keys a second time.
+    entry.endingUnobserved = ending.then(
+      () => {},
+      // Closed, or the host failed: the session goes on in tmux, and the liveness watch tells its going.
+      () => {},
+    );
+    await entry.endingUnobserved;
+  }
+
+  /**
+   * The end the core began of a session it took back and cannot observe,
+   * for an operation on the key to wait for, as for any end under way: it
+   * would otherwise press the interrupt's keys a second time, or end it
+   * for another reason. Nothing to wait for, `undefined`, keeps the
+   * operation in the step it was called in.
+   */
+  #unobservedEnd(key: string): Promise<void> | undefined {
+    return this.#entries.get(key)?.endingUnobserved;
+  }
+
+  /** Lets go what a session being taken back held as it goes: no ask opens for a session gone. */
+  #letGoTheHeardWhileAdopting(entry: Entry): void {
+    for (const heard of entry.heardWhileAdopting?.splice(0) ?? []) {
+      if (heard.kind === 'hook') closeHeardHold(heard);
+    }
   }
 
   /** The current session of a key whose launch has the connection. */
@@ -1724,6 +2149,7 @@ class SessionRegistry implements Sessions {
       entry.asks.clear();
       entry.requests.clear();
       entry.hooksLeftOpen.clear();
+      entry.heardWhileAdopting?.splice(0);
       entry.typing?.close();
       entry.firstPrompt.stop();
       stopReadingTheScreen(entry);
@@ -1739,15 +2165,64 @@ class SessionRegistry implements Sessions {
     toType: string | undefined,
     replaces: Entry | undefined,
   ): Entry {
+    return this.#entry({
+      key,
+      directory,
+      conversationId,
+      conversationIsNew: resume !== true,
+      launchedWithPrompt: prompt !== undefined,
+      firstPrompt: new FirstPrompt(toType),
+      start: 'reserved',
+      ...(replaces === undefined ? {} : { replaces }),
+    });
+  }
+
+  /**
+   * A session found live, being taken back: `adopting`, not listed until
+   * its state is rebuilt, its first prompt never typed (the stopped server
+   * typed it, or the agent's box holds it as a person's draft).
+   */
+  #adoptedEntry(
+    { key, launch }: FoundSession,
+    conversationId: string,
+    directory: string,
+    since: string,
+  ): Entry {
+    const entry = this.#entry({
+      key,
+      directory,
+      conversationId,
+      conversationIsNew: false,
+      launchedWithPrompt: launch?.prompt === 'command-line',
+      firstPrompt: new FirstPrompt(undefined),
+      start: 'adopting',
+      since,
+    });
+    entry.heardWhileAdopting = [];
+    if (launch?.channelDenied !== undefined) entry.channelDenied = launch.channelDenied;
+    return entry;
+  }
+
+  #entry({
+    key,
+    directory,
+    conversationId,
+    conversationIsNew,
+    launchedWithPrompt,
+    firstPrompt,
+    start,
+    since = now(),
+    replaces,
+  }: NewEntry): Entry {
     const entry: Entry = {
       key,
       directory,
       environment: this.#options.environment(),
       conversationId,
-      conversationIsNew: resume !== true,
-      launchedWithPrompt: prompt !== undefined,
-      firstPrompt: new FirstPrompt(toType),
-      session: { key, state: 'starting', since: now() },
+      conversationIsNew,
+      launchedWithPrompt,
+      firstPrompt,
+      session: { key, state: 'starting', since },
       told: {},
       changeListeners: new Set(),
       withdrawal: new WithdrawnWatch({
@@ -1762,7 +2237,7 @@ class SessionRegistry implements Sessions {
           if (withdrawn !== course) this.#options.activity?.withdrawn(key);
         },
       }),
-      lifecycle: new SessionLifecycle('reserved', () => this.#closeChannel(entry)),
+      lifecycle: new SessionLifecycle(start, () => this.#closeChannel(entry)),
       heard: false,
       stopFollowingLeft: [],
       asks: new Map(),
@@ -1806,11 +2281,18 @@ class SessionRegistry implements Sessions {
    * session wait in the terminal, and a start with neither is ended at the
    * watch's deadline.
    */
-  #watchStartUp(entry: Entry): void {
+  #watchStartUp(
+    entry: Entry,
+    found: Pick<StartUpWatchOptions, 'onReady' | 'shownAtStart'> = {},
+  ): void {
     entry.startUp = new StartUpWatch({
-      read: () => this.#readScreen(entry.key),
+      read: () =>
+        found.onReady === undefined
+          ? this.#readScreen(entry.key)
+          : this.#readScreenForReadiness(entry.key),
       onDialog: (shown) => this.#waitInTerminal(entry, shown),
       onDeadline: () => void this.#endUnobservable(entry),
+      ...found,
     });
     entry.startUp.start();
   }
@@ -1822,7 +2304,8 @@ class SessionRegistry implements Sessions {
    */
   #hear(entry: Entry): void {
     entry.heard = true;
-    if (entry.endedBecause === 'unobservable') delete entry.endedBecause;
+    // Live again, its kill failed: an end under way keeps its reason, the agent heard or not.
+    if (entry.endedBecause === 'unobservable' && entry.lifecycle.isLive) delete entry.endedBecause;
     stopReadingTheScreen(entry);
   }
 
@@ -1835,7 +2318,9 @@ class SessionRegistry implements Sessions {
    * after it showed.
    */
   #sessionAfterStartUp(entry: Entry, session: Session, event: DriverEvent): Session {
-    return event.type === 'ending' ? session : this.#sessionPastStartUp(entry, session);
+    // A fact of the activity alone proves nothing of the agent: the following's start tells one.
+    if (event.type === 'ending' || isOfTheActivityOnly(event)) return session;
+    return this.#sessionPastStartUp(entry, session);
   }
 
   /** The session once the agent was heard past its start: no longer waiting on a start-up dialog. */
@@ -1986,6 +2471,7 @@ class SessionRegistry implements Sessions {
    * find it gone: each awaits the one end.
    */
   #gone(entry: Entry): Promise<void> {
+    if (entry.lifecycle.can('going')) this.#letGoTheHeardWhileAdopting(entry);
     return entry.lifecycle.go(async () => {
       // A kill still out acts on the key's name: a session launched before it settled could be the one it kills.
       await entry.killOut;
@@ -2004,6 +2490,8 @@ class SessionRegistry implements Sessions {
         .catch(() => false);
       const { key } = entry;
       return () => {
+        // Gone before it was rebuilt: listed from its end.
+        delete entry.heardWhileAdopting;
         this.#update(entry, { key, state: 'ended', since: now(), canResume, ...endOf(entry) });
         this.#cancelAsks(entry);
         this.#options.activity?.gone(key);
@@ -2067,6 +2555,7 @@ class SessionRegistry implements Sessions {
   }
 
   #notify(): void {
+    if (this.#untold > 0) return;
     this.#followers.tell(() => this.list());
   }
 }
@@ -2114,6 +2603,15 @@ function closeHeld({ held, closingReply }: OpenAsk): void {
 }
 
 /**
+ * Closes the request a session being taken back held for an ask that will
+ * not open, with its closing reply, as an ask settled by anything but the
+ * app's answer: none for one the agent closed, or held none.
+ */
+function closeHeardHold({ ask, held, closed }: HeardHook): void {
+  if (ask !== undefined && held !== undefined && !closed) closeHeld(openAskOf(ask, held));
+}
+
+/**
  * An ask as the core keeps it, held or let go: the way its turn is
  * stopped is the driver's for that way, and a let-go ask holds no request
  * to close.
@@ -2157,7 +2655,7 @@ function oldestTerminalAsk(entry: Entry): TerminalAsk | undefined {
 
 /** Whether the start-up watch saw a panel: the launch prompt's, opened before the first hook was heard. */
 function launchPanelSeen(entry: Entry): boolean {
-  return entry.startUp?.panelSeen === true;
+  return entry.startUp?.panelSeen === true || entry.panelFound === true;
 }
 
 /**
@@ -2167,6 +2665,22 @@ function launchPanelSeen(entry: Entry): boolean {
 function stopReadingTheScreen(entry: Entry): void {
   entry.startUp?.stop();
   entry.promptWatch?.stop();
+}
+
+/** The dialog a session waits on in the terminal, when it waits on one alone: none otherwise. */
+function dialogWaitedOn(session: Session): DialogShown | undefined {
+  if (session.state !== 'waiting' || session.pending.length !== 1) return undefined;
+  const [pending] = session.pending;
+  if (pending?.kind !== 'terminal') return undefined;
+  return pending.dialog === undefined ? {} : { dialog: pending.dialog };
+}
+
+/** What a rebuild saw of a screen it read, with whether the agent is ready by it. */
+function seenOf(reading: StartUpReading, ready: boolean): ScreenSeen {
+  if (reading.shows === 'dialog' && reading.dialog !== undefined) {
+    return { seen: 'read', shows: reading.shows, dialog: reading.dialog, ready };
+  }
+  return { seen: 'read', shows: reading.shows, ready };
 }
 
 /** Whether a turn of the agent's is open: at work, or waiting on a person's answer. */

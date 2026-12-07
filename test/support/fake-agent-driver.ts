@@ -91,8 +91,14 @@ function settingsFor({ url, token }: { url: string; token: string }): object {
   };
 }
 
-/** A stand-in for the agent-facing listener: it hands out tokens and passes hooks on. */
+/** A stand-in for the agent-facing listener: it hands out tokens, takes kept ones, and passes hooks on. */
 export interface HookForwarder extends HookAccess {
+  /**
+   * Takes a token for a key from now on, in place of any earlier one, as
+   * {@link HookAccess.grant} does without minting: a session's own, kept
+   * from an earlier server.
+   */
+  accept(key: string, token: string): void;
   /** Closes the server. */
   close(): Promise<void>;
 }
@@ -128,6 +134,7 @@ export async function startHookForwarder(
       tokens.set(key, token);
       return { url: `${base}/${key}`, token };
     },
+    accept: (key, token) => void tokens.set(key, token),
     revoke: (key) => void tokens.delete(key),
     keyOf: (token) => [...tokens].find(([, each]) => each === token)?.[0],
     close() {

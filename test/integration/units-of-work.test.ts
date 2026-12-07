@@ -150,7 +150,11 @@ describe('a remove, on disk', () => {
     const sessionFolder = join(statePath, 'sessions', KEY);
     const transcript = transcriptPathFor(configFolder, directory, conversationId);
     expect(existsSync(record)).toBe(true);
-    expect(readdirSync(sessionFolder).sort()).toEqual(['hook-address.json', 'settings.json']);
+    expect(readdirSync(sessionFolder).sort()).toEqual([
+      'hook-address.json',
+      'launch.json',
+      'settings.json',
+    ]);
     expect(existsSync(transcript)).toBe(true);
 
     await expect(units.remove(KEY)).resolves.toEqual({ action: 'removed' });

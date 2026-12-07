@@ -164,6 +164,7 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
 
   async function turn(prompt: string, step: TurnStep): Promise<void> {
     const promptId = await takePrompt(prompt);
+    if (step.holdAfterPrompt === true) await parts.released();
     for (const call of step.asks ?? []) {
       if ((await ask(hooksOfCall(call, promptId), promptId)) === 'interrupted') return;
     }

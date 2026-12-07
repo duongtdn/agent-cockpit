@@ -15,6 +15,13 @@ export type Phase =
    * are heard from the moment its token is granted.
    */
   | 'launching'
+  /**
+   * It lives on the host, left by an earlier process of the app, and is
+   * being taken back: its state is rebuilt from what its agent recorded and
+   * shows, and what it tells meanwhile is kept until then. Nothing is typed
+   * into it.
+   */
+  | 'adopting'
   /** It lives on the host. */
   | 'live'
   /**
@@ -57,6 +64,13 @@ const PHASES = {
     takesInput: false,
   },
   launching: { to: ['live'], startsHere: false, onHost: false, listened: true, takesInput: true },
+  adopting: {
+    to: ['live', 'going'],
+    startsHere: true,
+    onHost: true,
+    listened: true,
+    takesInput: false,
+  },
   live: {
     to: ['ending', 'killing', 'going'],
     startsHere: false,
@@ -119,10 +133,11 @@ export class SessionLifecycle {
   readonly #onLeaveOpen: () => void;
 
   /**
-   * @param start - The phase it begins in: `reserved`, for a launch.
-   * @param onLeaveOpen - Called in the step of every move out of `launching`
-   * or `live` to a phase that is neither, the phase already moved: what the
-   * session opened as it ran closes then (its channel's calls).
+   * @param start - The phase it begins in: `reserved`, for a launch;
+   * `adopting`, for a session found live as the cockpit starts.
+   * @param onLeaveOpen - Called in the step of every move out of `launching`,
+   * `adopting` or `live` to a phase that is none of them, the phase already
+   * moved: what the session opened as it ran closes then (its channel's calls).
    * @throws `LifecycleMoveError` for a phase no lifecycle begins in.
    */
   constructor(start: StartPhase, onLeaveOpen: () => void = () => {}) {
@@ -253,9 +268,12 @@ export class SessionLifecycle {
   }
 }
 
-/** Whether a session in the phase opens asks and channel calls: launched or live. */
+/**
+ * Whether a session in the phase opens asks and channel calls, or keeps
+ * them to open: launched, taken back, or live.
+ */
 function isOpen(phase: Phase): boolean {
-  return phase === 'launching' || phase === 'live';
+  return phase === 'launching' || phase === 'adopting' || phase === 'live';
 }
 
 /** A promise settled by hand. */

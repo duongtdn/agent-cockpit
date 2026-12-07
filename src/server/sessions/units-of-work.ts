@@ -9,6 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import type {
@@ -37,6 +38,7 @@ import { Followers } from './followers.js';
 import { createIdleTimeout, type IdleTimeout } from './idle-timeout.js';
 import type { JobRun, JobRuns } from './job-runs.js';
 import { type FreeTurn, KeyQueue } from './key-queue.js';
+import type { FoundSession } from './live-sessions.js';
 import {
   type EndToCarryOut,
   type SessionFolders,
@@ -91,6 +93,17 @@ export interface UnitsOfWorkOptions {
    * {@link openUnitsOfWork} rejects any other value with a `RangeError`.
    */
   readonly idleTimeoutMs?: number;
+  /**
+   * The sessions found live as the cockpit started, taken back by the
+   * core, and the app's folder: a found session whose launch never
+   * settled, and so was never recorded, is recorded as its launch file
+   * says. None when nothing was found.
+   */
+  readonly found?: {
+    readonly sessions: readonly FoundSession[];
+    /** The app's folder, absolute: a record's folder is relative to it. */
+    readonly appFolder: string;
+  };
 }
 
 /**
@@ -308,6 +321,12 @@ export interface UnitsOfWork {
  * 2,147,483,647: the cockpit's options refuse such a value first.
  */
 export async function openUnitsOfWork(options: UnitsOfWorkOptions): Promise<UnitsOfWork> {
+  const { found } = options;
+  if (found !== undefined) {
+    for (const session of found.sessions) {
+      await recordUnsettledLaunch(options, session, found.appFolder);
+    }
+  }
   const since = new Date().toISOString();
   const loaded = new Map<string, EndedSession>();
   for (const record of options.records.list()) {
@@ -317,6 +336,56 @@ export async function openUnitsOfWork(options: UnitsOfWorkOptions): Promise<Unit
     loaded.set(record.key, { key: record.key, state: 'ended', since, canResume, reason: 'lost' });
   }
   return new Units(options, loaded);
+}
+
+/**
+ * Records a session found live whose launch never settled, still live in
+ * the core: the conversation its agent works in, the record's current one
+ * kept as an earlier one, its history and turns kept, its folder relative
+ * to the app's and the launch's settings. No history entry: the operation
+ * that launched it never settled.
+ */
+async function recordUnsettledLaunch(
+  { sessions, records }: UnitsOfWorkOptions,
+  { key, launch, unrecorded }: FoundSession,
+  appFolder: string,
+): Promise<void> {
+  const session = sessions.session(key);
+  if (!unrecorded || launch === undefined || session === undefined || session.state === 'ended') {
+    return;
+  }
+  const before = records.get(key);
+  const current = sessions.conversationOf(key) ?? launch.conversationId;
+  const earlier = earlierConversations(before, current, [
+    before?.conversationId,
+    launch.conversationId,
+  ]);
+  await records.put({
+    key,
+    conversationId: current,
+    earlierConversations: earlier,
+    history: before?.history ?? [],
+    directory: relative(appFolder, launch.directory) || '.',
+    launchSettings: launch.launchSettings,
+    appTurns: before?.appTurns ?? [],
+  });
+}
+
+/**
+ * The conversations a key's sessions worked in before the current one: the
+ * record's earlier ones, then each conversation left, in the order given,
+ * once each, the current one never among them.
+ */
+function earlierConversations(
+  before: UnitRecord | undefined,
+  current: string,
+  left: readonly (string | undefined)[],
+): string[] {
+  const earlier = [...(before?.earlierConversations ?? [])];
+  for (const each of left) {
+    if (each !== undefined && each !== current && !earlier.includes(each)) earlier.push(each);
+  }
+  return earlier;
 }
 
 async function keepsConversation(
@@ -1000,10 +1069,11 @@ class Units implements UnitsOfWork {
     const { take, conversationId } = admitted;
     const before = this.#records.get(plan.key);
     const current = this.#sessions.conversationOf(plan.key) ?? conversationId;
-    const earlier = [...(before?.earlierConversations ?? [])];
-    for (const left of [before?.conversationId, admitted.before, conversationId]) {
-      if (left !== undefined && left !== current && !earlier.includes(left)) earlier.push(left);
-    }
+    const earlier = earlierConversations(before, current, [
+      before?.conversationId,
+      admitted.before,
+      conversationId,
+    ]);
     const history = [...(before?.history ?? [])];
     if (plan.history !== undefined) history.push(historyEntryOf(plan.history, take, current));
     await this.#write({

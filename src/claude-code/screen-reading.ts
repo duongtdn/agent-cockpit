@@ -99,11 +99,7 @@ const NOTHING: ScreenReading = { shows: 'nothing' };
  * draft in the box changes).
  */
 export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
-  launchPanelClosed(text) {
-    const rows = text.split('\n');
-    const box = readBoxRows(rows);
-    return box !== undefined && !showsSpinner(rows, box);
-  },
+  launchPanelClosed: showsAnIdleBox,
   promptWithdrawn(text, prompt) {
     const rows = text.split('\n');
     const box = readBoxRows(rows);
@@ -111,7 +107,19 @@ export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
     if (box === undefined || box.recalled || box.sign === '!') return false;
     return !showsSpinner(rows, box) && showsWholeOrEnd(box, prompt);
   },
+  readyForAPrompt: showsAnIdleBox,
 };
+
+/**
+ * Tells the input box drawn with no spinner's row above it: the agent waits
+ * for a prompt, a draft in the box or none. Both the close of a panel a
+ * launch prompt opened and a live session found ready are read by it.
+ */
+function showsAnIdleBox(text: string): boolean {
+  const rows = text.split('\n');
+  const box = readBoxRows(rows);
+  return box !== undefined && !showsSpinner(rows, box);
+}
 
 /**
  * Tells whether the box shows a text, every run of whitespace left out:

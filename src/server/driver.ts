@@ -264,6 +264,76 @@ export interface RecordReadOptions {
   readonly channel?: { readonly server: string; readonly messages: readonly string[] };
 }
 
+/** What a reading of where the agent stands reads. */
+export interface StandingReadOptions {
+  /**
+   * The launch's time: only what the agent recorded at or after it tells
+   * where it stands (a resumed conversation's earlier turns do not). None
+   * reads the whole record.
+   */
+  readonly since?: string;
+  /** The app's channel as the cockpit declares it: a call of one is told with its message. */
+  readonly channel?: { readonly server: string; readonly messages: readonly string[] };
+}
+
+/** A call the agent made and recorded no result of yet. */
+export interface OpenCall {
+  /** The agent's id of the call. */
+  readonly ref: string;
+  /** The tool called. */
+  readonly tool: string;
+  /** What it was called with. */
+  readonly input: Readonly<Record<string, unknown>>;
+  /** When the agent recorded it. */
+  readonly at: string;
+  /** The app channel's message it calls, when it is a call of the channel. */
+  readonly channel?: string;
+}
+
+/**
+ * Where the agent stands by its own record, since a launch: nothing told
+ * yet; resting after a turn or a local command; or in a turn.
+ */
+export type AgentStanding =
+  | {
+      /** No entry since the launch tells a turn or a command. */
+      readonly kind: 'nothing';
+    }
+  | {
+      /**
+       * The last turn ended (its last text), failed (its error), or was
+       * interrupted (neither); or a local command ended after it, or with
+       * no turn.
+       */
+      readonly kind: 'resting';
+      /** When that end was recorded. */
+      readonly at: string;
+      /** The turn's last text, when it ended with one. */
+      readonly lastMessage?: string;
+      /** Why the turn failed, when it failed. */
+      readonly error?: TurnError;
+    }
+  | {
+      /** A prompt taken, by a person, the app or the agent itself, and no end after it. */
+      readonly kind: 'in-turn';
+      /** When the prompt was recorded. */
+      readonly at: string;
+      /** The prompt's text, while nothing else of the turn is recorded. */
+      readonly withdrawable?: string;
+      /** The calls of the turn with no result recorded, oldest first. */
+      readonly calls: readonly OpenCall[];
+    };
+
+/** Where the agent stands, read from its record, and where the reading stopped. */
+export interface RecordStanding {
+  /** Just past the last whole entry read: where a following of the record goes on; 0 with no record. */
+  readonly offset: number;
+  /** The background tasks started since the launch and not finished. */
+  readonly tasks: readonly BackgroundTask[];
+  /** Where the agent stands. */
+  readonly standing: AgentStanding;
+}
+
 /**
  * What a hook tells the core, in the cockpit's terms rather than the agent's.
  * The driver reports facts; the core decides the session's state from them
@@ -663,6 +733,12 @@ export interface FollowedConversation extends Conversation {
    * from where it stands, its past not told again.
    */
   readonly isNew: boolean;
+  /**
+   * Where to begin reading the record, whatever {@link isNew} says: where a
+   * reading of where the agent stands stopped, so that no entry is read
+   * twice or missed.
+   */
+  readonly from?: number;
 }
 
 /**
@@ -756,6 +832,18 @@ export interface ScreenStateSigns {
    * @returns `true` when the box holds the prompt withdrawn.
    */
   promptWithdrawn(text: string, prompt: string): boolean;
+  /**
+   * Tells that the agent waits for a prompt: its input box, with no sign
+   * above it that the agent works (the spinner's row, never the footer's
+   * hint); the box may hold a person's draft. Read only for a live session
+   * found as the cockpit starts, launched with no first prompt on the
+   * command line, whose agent recorded nothing since: no hook and no entry
+   * tells it is ready, its first hook having gone to the stopped server.
+   *
+   * @param text - The screen, row by row, as the terminal shows it.
+   * @returns `true` when the agent waits for a prompt.
+   */
+  readyForAPrompt(text: string): boolean;
 }
 
 /** A value JSON writes and reads back the same: what the cockpit keeps in its files. */
@@ -1193,4 +1281,18 @@ export interface Driver {
     conversation: Conversation,
     options?: RecordReadOptions,
   ): Promise<RecordReading | undefined>;
+  /**
+   * Reads where the agent of a live session stands by its own record, as
+   * the cockpit starts under it: the record is read whole, from its start
+   * (each call's tool and input are known), but only what was recorded at
+   * or after `since` tells the standing and the tasks. A compaction's
+   * boundary and the agent's bookkeeping change nothing.
+   *
+   * @param conversation - The conversation the session works in.
+   * @param options - The launch's time; the app's channel.
+   * @returns The standing, and the offset just past the last whole entry
+   * read; `nothing` at offset 0 when the agent keeps no record of it.
+   * @throws The file system's error, when the record exists but cannot be read.
+   */
+  readStanding(conversation: Conversation, options?: StandingReadOptions): Promise<RecordStanding>;
 }

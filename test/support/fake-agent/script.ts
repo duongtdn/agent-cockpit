@@ -42,6 +42,8 @@ const TERMINAL_ANSWERS: readonly string[] = ['esc', 'yes', 'amended-no'] satisfi
  * prompt, each ask in order, then `Stop` with the reply; its texts and its
  * reply are written to the transcript, each whole, after its asks. An ask that ends
  * the turn as an interruption leaves the rest of it unplayed, `Stop` too.
+ * With `holdAfterPrompt`, it waits for the test's release once the prompt
+ * is taken and recorded, as a model still at work, then plays the rest.
  */
 export interface TurnStep {
   readonly do: 'turn';
@@ -51,6 +53,8 @@ export interface TurnStep {
   readonly asks?: readonly AskedCall[];
   /** The texts it writes after its asks, each whole in one transcript entry; none by default. */
   readonly texts?: readonly string[];
+  /** Waits for the test's release once the prompt is taken; it goes on at once by default. */
+  readonly holdAfterPrompt?: boolean;
 }
 
 /** Take the launch's prompt, then work on it until killed: `UserPromptSubmit`, then nothing. */
@@ -58,7 +62,11 @@ export interface StayBusyStep {
   readonly do: 'stay-busy';
 }
 
-/** Wait until the test releases the agent ({@link release}), as a person who has not typed yet. */
+/**
+ * Wait until the test releases the agent ({@link release}): as a person who
+ * has not typed yet, or, before the step that takes the launch's prompt, as
+ * an agent that has not taken it yet.
+ */
 export interface HoldStep {
   readonly do: 'hold';
 }
@@ -71,7 +79,10 @@ export interface ExitStep {
 /** One thing the fake agent does, in the order of its script. */
 export type Step = TurnStep | StayBusyStep | HoldStep | ExitStep;
 
-/** The steps that take the launch's prompt: one at most, the first, and only with a prompt. */
+/**
+ * The steps that take the launch's prompt: one at most, only with a prompt,
+ * and only after nothing but holds.
+ */
 const PROMPT_TAKING: readonly string[] = ['turn', 'stay-busy'];
 
 /** The steps after which nothing more comes. */
@@ -85,7 +96,8 @@ const LAST: readonly string[] = ['stay-busy', 'exit'];
  * @returns The steps, in order.
  * @throws `SyntaxError` for what is no JSON; `Error`, naming the step, for
  * a step the fake agent does not play, a step that takes a prompt the
- * launch did not give or that is not the first, a launch's prompt no step
+ * launch did not give or that comes after a step other than a hold, a
+ * second step that takes a prompt, a launch's prompt no step
  * takes, and a step after `stay-busy` or `exit`. The fake agent has no
  * input box: the only prompt it takes is its launch's.
  */
@@ -109,9 +121,11 @@ export function parseScript(text: string, prompt: string | undefined): Step[] {
 function checkPromptTaking(steps: readonly Step[], prompt: string | undefined): void {
   const taking = steps.flatMap((step, index) => (PROMPT_TAKING.includes(step.do) ? [index] : []));
   const [first, second] = taking;
-  if (second !== undefined || (first !== undefined && first !== 0)) {
+  const afterOtherSteps =
+    first !== undefined && steps.slice(0, first).some((step) => step.do !== 'hold');
+  if (second !== undefined || afterOtherSteps) {
     throw new Error(
-      `step ${(second ?? first ?? 0) + 1} takes a prompt: only the first step can, the launch's`,
+      `step ${(second ?? first ?? 0) + 1} takes a prompt: only the launch's is taken, before any step but a hold`,
     );
   }
   if (first !== undefined && prompt === undefined) {
@@ -129,8 +143,10 @@ function isStep(step: unknown): step is Step {
   switch (candidate.do) {
     case 'turn':
       return (
-        hasOnly(candidate, ['do', 'reply', 'asks', 'texts']) &&
+        hasOnly(candidate, ['do', 'reply', 'asks', 'texts', 'holdAfterPrompt']) &&
         typeof candidate.reply === 'string' &&
+        (candidate.holdAfterPrompt === undefined ||
+          typeof candidate.holdAfterPrompt === 'boolean') &&
         (candidate.texts === undefined ||
           (Array.isArray(candidate.texts) &&
             candidate.texts.every((text) => typeof text === 'string'))) &&

@@ -1,6 +1,7 @@
 import type { DriverPart, LaunchChannel, LaunchCommand } from '../driver.js';
 import type { SessionEnvironment, TerminalSize } from '../session-host/session-host.js';
 import { SessionHostError } from '../session-host/session-host-error.js';
+import type { LaunchFile } from '../state/launch-files.js';
 import type { SessionLifecycle } from './session-lifecycle.js';
 import type { SessionsOptions } from './sessions.js';
 
@@ -32,6 +33,8 @@ export interface Launchable<E extends Launchable<E>> {
 export interface LaunchArguments {
   /** The prompt passed on the command line; none when it has none there. */
   readonly prompt: string | undefined;
+  /** Whether a first prompt is to be typed once the agent is ready, being too long for the command line. */
+  readonly typed?: boolean;
   /** Whether the conversation is resumed. */
   readonly resume?: boolean;
   /** The job's driver part, checked. */
@@ -80,8 +83,8 @@ export class Launches<E extends Launchable<E>> {
   }
 
   /**
-   * Puts a reserved session's agent on the host: the session is `live` once
-   * this settles. A launch that fails gives the key back to what it held
+   * Puts a reserved session's agent on the host, its launch file written
+   * first: the session is `live` once this settles. A launch that fails gives the key back to what it held
    * before: its ended session, or nothing.
    *
    * @param entry - The session, reserved.
@@ -119,6 +122,17 @@ export class Launches<E extends Launchable<E>> {
           ...(this.#options.channel === undefined ? {} : { channel: this.#options.channel }),
         }),
       );
+      // Before the host starts it: a session on the host always has its file, and its time
+      // comes before any entry its agent records.
+      await this.#options.folders.writeLaunch(entry.key, {
+        address: hooks,
+        conversationId: entry.conversationId,
+        directory: entry.directory,
+        prompt: firstPromptOf(launch),
+        launchedAt: new Date().toISOString(),
+        launchSettings: this.#options.driver.launchSettings(launch.part),
+        ...(command.channelDenied === undefined ? {} : { channelDenied: command.channelDenied }),
+      });
       await this.#options.host.start({
         name: entry.key,
         folder: entry.directory,
@@ -176,6 +190,12 @@ export class Launches<E extends Launchable<E>> {
     }
     if (listed) this.#options.notify();
   }
+}
+
+/** How a launch gives its first prompt, as its launch file says it. */
+function firstPromptOf(launch: LaunchArguments): LaunchFile['prompt'] {
+  if (launch.prompt !== undefined) return 'command-line';
+  return launch.typed === true ? 'typed' : 'none';
 }
 
 /**

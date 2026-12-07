@@ -238,4 +238,26 @@ describe("the Claude Code driver's watch of a transcript", () => {
     const from = (prompt as number) + bytesOf(PROMPT);
     await eventually(() => expect(reported).toEqual([begunAt(0), interruptedAt(from)]));
   });
+
+  it.each([
+    ['a conversation kept', false],
+    ['a conversation known to be new', true],
+  ])(
+    'begins where it is told to, whatever the record holds, in %s: where a reading of where the agent stands stopped',
+    async (_, isNew) => {
+      const [, , from] = write(MARKER, PROMPT, MARKER) as [number, number, number];
+      watch = followTranscript(
+        { configFolder, conversationId: CONVERSATION, directory: DIRECTORY, isNew, from },
+        (events) => reported.push(...events),
+      );
+      await watch.begun;
+
+      await eventually(() => expect(reported).toEqual([begunAt(from), interruptedAt(from)]));
+      const [appended] = write(MARKER) as [number];
+
+      await eventually(() =>
+        expect(reported).toEqual([begunAt(from), interruptedAt(from), interruptedAt(appended)]),
+      );
+    },
+  );
 });

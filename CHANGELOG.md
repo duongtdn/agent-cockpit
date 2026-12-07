@@ -602,6 +602,16 @@ Nothing is published yet.
   wire gains `/activity/history`. `examples/jobs-console` reads a card's
   history into its pane, and older pages on demand.
 - The client's `sessions.list()`: the sessions, once, as the server's.
+- Sessions left live by an earlier process of the app are taken back as the
+  cockpit starts: each launch keeps a launch file in its session's folder,
+  and `createCockpit` accepts each found session's token again, rebuilds
+  its state from the agent's record and screen (`idle`, `busy`, `waiting`
+  in the terminal, `starting`), takes in order what it told meanwhile,
+  records a launch that never settled, and resolves once each is listed.
+  A session whose agent reports elsewhere, or with no launch file, is ended
+  `unobservable`; one with neither file nor record is killed. The new code
+  `host-unavailable` fails `createCockpit` when tmux cannot list or end the
+  app's sessions.
 
 ### Not yet: refused or missing in this version
 
@@ -611,10 +621,6 @@ Nothing is published yet.
   `elicitations` and `channel`, and every job field but
   `id`, `title`, `description`, `args`, `key`, `prompt`, `driver`,
   `options`, `directory` and `fresh`, with `invalid-options`.
-- A key whose tmux session an earlier process of the app left cannot be run:
-  the run rejects with an error that is not a `CockpitError` (500 on the
-  wire, `unreachable` in the client). Such sessions are not listed as
-  live: a restarted server lists the recorded keys `ended`.
 - `createCockpit` checks the platform and tmux, not Node's version.
 - An ask pending when the server stops is not offered again after a
   restart: the agent keeps its dialog in the terminal. Nor is a channel

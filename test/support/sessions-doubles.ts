@@ -14,7 +14,9 @@ import type {
   JsonValue,
   Launch,
   LaunchCommand,
+  RecordStanding,
   ScreenReading,
+  StandingReadOptions,
   TypingOutcome,
   TypingTerminal,
 } from '../../src/server/driver.ts';
@@ -26,6 +28,7 @@ import type {
 } from '../../src/server/session-host/session-host.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import type { HookAccess, SessionFolders } from '../../src/server/sessions/sessions.ts';
+import type { LaunchFile } from '../../src/server/state/launch-files.ts';
 import type { RecordStore, UnitRecord } from '../../src/server/state/records.ts';
 import type { ChannelDenial } from '../../src/shared/channel.ts';
 import type { Issue } from '../../src/shared/cockpit-error.ts';
@@ -189,6 +192,8 @@ export interface FakeHost extends SessionHost {
   attachTerminals(name: string, count: number): void;
   /** Makes a session's screen show the text from now on: blank until then. */
   show(name: string, text: string): void;
+  /** Makes each read of a session's screen give the next of the texts, the last one kept from then on. */
+  showInTurn(name: string, texts: readonly string[]): void;
   /** Makes the session's screen read as scrolled back by a person, or not. */
   scrollBack(name: string, scrolled: boolean): void;
   /** Makes a session live, as one left by an earlier run. */
@@ -235,6 +240,7 @@ export function createFakeHost(): FakeHost {
     if (!live.has(name)) throw new SessionHostError('no-session', `${name} does not live.`);
   };
   const screens = new Map<string, string>();
+  const screensInTurn = new Map<string, string[]>();
   const scrolled = new Set<string>();
   let nextStart: { error?: unknown; gate?: Gate } = {};
   let nextList: Gate | undefined;
@@ -262,7 +268,15 @@ export function createFakeHost(): FakeHost {
     get screenReads() {
       return screenReads;
     },
-    show: (name, text) => void screens.set(name, text),
+    show: (name, text) => {
+      screensInTurn.delete(name);
+      screens.set(name, text);
+    },
+    showInTurn: (name, texts) => {
+      const [first, ...rest] = texts;
+      if (first !== undefined) screens.set(name, first);
+      screensInTurn.set(name, rest);
+    },
     scrollBack: (name, scrolledBack) =>
       void (scrolledBack ? scrolled.add(name) : scrolled.delete(name)),
     leave: (name) => void live.add(name),
@@ -352,8 +366,11 @@ export function createFakeHost(): FakeHost {
     async readScreen(name) {
       screenReads += 1;
       if (!live.has(name)) throw new SessionHostError('no-session', `${name} does not live.`);
+      const text = screens.get(name) ?? '';
+      const next = screensInTurn.get(name)?.shift();
+      if (next !== undefined) screens.set(name, next);
       return {
-        text: screens.get(name) ?? '',
+        text,
         cursor: { row: 0, column: 0 },
         inCopyMode: scrolled.has(name),
       };
@@ -774,7 +791,29 @@ export interface StubDriver extends Driver {
   readonly channelIssueCalls: { readonly server: string; readonly messages: readonly string[] }[];
   /** The denials of the channel each launch's command carries from now on; none by default. */
   channelDenied: readonly ChannelDenial[] | undefined;
+  /**
+   * What `readStanding` gives for each conversation, by its id: a standing,
+   * or an error it rejects with; nothing recorded, at offset 0, for any other.
+   */
+  readonly standings: Map<string, RecordStanding | Error>;
+  /** Every `readStanding` call, in order: the conversation and the options. */
+  readonly standingCalls: {
+    readonly conversation: Conversation;
+    readonly options: StandingReadOptions;
+  }[];
+  /**
+   * Makes the next `readStanding` of the conversation, or the next one of
+   * any with none named, wait until the test opens the gate it returns.
+   */
+  holdStanding(conversationId?: string): Gate;
 }
+
+/** The standing of an agent that recorded nothing, as a driver reads a missing record. */
+export const NOTHING_RECORDED: RecordStanding = {
+  offset: 0,
+  tasks: [],
+  standing: { kind: 'nothing' },
+};
 
 /** A conversation a stub driver follows: the test reports for it. */
 export interface Following {
@@ -802,19 +841,42 @@ export function createStubDriver(): StubDriver {
   const follows: Following[] = [];
   let nextLaunchError: unknown;
   let nextResume: Gate | undefined;
+  const standings = new Map<string, RecordStanding | Error>();
+  const standingCalls: StubDriver['standingCalls'] = [];
+  const heldStandings = new Map<string | undefined, Gate>();
   return {
+    ...DRIVER_DEFAULTS,
     launches,
+    standings,
+    standingCalls,
+    holdStanding(conversationId) {
+      const held = gate();
+      heldStandings.set(conversationId, held);
+      return held;
+    },
+    async readStanding(conversation, options = {}) {
+      standingCalls.push({ conversation, options });
+      const { conversationId } = conversation;
+      const held = heldStandings.get(conversationId) ?? heldStandings.get(undefined);
+      if (held !== undefined) {
+        heldStandings.delete(heldStandings.has(conversationId) ? conversationId : undefined);
+        await held.promise;
+      }
+      const given = standings.get(conversationId) ?? NOTHING_RECORDED;
+      if (given instanceof Error) throw given;
+      return given;
+    },
     resumeQuestions,
     follows,
     resumable: true,
     terminalKeys: [],
     silentStartCause: 'The stub agent sent no hook.',
-    ...DRIVER_DEFAULTS,
     readScreen: readStubScreen,
     screenStateSigns: {
       ...DRIVER_DEFAULTS.screenStateSigns,
       launchPanelClosed: (text) => text === 'input-box',
       promptWithdrawn: (text, prompt) => text === withdrawnScreen(prompt),
+      readyForAPrompt: (text) => text === 'input-box',
     },
     readInputBox: readStubInputBox,
     typePrompt: typeAsADriverDoes,
@@ -897,6 +959,8 @@ export function createStubDriver(): StubDriver {
 export interface RecordingHookAccess extends HookAccess {
   readonly granted: string[];
   readonly revoked: string[];
+  /** Every token accepted again, with its key, in order. */
+  readonly accepted: (readonly [key: string, token: string])[];
   /** The key's token now: its latest grant, revoked or not; `undefined` before any. */
   tokenOf(key: string): string | undefined;
   /** Every token granted to the key, in order. */
@@ -906,11 +970,18 @@ export interface RecordingHookAccess extends HookAccess {
 export function createRecordingHookAccess(url = 'http://127.0.0.1:4000'): RecordingHookAccess {
   const granted: string[] = [];
   const revoked: string[] = [];
+  const accepted: [string, string][] = [];
   const tokens = new Map<string, string[]>();
   const current = new Map<string, string>();
   return {
     granted,
     revoked,
+    accepted,
+    accept(key, token) {
+      accepted.push([key, token]);
+      tokens.set(key, [...(tokens.get(key) ?? []), token]);
+      current.set(key, token);
+    },
     grant(key) {
       granted.push(key);
       const ofKey = tokens.get(key) ?? [];
@@ -931,9 +1002,52 @@ export function createRecordingHookAccess(url = 'http://127.0.0.1:4000'): Record
   };
 }
 
-/** Session folders under a fixed root, created and deleted nowhere. */
-export function stubFolders(root = '/state/sessions'): SessionFolders {
-  return { prepare: async (key) => `${root}/${key}`, remove: async () => undefined };
+/**
+ * Session folders under a fixed root, created and deleted nowhere; each
+ * key's launch file kept in memory, deleted with its folder.
+ */
+export interface StubFolders extends SessionFolders {
+  /** The launch file of each key, as written. */
+  readonly launchFiles: Map<string, LaunchFile>;
+  /** The keys whose folder was removed, in order. */
+  readonly removed: string[];
+  /** Makes the next write of a launch file fail with the error. */
+  failNextWriteLaunch(error: unknown): void;
+  /** Makes every read of the key's launch file reject with the error. */
+  failReadLaunch(key: string, error: unknown): void;
+}
+
+export function stubFolders(root = '/state/sessions'): StubFolders {
+  const launchFiles = new Map<string, LaunchFile>();
+  const removed: string[] = [];
+  const readErrors = new Map<string, unknown>();
+  let nextWriteError: unknown;
+  return {
+    launchFiles,
+    removed,
+    failNextWriteLaunch(error) {
+      nextWriteError = error;
+    },
+    failReadLaunch(key, error) {
+      readErrors.set(key, error);
+    },
+    prepare: async (key) => `${root}/${key}`,
+    async remove(key) {
+      removed.push(key);
+      launchFiles.delete(key);
+    },
+    async writeLaunch(key, launch) {
+      const error = nextWriteError;
+      nextWriteError = undefined;
+      if (error !== undefined) throw error;
+      launchFiles.set(key, structuredClone(launch));
+    },
+    async readLaunch(key) {
+      if (readErrors.has(key)) throw readErrors.get(key);
+      const launch = launchFiles.get(key);
+      return launch === undefined ? undefined : structuredClone(launch);
+    },
+  };
 }
 
 /** A record store in memory: what was put, read back as a copy, in the order keys were first put. */

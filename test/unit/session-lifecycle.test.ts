@@ -12,6 +12,13 @@ function movedThrough(...phases: Phase[]): SessionLifecycle {
   return lifecycle;
 }
 
+/** A lifecycle of a session found live, moved through the phases given. */
+function adopted(...phases: Phase[]): SessionLifecycle {
+  const lifecycle = new SessionLifecycle('adopting');
+  for (const phase of phases) lifecycle.move(phase);
+  return lifecycle;
+}
+
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("a session's lifecycle", () => {
@@ -39,8 +46,30 @@ describe("a session's lifecycle", () => {
     expect(lifecycle.isLive).toBe(true);
   });
 
-  it('begins only in a phase the table names', () => {
+  it('begins only in a phase the table names: reserved for a launch, adopting for a session found live', () => {
     expect(() => new SessionLifecycle('live' as 'reserved')).toThrow(LifecycleMoveError);
+    expect(new SessionLifecycle('adopting').phase).toBe('adopting');
+  });
+
+  it('moves a session found live to live once rebuilt, or to going when it went meanwhile, and nowhere else', () => {
+    expect(adopted('live').phase).toBe('live');
+    expect(adopted('going').phase).toBe('going');
+    for (const to of ['launching', 'ending', 'killing', 'ended'] as const) {
+      const lifecycle = adopted();
+      expect(() => lifecycle.move(to)).toThrow(LifecycleMoveError);
+      expect(lifecycle.phase).toBe('adopting');
+    }
+  });
+
+  it('closes what a session found live opened when it goes before it is rebuilt', () => {
+    let closed = 0;
+    const lifecycle = new SessionLifecycle('adopting', () => {
+      closed += 1;
+    });
+
+    lifecycle.move('going');
+
+    expect(closed).toBe(1);
   });
 
   it('tells from its phase what the core may do with the session', () => {
@@ -55,6 +84,12 @@ describe("a session's lifecycle", () => {
     expect(at('launching', 'live', 'ending')).toEqual([true, true, false]);
     expect(at('launching', 'live', 'killing')).toEqual([true, false, false]);
     expect(at('launching', 'live', 'going')).toEqual([false, false, false]);
+    const adopting = adopted();
+    expect([adopting.isOnHost, adopting.isListened, adopting.takesInput]).toEqual([
+      true,
+      true,
+      false,
+    ]);
   });
 
   it('tells whether an end is under way: the cockpit ending the session, or its going from the host', () => {

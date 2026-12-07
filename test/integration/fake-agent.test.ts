@@ -13,6 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eventually } from '../support/eventually.ts';
 import {
   batchWhoseCalls,
   CANNOT_PLAY_STATUS,
@@ -280,6 +281,52 @@ describe('the fake agent', () => {
     );
   });
 
+  /** Waits for the run's `SessionStart`; fails with what it said if it ended first. */
+  async function started(agent: Run): Promise<void> {
+    const ended = agent.ended.then(({ status, errors }) => {
+      throw new Error(`the fake agent ended with ${status} before its SessionStart: ${errors}`);
+    });
+    ended.catch(() => {});
+    await Promise.race([receiver.next('SessionStart'), ended]);
+  }
+
+  it("holds before the turn that takes the launch's prompt, as an agent yet to take it: SessionStart, nothing until released, then the turn", async () => {
+    const agent = run({
+      script: [{ do: 'hold' }, { do: 'turn', reply: 'Explained.' }, { do: 'exit' }],
+      prompt: 'Explain a.ts',
+    });
+
+    await started(agent);
+    expect(postedEvents()).not.toContain('UserPromptSubmit');
+    expect(transcriptEntries(agent)).toEqual([]);
+    expect(agent.child.exitCode).toBeNull();
+
+    release(agent.folder);
+
+    expect((await agent.ended).status).toBe(0);
+    expect(postedEvents()).toEqual(['UserPromptSubmit', 'Stop', 'SessionEnd']);
+    expect(transcriptTexts(agent)).toEqual(['Explain a.ts', 'Explained.']);
+  });
+
+  it('holds a turn once its prompt is taken, as a model at work: UserPromptSubmit and its entry, nothing until released, then Stop and its entry', async () => {
+    const agent = run({
+      script: [{ do: 'turn', reply: 'Explained.', holdAfterPrompt: true }, { do: 'exit' }],
+      prompt: 'Explain a.ts',
+    });
+
+    await started(agent);
+    await receiver.next('UserPromptSubmit');
+    await eventually(() => expect(transcriptKinds(agent)).toEqual(['user']));
+    expect(postedEvents()).not.toContain('Stop');
+    expect(agent.child.exitCode).toBeNull();
+
+    release(agent.folder);
+
+    expect((await agent.ended).status).toBe(0);
+    expect(postedEvents()).toEqual(['UserPromptSubmit', 'Stop', 'SessionEnd']);
+    expect(transcriptKinds(agent)).toEqual(['user', 'assistant text', 'system stop_hook_summary']);
+  });
+
   describe('asks for a call', () => {
     /** What the run's payloads of the call carry: its turn's prompt id, and its PreToolUse's id. */
     function idsOf(agent: Run) {
@@ -530,6 +577,18 @@ describe('the fake agent', () => {
       expect((await receiver.next('PostToolBatch')).payload).toEqual(batchOfTheCall(agent, 'ran'));
       expect(postedEvents().slice(3)).toEqual(['PostToolUse', 'PostToolBatch', 'Stop']);
       expect(permission.isOpen()).toBe(true);
+    });
+
+    it('waits for the person in the terminal when the server drops the held connection, and goes on alive on their Yes', async () => {
+      const { agent, permission } = await asking(ASK_THEN_HOLD);
+
+      permission.drop();
+      answerInTerminal(agent.folder, 'yes');
+
+      await receiver.next('PostToolUse');
+      await receiver.next('Stop');
+      expect(postedEvents().slice(3)).toEqual(['PostToolUse', 'PostToolBatch', 'Stop']);
+      expect(agent.child.exitCode).toBeNull();
     });
 
     it("on the person's amended No, fires the PostToolBatch of a refused call, the connection left open, the turn going on", async () => {

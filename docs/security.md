@@ -246,6 +246,13 @@ the state folder (`agentPort` fixes it).
   it from then on, and each launch, a resume among them, mints a new one.
   The files that held it stay in the session's folder until the app
   removes the key (`remove`), which deletes the folder with them.
+- The session's launch file, in its folder, keeps the token too, readable by
+  the app's user alone, so that a restarted cockpit can accept it again for
+  the session it finds live: the agent keeps the address and the token it
+  was launched with. A launch file that is a symbolic link, no regular file
+  or another user's fails the start (`invalid-options`); a session whose
+  file is missing or names another address has no token accepted, and is
+  ended.
 - A hook the agent waits on for a permission is held open, with no reply,
   until the ask is settled; the connection carries nothing meanwhile. When
   the cockpit closes, every held hook is dropped.

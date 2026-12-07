@@ -39,6 +39,7 @@ import {
 } from './options.js';
 import { personsFolderIssues, personsStartUpFiles } from './persons-files.js';
 import { readRecord } from './record-reading.js';
+import { readStanding } from './record-standing.js';
 import { sandboxChecker } from './sandbox-check.js';
 import { readInputBox, readScreen, SCREEN_STATE_SIGNS } from './screen-reading.js';
 import { settingsDocument } from './settings-document.js';
@@ -294,9 +295,17 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     callRefOf,
     answerReply,
     follow: (conversation, report) =>
-      followTranscript({ ...lookupOf(conversation), isNew: conversation.isNew }, report).stop,
+      followTranscript(
+        {
+          ...lookupOf(conversation),
+          isNew: conversation.isNew,
+          ...(conversation.from === undefined ? {} : { from: conversation.from }),
+        },
+        report,
+      ).stop,
     canResume: (conversation) => keepsConversation(lookupOf(conversation)),
     readRecord: (conversation, options) => readRecord(lookupOf(conversation), options),
+    readStanding: (conversation, options) => readStanding(lookupOf(conversation), options),
   };
 }
 

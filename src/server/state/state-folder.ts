@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isSessionKey } from '../../shared/session.js';
 import { appFileName } from '../app-name.js';
 import type { SessionFolders } from '../sessions/sessions.js';
+import { readLaunchFile, writeLaunchFile } from './launch-files.js';
 import { openOwnFolder, type UntrustedStateError } from './own-files.js';
 import { openParentFolders, type ParentFolderOptions } from './parent-folders.js';
 
@@ -98,6 +99,8 @@ export async function openStateFolder(
         // `rm` deletes a link as a link, at the top as below it: nothing is followed out.
         await rm(sessionFolderOf(sessions, key), { recursive: true, force: true });
       },
+      writeLaunch: async (key, launch) => writeLaunchFile(sessionFolderOf(sessions, key), launch),
+      readLaunch: async (key) => readLaunchFile(sessionFolderOf(sessions, key)),
     },
   };
 }

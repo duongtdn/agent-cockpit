@@ -43,6 +43,12 @@ export interface CockpitErrorFields {
     /** What the cockpit needs. */
     required: string;
   };
+  /**
+   * The session host could not list or end the app's sessions as the
+   * cockpit started: it cannot know which of them it would keep. The
+   * host's error is the `cause`.
+   */
+  'host-unavailable': Record<never, never>;
   /** Another process of the app already runs a cockpit with sessions. */
   'cockpit-locked': {
     /**
