@@ -16,6 +16,7 @@ import type { ChannelDenial } from '../shared/channel.js';
 import { CockpitError, type Issue } from '../shared/cockpit-error.js';
 import type { KeyRule } from '../shared/wire.js';
 import { agentVersionReader } from './agent-version.js';
+import { askOfOpenCall } from './ask-reading.js';
 import { answerReply, INTERRUPT_REPLY } from './ask-replies.js';
 import { readChannelDenials } from './channel-denials.js';
 import { agentConfigFolder, keepsConversation, type TranscriptLookup } from './conversations.js';
@@ -306,6 +307,7 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     canResume: (conversation) => keepsConversation(lookupOf(conversation)),
     readRecord: (conversation, options) => readRecord(lookupOf(conversation), options),
     readStanding: (conversation, options) => readStanding(lookupOf(conversation), options),
+    askOfCall: askOfOpenCall,
   };
 }
 

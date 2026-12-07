@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { recordedPayload } from '../recorded-hooks.ts';
 import { CANNOT_PLAY_STATUS, createFakeAgent } from './agent.ts';
+import { type ChannelServer, parseChannelServer } from './channel-call.ts';
 import { type CommandLine, parseCommandLine } from './command-line.ts';
 import { createHookRunner } from './hook-runner.ts';
 import { type HookSettings, parseHookSettings } from './hook-settings.ts';
@@ -59,6 +60,14 @@ function hookSettingsOf(commandLine: CommandLine): HookSettings {
   }
 }
 
+/** The app channel's server, for a turn that calls it: read when the call is made. */
+function channelServerOf(commandLine: CommandLine): ChannelServer {
+  if (commandLine.mcpConfigFile === undefined) {
+    throw new Error('a channel call, and the launch gave no --mcp-config: it calls no channel');
+  }
+  return parseChannelServer(readFileSync(commandLine.mcpConfigFile, 'utf8'));
+}
+
 function scriptOf(cwd: string, prompt: string | undefined): Step[] {
   try {
     return readScript(cwd, prompt);
@@ -100,10 +109,13 @@ const agent = createFakeAgent({
   transcript: openTranscript(transcriptPath, sessionId),
   released: () => released(cwd),
   answeredInTerminal: (signal) => answeredInTerminal(cwd, signal),
+  channelServer: () => channelServerOf(commandLine),
   exit: (status) => process.exit(status),
 });
 
 // It takes no key and draws nothing: it lives until its script ends it, a signal or its terminal's end.
 setInterval(() => {}, 2 ** 31 - 1);
 process.on('SIGTERM', () => void agent.terminate().catch(cannotPlay));
+// Seen of Claude Code: its terminal gone (tmux's server killed), it ends as on SIGTERM.
+process.on('SIGHUP', () => void agent.terminate().catch(cannotPlay));
 agent.start().catch(cannotPlay);

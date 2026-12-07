@@ -1,4 +1,10 @@
-import type { AskContent, AskOfCall, DriverEvent, HookOutcome } from '../server/driver.js';
+import type {
+  AskContent,
+  AskOfCall,
+  DriverEvent,
+  HookOutcome,
+  OpenCall,
+} from '../server/driver.js';
 import type { AskingTask, Question, QuestionOption } from '../shared/ask.js';
 import {
   elicitationAnswered,
@@ -13,6 +19,9 @@ const QUESTION_TOOL = 'AskUserQuestion';
 
 /** The tool by which the agent asks a person to approve its plan. */
 const PLAN_TOOL = 'ExitPlanMode';
+
+/** How the agent names an MCP server's tools: `mcp__<server>__<tool>`. */
+const MCP_TOOL_PREFIX = 'mcp__';
 
 /**
  * The mode in which no `PermissionRequest` comes for a question: the
@@ -400,11 +409,29 @@ function toolCall(payload: Record<string, unknown>): ToolCall | undefined {
 }
 
 /**
+ * Describes the ask a call the agent recorded open waits on, as its
+ * `PermissionRequest` would have been read, with no reader's state: the
+ * hook that ends the call is then read as any call's the driver never saw
+ * asked.
+ *
+ * @param call - The open call, as the agent's record gives it.
+ * @returns The ask, stopped by keys, since no request is held for it;
+ * `undefined` for an MCP tool's call, which may wait on its server's form
+ * as well as on a permission, and the record tells neither, and for a
+ * question that cannot be read as one.
+ */
+export function askOfOpenCall({ ref, tool, input }: OpenCall): AskOfCall | undefined {
+  if (tool.startsWith(MCP_TOOL_PREFIX)) return undefined;
+  const content = askContentOf({ tool, input });
+  return content === undefined ? undefined : { ref, content, interrupt: 'keys' };
+}
+
+/**
  * What an ask about a call holds, by its tool: a question, a plan, or any
  * other tool's permission. None for a question whose input cannot be read
  * as one: the terminal alone shows it.
  */
-function askContentOf({ tool, input }: ToolCall): AskContent | undefined {
+function askContentOf({ tool, input }: Pick<ToolCall, 'tool' | 'input'>): AskContent | undefined {
   if (tool === QUESTION_TOOL) return questionContent(input);
   if (tool === PLAN_TOOL)
     return { kind: 'plan', plan: typeof input.plan === 'string' ? input.plan : '' };

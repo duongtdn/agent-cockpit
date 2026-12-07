@@ -210,10 +210,21 @@ export function createActivity({
     sources.set(key, heard);
   };
 
+  /**
+   * The conversation a key's events are told in before its mapping is
+   * made: the one its launch left, while the move is still to tell (a
+   * process that never told the key's earlier conversation, as after a
+   * restart), else its session's.
+   */
+  const firstToldIn = (key: string): string => {
+    const conversation = conversationOf(key) ?? '';
+    return beginnings.get(key)?.get(conversation)?.left ?? conversation;
+  };
+
   const mappingOf = (key: string): ActivityMapping => {
     const found = mappings.get(key);
     if (found !== undefined) return found;
-    const conversation = conversationOf(key) ?? '';
+    const conversation = firstToldIn(key);
     toldIn.set(key, conversation);
     const made = createActivityMapping({
       key,
@@ -319,8 +330,8 @@ export function createActivity({
    * in yet (the move to it still to tell), only once the move is told.
    */
   const readTo = (key: string, place: ReadPlace & { offset: number }): void => {
-    const current = toldIn.get(key);
-    if (current !== undefined && current !== '' && current !== place.conversation) {
+    const current = toldIn.get(key) ?? firstToldIn(key);
+    if (current !== '' && current !== place.conversation) {
       readsAhead.set(key, place);
     } else reading.set(key, place);
   };

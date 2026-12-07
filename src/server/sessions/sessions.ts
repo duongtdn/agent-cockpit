@@ -39,6 +39,8 @@ import {
   type HookRequest,
   type JsonValue,
   type LaunchChannel,
+  type OpenCall,
+  type RecordStanding,
   type ScreenReading,
   type TypingOutcome,
   TypingStoppedError,
@@ -47,11 +49,15 @@ import type { Attachment, SessionHost, TerminalSize } from '../session-host/sess
 import { SessionHostError } from '../session-host/session-host-error.js';
 import type { LaunchFile } from '../state/launch-files.js';
 import type { TerminalHold } from '../terminal-hold.js';
-import { fulfilledWithin, settlesBeforeAbort } from './abort-race.js';
+import { fulfilledWithin, pausedFor, settlesBeforeAbort } from './abort-race.js';
 import {
   type LaunchFacts,
+  type LostRequest,
+  RECORD_LAG_BOUND_MS,
+  RECORD_LAG_INTERVAL_MS,
   type Rebuilt,
   rebuiltCourse,
+  recordLags,
   type ScreenNeed,
   type ScreenSeen,
   screenNeeded,
@@ -69,6 +75,7 @@ import { LaunchPromptWatch } from './launch-prompt-watch.js';
 import type { FoundSession } from './live-sessions.js';
 import { LivenessWatch } from './liveness-watch.js';
 import { typingFailure, wrongState } from './refusals.js';
+import { requestIdOf } from './request-ids.js';
 import { SessionLifecycle } from './session-lifecycle.js';
 import {
   type AskPending,
@@ -100,6 +107,7 @@ import {
 import { SessionTypingTerminal } from './typing-terminal.js';
 import { WithdrawnWatch } from './withdrawn-watch.js';
 
+export { RECORD_LAG_BOUND_MS, RECORD_LAG_INTERVAL_MS } from './adoption.js';
 export { INPUT_BOX_BOUND_MS } from './input-box-wait.js';
 export { PROMPT_BOUND_MS } from './launch-prompt-watch.js';
 export { wrongState } from './refusals.js';
@@ -188,6 +196,30 @@ export interface SessionsChannel {
    * @param connection - The launch's connection.
    */
   closeConnection(connection: string): void;
+  /**
+   * Records a request of a session found live, pending when the earlier
+   * process stopped, as settled `lost`: its stream went with that process.
+   * The settlement is kept for the snapshot, told to the `settled`
+   * followers of its message and recorded; an answer to it is refused
+   * `already-settled`.
+   *
+   * @param key - The session's key.
+   * @param id - The request's id, made from the agent's call.
+   * @param message - The channel's message the call sent.
+   * @param at - When it was settled.
+   * @returns Whether it was settled: not when the session is gone, nor when
+   * this process holds a request of the id, open or settled, the call's
+   * request having reached it.
+   */
+  lostAtStart(key: string, id: string, message: string, at: string): boolean;
+}
+
+/** A session's launch as the channel reads it. */
+export interface ChannelLaunch {
+  /** The launch's connection. */
+  readonly connection: string;
+  /** The conversation the session works in. */
+  readonly conversationId: string;
 }
 
 /** Where a channel request opened: its session's key, and the background task that made it. */
@@ -631,6 +663,15 @@ export interface Sessions {
    */
   keyOfConnection(connection: string): string | undefined;
   /**
+   * The current launch of a session, as the channel makes a request's id
+   * from it and settles a request lost at start on it.
+   *
+   * @param key - The session's key.
+   * @returns Its launch's connection and the conversation it works in;
+   * `undefined` for a key with no session.
+   */
+  channelLaunchOf(key: string): ChannelLaunch | undefined;
+  /**
    * Takes back the app's sessions found live on the host as the cockpit
    * starts, left by an earlier process of the app. At once, before it
    * returns: each found session with a launch file or a record is held
@@ -782,6 +823,14 @@ interface Entry {
   readonly requests: Map<string, { readonly task?: AskingTask }>;
   /** The background tasks' calls started and not yet a request, by the agent's own id of the call. */
   readonly callTasks: Map<string, AskingTask>;
+  /**
+   * What a session found live had pending when the earlier process
+   * stopped, taken back as it went live, by the agent's own id of the
+   * call: an ask answerable in the terminal only, or a channel request
+   * settled lost. The call's end settles the one, and drops the other
+   * from the session's list, as no hook of the driver's ties it to them.
+   */
+  readonly takenBack: Map<string, TakenBack>;
   /** The rules that hide the channel from its agent, as its launch found them. */
   channelDenied?: readonly ChannelDenial[];
   /**
@@ -822,6 +871,13 @@ interface NewEntry
 type HeardWhileAdopting =
   | HeardHook
   | { readonly kind: 'request'; readonly id: string; readonly task?: AskingTask };
+
+/** An ask or a channel request a session found live had pending, taken back: see `Entry.takenBack`. */
+interface TakenBack {
+  readonly kind: 'ask' | 'request';
+  /** The ask's or the request's id. */
+  readonly id: string;
+}
 
 /** A hook a session being taken back sent, read. */
 interface HeardHook {
@@ -1599,7 +1655,7 @@ class SessionRegistry implements Sessions {
       settlements.push(...settled);
       course = courseSettled(
         course,
-        settled.map(({ id }) => id),
+        [...settled.map(({ id }) => id), ...lostRequestsLetGo(entry, course, event)],
         at,
       );
       if (event.type === 'asked-in-terminal' && this.#opensAsks(entry)) asked.push(event.ask);
@@ -1622,6 +1678,11 @@ class SessionRegistry implements Sessions {
   #settledBy(entry: Entry, course: SessionCourse, event: DriverEvent): Settlement[] {
     switch (event.type) {
       case 'call-finished':
+        return takeAsks(entry, (open) => open.ref === event.ref, 'terminal');
+      case 'call-ended':
+        // An ask taken back at start: the driver never saw it asked, and reads its end so.
+        if (entry.takenBack.get(event.ref)?.kind !== 'ask') return [];
+        entry.takenBack.delete(event.ref);
         return takeAsks(entry, (open) => open.ref === event.ref, 'terminal');
       case 'ask-settled': {
         const taken = takeAsks(entry, (open) => open.ref === event.ref, event.by);
@@ -1911,6 +1972,13 @@ class SessionRegistry implements Sessions {
     return this.#byConnection(connection)?.key;
   }
 
+  channelLaunchOf(key: string): ChannelLaunch | undefined {
+    const entry = this.#entries.get(key);
+    return entry === undefined
+      ? undefined
+      : { connection: entry.connection, conversationId: entry.conversationId };
+  }
+
   async adopt(found: readonly FoundSession[], listenerUrl: string): Promise<void> {
     const keys = found.map(({ key }) => key).join(', ');
     this.#refuseIfClosed(keys);
@@ -1963,20 +2031,42 @@ class SessionRegistry implements Sessions {
    * Nothing is done for one gone or closed meanwhile.
    */
   async #rebuild(entry: Entry, launch: LaunchFacts, since: string | undefined): Promise<void> {
-    const channel = this.#options.channel?.launch;
-    const read = await this.#options.driver
-      .readStanding(conversationOf(entry), {
-        ...(since === undefined ? {} : { since }),
-        ...(channel === undefined
-          ? {}
-          : { channel: { server: channel.server, messages: channel.messages } }),
-      })
-      // A record that cannot be read is no record: the session is observed by its hooks alone, as a launch.
-      .catch(() => undefined);
+    // A record that cannot be read is no record: the session is observed by its hooks alone, as a launch.
+    let read = await this.#readStanding(entry, since).catch(() => undefined);
     if (!this.#isAdopting(entry)) return;
-    const screen = await this.#screenSeen(entry.key, screenNeeded(read?.standing, launch));
+    let screen = await this.#screenSeen(entry.key, screenNeeded(read?.standing, launch));
+    // The agent records an asked call once its hook is answered or dropped, and some dialogs
+    // never: a dialog its record does not explain yet may be an ask whose call it is about to hold.
+    // Bounded by the clock, not by the pauses: each reading reads the whole record, which a long
+    // conversation makes slow.
+    const until = Date.now() + RECORD_LAG_BOUND_MS;
+    while (recordLags(read, screen) && Date.now() < until) {
+      if (!this.#isAdopting(entry)) return;
+      if (!(await pausedFor(RECORD_LAG_INTERVAL_MS, this.#closing.signal))) return;
+      if (!this.#isAdopting(entry)) return;
+      // A reading that fails says nothing of the record's growth: the last one stands.
+      const again = await this.#readStanding(entry, since).catch(() => undefined);
+      if (again === undefined) break;
+      read = again;
+      if (!this.#isAdopting(entry)) return;
+      const seen = await this.#screenSeen(entry.key, screenNeeded(read.standing, launch));
+      // A screen gone or scrolled back says nothing new: the session's going is the liveness
+      // watch's to tell, and the bound's end rebuilds it from what was last seen.
+      if (seen.seen !== 'unreadable') screen = seen;
+    }
     if (!this.#isAdopting(entry)) return;
     this.#goLive(entry, rebuiltCourse(entry.key, read, screen, launch), read?.offset);
+  }
+
+  /** Reads where the agent of a session being taken back stands, since its launch, with the app's channel. */
+  #readStanding(entry: Entry, since: string | undefined): Promise<RecordStanding> {
+    const channel = this.#options.channel?.launch;
+    return this.#options.driver.readStanding(conversationOf(entry), {
+      ...(since === undefined ? {} : { since }),
+      ...(channel === undefined
+        ? {}
+        : { channel: { server: channel.server, messages: channel.messages } }),
+    });
   }
 
   /** Whether the session is still being taken back: not gone, the core not closed. */
@@ -2018,7 +2108,8 @@ class SessionRegistry implements Sessions {
    * session takes it, its record followed from where the rebuild read it,
    * and the watch its course needs armed.
    */
-  #goLive(entry: Entry, { course, heard, watch }: Rebuilt, followFrom: number | undefined): void {
+  #goLive(entry: Entry, rebuilt: Rebuilt, followFrom: number | undefined): void {
+    const { heard, watch } = rebuilt;
     const kept = entry.heardWhileAdopting ?? [];
     delete entry.heardWhileAdopting;
     entry.lifecycle.move('live');
@@ -2028,6 +2119,7 @@ class SessionRegistry implements Sessions {
     // Told once, with what it heard meanwhile: a follower never sees it without a request
     // the channel already lists.
     this.#untold += 1;
+    const course = this.#courseTakenBack(entry, rebuilt, kept);
     try {
       this.#take(entry, course);
       for (const each of kept) this.#takeHeard(entry, each);
@@ -2040,6 +2132,84 @@ class SessionRegistry implements Sessions {
     // From the first hook on, the hooks tell: a hook it sent meanwhile ended its start-up, as at a
     // launch, and any hook ends the watch of a panel.
     if (!entry.heard) this.#watchRebuilt(entry, watch, dialogWaitedOn(course.session));
+  }
+
+  /**
+   * The rebuilt course with what the session had pending when the earlier
+   * process stopped taken back: the ask of the one call of its own open
+   * behind a dialog, opened answerable in the terminal only, since the
+   * call; each of the channel's requests, settled lost by the id made from
+   * its call and waited on. Each is kept by its call, for the call's end to
+   * settle. What reached this process of a call meanwhile, its hook's ask
+   * or its request, is the call's instead, taken as heard.
+   */
+  #courseTakenBack(
+    entry: Entry,
+    { course, reopen, lostRequests = [] }: Rebuilt,
+    kept: readonly HeardWhileAdopting[],
+  ): SessionCourse {
+    const { session } = course;
+    if (session.state !== 'waiting') return course;
+    const askHeard = reopen !== undefined && kept.some((heard) => opensAnAskOf(heard, reopen.ref));
+    // The wait in the terminal the rebuild listed for the call is the ask its hook opens.
+    let pending = askHeard
+      ? session.pending.filter((each) => !isBareTerminalWait(each))
+      : this.#askTakenBack(entry, session.pending, reopen);
+    for (const lost of lostRequests) {
+      const request = this.#requestLost(entry, lost, kept);
+      if (request !== undefined) pending = [...pending, { kind: 'request', id: request }];
+    }
+    // Nothing left to wait on, nothing heard meanwhile to list: the calls'
+    // requests reached this process and were settled, the turn goes on.
+    if (pending.length === 0 && !askHeard && !kept.some((heard) => heard.kind === 'request')) {
+      const { key } = session;
+      return {
+        ...course,
+        session: { key, state: 'busy', since: course.promptTakenAt ?? session.since },
+      };
+    }
+    return { ...course, session: { ...session, pending } };
+  }
+
+  /**
+   * The session's list with the ask of the call opened, answerable in the
+   * terminal only, since the call, in place of its bare wait in the
+   * terminal, and kept by the call; as it was for no call, or one the
+   * driver reads no ask of.
+   */
+  #askTakenBack(
+    entry: Entry,
+    pending: readonly Pending[],
+    call: OpenCall | undefined,
+  ): readonly Pending[] {
+    const ask = call === undefined ? undefined : this.#options.driver.askOfCall(call);
+    if (call === undefined || ask === undefined) return pending;
+    const answering = { answerable: 'terminal' } as const;
+    const { id } = this.#options.asks.open(entry.key, ask.content, answering, call.at);
+    entry.asks.set(id, openAskOf(ask, undefined));
+    entry.takenBack.set(call.ref, { kind: 'ask', id });
+    return pending.map((each) => (isBareTerminalWait(each) ? { kind: 'terminal', id } : each));
+  }
+
+  /**
+   * Settles lost the request of a channel call a session found live
+   * waits on, and lists it: its id, made from the call. None when the call
+   * reached this process while the session was taken back: its request,
+   * open or settled meanwhile, is the call's, taken as heard.
+   */
+  #requestLost(
+    entry: Entry,
+    { ref, message }: LostRequest,
+    kept: readonly HeardWhileAdopting[],
+  ): string | undefined {
+    const channel = this.#options.channel;
+    if (channel === undefined) return undefined;
+    const id = requestIdOf(entry.key, entry.conversationId, ref);
+    if (kept.some((heard) => heard.kind === 'request' && heard.id === id)) return undefined;
+    if (!channel.lostAtStart(entry.key, id, message, now())) return undefined;
+    entry.requests.set(id, {});
+    entry.takenBack.set(ref, { kind: 'request', id });
+    return id;
   }
 
   /** Takes what a session heard while it was taken back, as `receive` and `requestOpened` take it once it is live. */
@@ -2248,6 +2418,7 @@ class SessionRegistry implements Sessions {
       connection: randomUUID(),
       requests: new Map(),
       callTasks: new Map(),
+      takenBack: new Map(),
       ...(replaces === undefined ? {} : { replaces }),
     };
     return entry;
@@ -2471,7 +2642,16 @@ class SessionRegistry implements Sessions {
    * find it gone: each awaits the one end.
    */
   #gone(entry: Entry): Promise<void> {
-    if (entry.lifecycle.can('going')) this.#letGoTheHeardWhileAdopting(entry);
+    // Closed, the core tells nothing more: what is in tmux is no longer its to follow.
+    if (this.#closing.signal.aborted) return Promise.resolve();
+    if (entry.lifecycle.can('going')) {
+      this.#letGoTheHeardWhileAdopting(entry);
+      // Gone while the cockpit asked it to end, it ends for that reason, though the ask is let go
+      // (its interrupt failing, the core closing) before the end is told.
+      if (entry.endedBecause === undefined && entry.endAskedBecause !== undefined) {
+        entry.endedBecause = entry.endAskedBecause;
+      }
+    }
     return entry.lifecycle.go(async () => {
       // A kill still out acts on the key's name: a session launched before it settled could be the one it kills.
       await entry.killOut;
@@ -2574,6 +2754,51 @@ function endOf(entry: Entry): Pick<EndedSession, 'reason' | 'dialog'> {
   return declined.dialog === undefined
     ? { reason: 'declined' }
     : { reason: 'declined', dialog: declined.dialog };
+}
+
+/**
+ * The channel requests taken back at start that an event lets go of, each
+ * dropped from the session's list: the request of the call that ended, or
+ * every one as the turn ends or is interrupted. Their settlement, lost,
+ * was told as they were taken back.
+ */
+function lostRequestsLetGo(entry: Entry, course: SessionCourse, event: DriverEvent): string[] {
+  const ended =
+    event.type === 'call-ended'
+      ? [event.ref]
+      : endsTheTurnsCalls(course, event)
+        ? [...entry.takenBack.keys()]
+        : [];
+  const ids: string[] = [];
+  for (const ref of ended) {
+    const back = entry.takenBack.get(ref);
+    if (back === undefined) continue;
+    // The turn's end lets go of an ask taken back too: the asks' own rule settles it.
+    entry.takenBack.delete(ref);
+    if (back.kind !== 'request') continue;
+    entry.requests.delete(back.id);
+    ids.push(back.id);
+  }
+  return ids;
+}
+
+/** Whether a hook heard while a session was taken back opens an ask of the call: its ask, not closed meanwhile. */
+function opensAnAskOf(heard: HeardWhileAdopting, ref: string): boolean {
+  if (heard.kind !== 'hook' || heard.closed) return false;
+  return (
+    heard.ask?.ref === ref ||
+    heard.events.some((event) => event.type === 'asked-in-terminal' && event.ask.ref === ref)
+  );
+}
+
+/** Whether a session waits in the terminal on no ask: a dialog no hook told. */
+function isBareTerminalWait(pending: Pending): boolean {
+  return pending.kind === 'terminal' && pending.id === undefined && pending.dialog === undefined;
+}
+
+/** Whether an event ends every call of the session's own turn: the turn's end, or its interruption. */
+function endsTheTurnsCalls(course: SessionCourse, event: DriverEvent): boolean {
+  return event.type !== 'batch-ended' && asksSettledBy(course, event) !== undefined;
 }
 
 /** Removes the session's pending asks that `picked` chooses, to settle them. */

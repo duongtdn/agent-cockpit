@@ -261,6 +261,20 @@ export class OpenRequests {
     this.#answered(open, parsed.data);
   }
 
+  /**
+   * Holds a request no call of this registry opened as settled `lost`, so
+   * that an answer to it is refused `already-settled`. Nobody is told.
+   *
+   * @param id - The request's id.
+   * @returns `false`, holding nothing, when a request of that id is open:
+   * a live request is never settled by another's loss.
+   */
+  lost(id: string): boolean {
+    if (this.#open.has(id)) return false;
+    this.#remember(id, 'lost');
+    return true;
+  }
+
   /** The open requests' calls, in the order they opened. */
   pending(): readonly ChannelCall[] {
     return [...this.#open.values()].map(({ call }) => call);

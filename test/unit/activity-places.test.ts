@@ -191,4 +191,28 @@ describe('the place each live event keeps', () => {
       { conversation: 'c3', offset: 0, k: 0 },
     ]);
   });
+
+  it('of a launch that left a conversation this process never told, read before the move is: never back, the move told before anything of the new one', () => {
+    // A process started after the key's last session ended: it launches anew, its first facts the record's.
+    activity.close();
+    activity = createActivity({ session: () => undefined, conversationOf: () => 'c3', asks });
+    events = [];
+    activity.follow(KEY, (event) => events.push(event));
+    activity.beginning(KEY, 'c3', { left: C2, reason: 'fresh', at: '2026-12-03T09:59:00.000Z' });
+
+    tell({ type: 'record-begun', conversation: 'c3', from: 0 });
+    tell({ type: 'interrupted' });
+    tell({ type: 'conversation', conversationId: 'c3' });
+    asks.open(KEY, LIST, { answerable: 'app', handOff: () => 'written' });
+
+    expect(events.map(({ type, conversation }) => [type, conversation])).toEqual([
+      ['interrupted', C2],
+      ['conversation-began', 'c3'],
+      ['ask-opened', 'c3'],
+    ]);
+    expect(placesOf('conversation-began', 'ask-opened')).toEqual([
+      { conversation: 'c3', offset: CONVERSATION_HEAD, k: 0 },
+      { conversation: 'c3', offset: 0, k: 0 },
+    ]);
+  });
 });

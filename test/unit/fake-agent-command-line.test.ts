@@ -20,6 +20,7 @@ describe("the fake agent's command line, read as Claude Code's", () => {
       settingsFile: '/state/settings.json',
       permissionMode: 'acceptEdits',
       model: undefined,
+      mcpConfigFile: undefined,
       prompt: undefined,
     });
   });
@@ -46,6 +47,7 @@ describe("the fake agent's command line, read as Claude Code's", () => {
     ]);
 
     expect(line.prompt).toBe('--not an option');
+    expect(line.mcpConfigFile).toBe('/state/mcp.json');
   });
 
   it('reads a word after an option of several values as one more value, not as the prompt', () => {

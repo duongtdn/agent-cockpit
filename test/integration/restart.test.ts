@@ -28,14 +28,28 @@ import {
 import type { SessionHost } from '../../src/server/session-host/session-host.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
+import type { Ask, AskSettled } from '../../src/shared/ask.ts';
+import type { ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
 import { isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { writeAgentShim } from '../support/agent-shim.ts';
+import { HOUSE, UUID } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
+import { ofTheCall } from '../support/fake-agent/agent.ts';
 import { fakeAgentCommand } from '../support/fake-agent/launching.ts';
-import { answerInTerminal, release, type Step, writeScript } from '../support/fake-agent/script.ts';
+import {
+  type AskedCall,
+  answerInTerminal,
+  release,
+  type Step,
+  writeScript,
+} from '../support/fake-agent/script.ts';
 import { transcriptPathFor } from '../support/fake-agent/transcript.ts';
+import { firstStanding } from '../support/first-standing.ts';
+import { type NodeHttpApp, startNodeHttpApp } from '../support/node-http-app.ts';
+import { recordedPayload } from '../support/recorded-hooks.ts';
 import { screenFirst } from '../support/screen-first.ts';
+import { openedSocket } from '../support/wire-client.ts';
 
 /**
  * A restarted server: `createCockpit` again, on the state folder of a
@@ -97,7 +111,10 @@ interface App {
 }
 
 /** The options of an app of its own, in folders of its own; its tmux server shut down after the test. */
-function appOptions(driver: Driver = claudeCode()): Omit<App, 'cockpit'> {
+function appOptions(
+  driver: Driver = claudeCode(),
+  more: Partial<CockpitOptions> = {},
+): Omit<App, 'cockpit'> {
   made += 1;
   const name = `restart-${process.pid}-${made}`;
   const directory = join(root, `work-${made}`);
@@ -112,13 +129,14 @@ function appOptions(driver: Driver = claudeCode()): Omit<App, 'cockpit'> {
     jobs: [explain as unknown as Job],
     stateDirectory,
     port: APP_PORT,
+    ...more,
   };
   return { options, directory, stateDirectory, host };
 }
 
 /** Starts an app's cockpit; whichever cockpit it names last is closed after the test. */
-async function startApp(driver?: Driver): Promise<App> {
-  const app: App = { ...appOptions(driver), cockpit: undefined as unknown as Cockpit };
+async function startApp(driver?: Driver, more?: Partial<CockpitOptions>): Promise<App> {
+  const app: App = { ...appOptions(driver, more), cockpit: undefined as unknown as Cockpit };
   app.cockpit = await createCockpit(app.options);
   cleanups.push(() => app.cockpit.close());
   return app;
@@ -146,10 +164,10 @@ function inState<S extends Session['state']>(app: App, state: S, key = KEY) {
   });
 }
 
-/** Runs `explain` on `a` with a script; the run settles as it does, the test waits for states. */
-function runScript(app: App, script: readonly Step[]): Promise<unknown> {
+/** Runs `explain` on a file with a script; the run settles as it does, the test waits for states. */
+function runScript(app: App, script: readonly Step[], file = 'a'): Promise<unknown> {
   writeScript(app.directory, script);
-  const running = app.cockpit.run('explain', { file: 'a' });
+  const running = app.cockpit.run('explain', { file });
   // A run that never settled is cut by the close; the states are what the test reads.
   running.catch(() => {});
   return running;
@@ -230,6 +248,102 @@ function failureOf(operation: Promise<unknown>): Promise<unknown> {
   );
 }
 
+/** The asks of a key the cockpit holds pending now, as a follower is given them at once. */
+function pendingAsks(app: App, key = KEY): Ask[] {
+  const pending: Ask[] = [];
+  const stop = app.cockpit.asks.follow(key, (ask) => pending.push(ask));
+  stop();
+  return pending;
+}
+
+/** Waits until the key's session waits on the app's ask, and gives the ask. */
+function appsAsk(app: App, key = KEY): Promise<Ask> {
+  return eventually(() => {
+    const [ask] = pendingAsks(app, key);
+    expect(ask).toMatchObject({ answerable: 'app' });
+    expect(sessionOf(app, key)).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'ask', id: ask?.id }],
+    });
+    return ask as Ask;
+  });
+}
+
+/** The asks the cockpit named now settles from here on, as an app's handler is told them. */
+function settlementsOf(app: App): AskSettled[] {
+  const settled: AskSettled[] = [];
+  app.cockpit.asks.on('settled', (settlement) => settled.push(settlement));
+  return settled;
+}
+
+/** The pending things the key's waiting session lists. */
+function listedPending(app: App, key = KEY) {
+  const session = sessionOf(app, key);
+  expect(session?.state).toBe('waiting');
+  return (session as Extract<Session, { state: 'waiting' }>).pending;
+}
+
+/** The input of the question the contract suite recorded asked: its questions. */
+const QUESTION_INPUT = recordedPayload('PermissionRequest', ofTheCall('AskUserQuestion'))
+  .tool_input as Record<string, unknown>;
+
+/** A call asked in the session's turn, with its dialog drawn first, held for the app until the restart. */
+async function heldAcrossRestart(call: AskedCall) {
+  const app = await startApp(screenFirst(claudeCode(), 's8-permission-dialog', 'agent'));
+  void runScript(app, [{ do: 'turn', reply: REPLY, asks: [call] }]);
+  const asked = await appsAsk(app);
+  const conversation = sessionOf(app)?.record?.conversationId as string;
+  const callAt = await recordedAt(app, conversation, isCall);
+  await restart(app);
+  return { app, asked, callAt, settled: settlementsOf(app) };
+}
+
+/** The app's cockpit, served on a `node:http` app of the test's, the cockpit named last served. */
+async function servedApp(app: App): Promise<NodeHttpApp> {
+  const served = await startNodeHttpApp('127.0.0.1');
+  cleanups.push(() => served.close());
+  served.serve(app.cockpit);
+  return served;
+}
+
+/** The token the cockpit's link carries now. */
+function tokenOf(cockpit: Cockpit): string {
+  return new URL(cockpit.link('http://127.0.0.1:8765/')).hash.replace('#cockpit=', '');
+}
+
+/** Where the channel stands, as the wire's `/follow/channel` first says it to a page. */
+async function channelAtConnection(served: NodeHttpApp, app: App) {
+  const follower = await openedSocket(`${served.base.replace(/^http/, 'ws')}/follow/channel`, {
+    token: tokenOf(app.cockpit),
+  });
+  const first = await follower.next(() => true);
+  follower.socket.close();
+  await follower.closed;
+  return JSON.parse(String(first)) as {
+    type: string;
+    pending: unknown[];
+    settled: ChannelSettled[];
+  };
+}
+
+/** The app's channel, as a cockpit of {@link HOUSE} gives it. */
+function channelOf(app: App) {
+  return (app.cockpit as unknown as Cockpit<typeof HOUSE>).channel;
+}
+
+/** The call of the app's channel the scripts make. */
+const REVIEW = { message: 'awaitReview', input: { summary: 'Two floors.' } };
+
+/** Waits until the app's follow of `awaitReview` was given a request, and gives it. */
+async function requestFollowed(app: App): Promise<ChannelRequest> {
+  const requests: ChannelRequest[] = [];
+  channelOf(app).follow('awaitReview', (request) => requests.push(request));
+  return eventually(() => {
+    expect(requests).toHaveLength(1);
+    return requests[0] as ChannelRequest;
+  });
+}
+
 describe('a live session, after the server restarts on its state folder', () => {
   it('is `starting` when its agent has not taken the launch prompt yet; its record names the launch’s conversation, with no run; the prompt’s hooks reach the new server', async () => {
     const app = await startApp();
@@ -299,24 +413,226 @@ describe('a live session, after the server restarts on its state folder', () => 
     });
   });
 
-  it('is `waiting` in the terminal on an ask whose held hook the close dropped, its dialog on the screen; the person’s Yes then reaches the new server', async () => {
-    const app = await startApp(screenFirst(claudeCode(), 's8-permission-dialog', 'agent'));
-    const asks = [{ tool: 'Bash', input: { command: 'touch b.txt', description: 'Create b.txt' } }];
-    void runScript(app, [{ do: 'turn', reply: REPLY, asks }]);
-    const waiting = await eventually(() => {
-      const session = sessionOf(app);
-      expect(session).toMatchObject({ state: 'waiting', pending: [{ kind: 'ask' }] });
-      return session as Session;
+  it('is `waiting` in the terminal on a permission whose held hook the close dropped, taken back from the record by a new id, answerable in the terminal only, since its call’s entry; the person’s Yes settles it `terminal`, then `idle`', async () => {
+    const input = { command: 'touch b', description: 'Touch b' };
+    const { app, asked, callAt, settled } = await heldAcrossRestart({ tool: 'Bash', input });
+
+    const [taken] = pendingAsks(app);
+    expect(pendingAsks(app)).toEqual([
+      {
+        id: expect.any(String),
+        key: KEY,
+        kind: 'permission',
+        tool: 'Bash',
+        input,
+        description: 'Touch b',
+        answerable: 'terminal',
+        since: callAt,
+      },
+    ]);
+    expect(taken?.id).not.toBe(asked.id);
+    expect(listedPending(app)).toEqual([{ kind: 'terminal', id: taken?.id }]);
+    await expect(
+      app.cockpit.asks.answer(taken?.id as string, { allow: true }),
+    ).rejects.toMatchObject({ code: 'terminal-only' });
+    expect(sessionOf(app)?.state).toBe('waiting');
+    answerInTerminal(app.directory, 'yes');
+    await eventually(() => expect(settled).toEqual([{ id: taken?.id, key: KEY, by: 'terminal' }]));
+    expect(await inState(app, 'idle')).toMatchObject({ lastMessage: REPLY });
+  });
+
+  it('is `waiting` in the terminal on a question held across the restart, taken back with its questions; the person’s Esc settles it `cancelled` by the record’s interruption, then `idle`', async () => {
+    const { app, asked, callAt, settled } = await heldAcrossRestart({
+      tool: 'AskUserQuestion',
+      input: QUESTION_INPUT,
     });
-    await recordedAt(app, waiting.record?.conversationId as string, isCall);
+
+    const [taken] = pendingAsks(app);
+    expect(pendingAsks(app)).toEqual([
+      {
+        id: expect.any(String),
+        key: KEY,
+        kind: 'question',
+        questions: (asked as Extract<Ask, { kind: 'question' }>).questions,
+        answerable: 'terminal',
+        since: callAt,
+      },
+    ]);
+    expect(listedPending(app)).toEqual([{ kind: 'terminal', id: taken?.id }]);
+    answerInTerminal(app.directory, 'esc');
+    await eventually(() => expect(settled).toEqual([{ id: taken?.id, key: KEY, by: 'cancelled' }]));
+    expect(await inState(app, 'idle')).not.toHaveProperty('lastMessage');
+  });
+
+  it('is `waiting` in the terminal on a plan held across the restart, taken back with its plan; the person’s amended No ends the batch, settling it `terminal`, then `idle`', async () => {
+    const { app, callAt, settled } = await heldAcrossRestart({
+      tool: 'ExitPlanMode',
+      input: { plan: '# Plan' },
+    });
+
+    const [taken] = pendingAsks(app);
+    expect(pendingAsks(app)).toEqual([
+      {
+        id: expect.any(String),
+        key: KEY,
+        kind: 'plan',
+        plan: '# Plan',
+        answerable: 'terminal',
+        since: callAt,
+      },
+    ]);
+    answerInTerminal(app.directory, 'amended-no');
+    await eventually(() => expect(settled).toEqual([{ id: taken?.id, key: KEY, by: 'terminal' }]));
+    expect(await inState(app, 'idle')).toMatchObject({ lastMessage: REPLY });
+  });
+
+  it('is `waiting` on a channel request across two restarts, by the id the app was given, settled `lost` once by each new server and refused an answer; the person’s Esc then leaves it `idle`', async () => {
+    const app = await startApp(claudeCode(), { channel: HOUSE } as Partial<CockpitOptions>);
+    void runScript(app, [{ do: 'turn', reply: REPLY, channelCall: REVIEW }]);
+    const request = await requestFollowed(app);
+    expect(request.id).toMatch(UUID);
+    await eventually(() =>
+      expect(listedPending(app)).toEqual([{ kind: 'request', id: request.id }]),
+    );
+    await recordedAt(app, sessionOf(app)?.record?.conversationId as string, isCall);
+
+    for (let restarts = 1; restarts <= 2; restarts += 1) {
+      await restart(app);
+      const served = await servedApp(app);
+
+      expect(listedPending(app)).toEqual([{ kind: 'request', id: request.id }]);
+      const standing = await channelAtConnection(served, app);
+      expect(standing.pending).toEqual([]);
+      expect(standing.settled.filter((settled) => settled.id === request.id)).toEqual([
+        expect.objectContaining({ id: request.id, message: 'awaitReview', by: 'lost' }),
+      ]);
+      await expect(channelOf(app).respond(request.id, { approved: true })).rejects.toMatchObject({
+        code: 'already-settled',
+        by: 'lost',
+      });
+    }
+    answerInTerminal(app.directory, 'esc');
+    expect(await inState(app, 'idle')).not.toHaveProperty('pending');
+  });
+
+  it('is `waiting` on both an ask and a channel request held across the restart, each settled by its own end: the person’s Yes the ask at its PostToolUse, still waiting on the request; Esc then `idle`', async () => {
+    const app = await startApp(screenFirst(claudeCode(), 's8-permission-dialog', 'agent'), {
+      channel: HOUSE,
+    } as Partial<CockpitOptions>);
+    const call = { tool: 'Bash', input: { command: 'touch b', description: 'Touch b' } };
+    void runScript(app, [{ do: 'turn', reply: REPLY, channelCall: REVIEW, asks: [call] }]);
+    const request = await requestFollowed(app);
+    await eventually(() => {
+      const pending = listedPending(app);
+      expect(pending).toHaveLength(2);
+      expect(pending).toContainEqual({ kind: 'request', id: request.id });
+      expect(pending).toContainEqual({ kind: 'ask', id: pendingAsks(app)[0]?.id });
+    });
+    await recordedAt(app, sessionOf(app)?.record?.conversationId as string, isCall);
+
+    await restart(app);
+    const settled = settlementsOf(app);
+
+    const [taken] = pendingAsks(app);
+    expect(taken).toMatchObject({ kind: 'permission', tool: 'Bash', answerable: 'terminal' });
+    const pending = listedPending(app);
+    expect(pending).toHaveLength(2);
+    expect(pending).toContainEqual({ kind: 'terminal', id: taken?.id });
+    expect(pending).toContainEqual({ kind: 'request', id: request.id });
+    answerInTerminal(app.directory, 'yes');
+    await eventually(() => expect(settled).toEqual([{ id: taken?.id, key: KEY, by: 'terminal' }]));
+    await eventually(() =>
+      expect(listedPending(app)).toEqual([{ kind: 'request', id: request.id }]),
+    );
+    answerInTerminal(app.directory, 'esc');
+    expect(await inState(app, 'idle')).not.toHaveProperty('pending');
+  });
+
+  it('is `waiting` in the terminal with no ask when its dialog shows and the record never holds the call within the wait, since its prompt’s entry; the call recorded and the person’s Yes then end the turn', async () => {
+    const app = await startApp(screenFirst(claudeCode(), 's8-permission-dialog', 'agent'));
+    const call = { tool: 'Bash', input: { command: 'touch b', description: 'Touch b' } };
+    void runScript(app, [
+      { do: 'turn', reply: REPLY, asks: [{ ...call, recordWhenReleased: true }] },
+    ]);
+    await appsAsk(app);
+    const conversation = sessionOf(app)?.record?.conversationId as string;
+    const promptAt = await recordedAt(app, conversation, isPromptEntry);
 
     await restart(app);
 
-    expect(sessionOf(app)).toMatchObject({ state: 'waiting', pending: [{ kind: 'terminal' }] });
-    const [pending] = (sessionOf(app) as Extract<Session, { state: 'waiting' }>).pending;
-    expect(pending).not.toHaveProperty('id');
+    expect(sessionOf(app)).toMatchObject({ state: 'waiting', since: promptAt });
+    expect(listedPending(app)).toEqual([{ kind: 'terminal' }]);
+    expect(pendingAsks(app)).toEqual([]);
+    release(app.directory);
+    await recordedAt(app, conversation, isCall);
     answerInTerminal(app.directory, 'yes');
     expect(await inState(app, 'idle')).toMatchObject({ lastMessage: REPLY });
+  });
+
+  it('is `waiting` on the permission taken back when the record catches up with its dialog while the new server reads it again', async () => {
+    const driver = screenFirst(claudeCode(), 's8-permission-dialog', 'agent');
+    const app = await startApp(driver);
+    const input = { command: 'touch b', description: 'Touch b' };
+    void runScript(app, [
+      { do: 'turn', reply: REPLY, asks: [{ tool: 'Bash', input, recordWhenReleased: true }] },
+    ]);
+    await appsAsk(app);
+    const conversation = sessionOf(app)?.record?.conversationId as string;
+    await recordedAt(app, conversation, isPromptEntry);
+    const reading = firstStanding(driver);
+
+    const restarting = restart(app, { driver: reading.driver });
+    const first = await reading.read(conversation);
+    expect(first.standing).toMatchObject({ kind: 'in-turn', calls: [] });
+    release(app.directory);
+    await restarting;
+
+    const [taken] = pendingAsks(app);
+    expect(taken).toMatchObject({
+      kind: 'permission',
+      tool: 'Bash',
+      input,
+      answerable: 'terminal',
+    });
+    expect(listedPending(app)).toEqual([{ kind: 'terminal', id: taken?.id }]);
+    answerInTerminal(app.directory, 'yes');
+    expect(await inState(app, 'idle')).toMatchObject({ lastMessage: REPLY });
+  });
+
+  it('is `waiting` in the terminal, naming no dialog, when its screen shows a dialog and nothing is recorded since its launch', async () => {
+    const app = await startApp(screenFirst(claudeCode(), 's8-permission-dialog', 'wait'));
+    void runScript(app, []);
+    await inState(app, 'starting');
+    await eventually(async () =>
+      expect((await app.host.readScreen(KEY)).text).toContain('Do you want to proceed?'),
+    );
+
+    await restart(app);
+
+    expect(listedPending(app)).toEqual([{ kind: 'terminal' }]);
+  });
+});
+
+describe('live sessions whose tmux server is killed under a running server', () => {
+  it('are each ended `lost`, resumable, an ask of theirs settled `cancelled`, neither launched again; a run of another key then starts a new tmux server', async () => {
+    const app = await startApp();
+    void runScript(app, [{ do: 'turn', reply: REPLY }, { do: 'hold' }], 'a');
+    await inState(app, 'idle', 'explain-a');
+    const call = { tool: 'Bash', input: { command: 'touch b', description: 'Touch b' } };
+    void runScript(app, [{ do: 'turn', reply: REPLY, asks: [call] }], 'b');
+    const asked = await appsAsk(app, 'explain-b');
+    const settled = settlementsOf(app);
+
+    await app.host.shutDown();
+
+    for (const key of ['explain-a', 'explain-b']) {
+      expect(await inState(app, 'ended', key)).toMatchObject({ reason: 'lost', canResume: true });
+    }
+    expect(settled).toEqual([{ id: asked.id, key: 'explain-b', by: 'cancelled' }]);
+    expect(pendingAsks(app, 'explain-b')).toEqual([]);
+    void runScript(app, [{ do: 'turn', reply: REPLY }], 'c');
+    expect(await inState(app, 'idle', 'explain-c')).toMatchObject({ lastMessage: REPLY });
+    expect(await app.host.list()).toEqual(['explain-c']);
   });
 });
 

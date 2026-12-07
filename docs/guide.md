@@ -417,7 +417,12 @@ them), time, what it did (`started`, `resumed`, `sent`), why, and
 the conversation it acted in. A send is not in the history. Every listed
 session carries its `record`. A restarted server takes back every session
 it finds live in tmux, in the state its agent's record and screen tell, and
-lists every other recorded key `ended` (`lost`), ready to be resumed.
+lists every other recorded key `ended` (`lost`), ready to be resumed. What
+a session had pending is listed again: an ask is taken back, answerable in
+the terminal only (a page points the person there), and a channel request
+keeps the id the page holds and is settled `lost`, so a page following the
+channel drops it. A tmux server that dies under live sessions ends each
+`lost`.
 
 `createCockpit({ maxSessions })` caps the live sessions: at the cap a
 launch ends the `idle` session idle longest that has no background task, no

@@ -23,6 +23,28 @@ export interface AskedCall {
   readonly tool: string;
   /** The call's input, put into each payload in place of the recorded one. */
   readonly input: Readonly<Record<string, unknown>>;
+  /**
+   * Whether its `tool_use` entry waits for the test's release, the
+   * `PermissionRequest` posted and held meanwhile: a record that lags its
+   * hooks, as the agent's does for a moment. Written at once by default.
+   */
+  readonly recordWhenReleased?: boolean;
+}
+
+/**
+ * A call of the app's channel a turn makes before its asks: `PreToolUse` of
+ * `mcp__<server>__<message>` (the server the launch's `--mcp-config` names),
+ * its `tool_use` entry, then `tools/call` posted to the server's URL with
+ * its headers, `_meta` naming the call. The turn goes on to its asks
+ * without its answer, and ends only with it: a stream closed with no
+ * result changes nothing; `esc` in the terminal records the interruption
+ * and sends the call's cancellation, no hook.
+ */
+export interface ChannelCall {
+  /** The channel's message, as its declaration names it. */
+  readonly message: string;
+  /** The call's arguments. */
+  readonly input: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -55,6 +77,8 @@ export interface TurnStep {
   readonly texts?: readonly string[];
   /** Waits for the test's release once the prompt is taken; it goes on at once by default. */
   readonly holdAfterPrompt?: boolean;
+  /** The call of the app's channel it makes after its prompt, before its asks; none by default. */
+  readonly channelCall?: ChannelCall;
 }
 
 /** Take the launch's prompt, then work on it until killed: `UserPromptSubmit`, then nothing. */
@@ -143,8 +167,9 @@ function isStep(step: unknown): step is Step {
   switch (candidate.do) {
     case 'turn':
       return (
-        hasOnly(candidate, ['do', 'reply', 'asks', 'texts', 'holdAfterPrompt']) &&
+        hasOnly(candidate, ['do', 'reply', 'asks', 'texts', 'holdAfterPrompt', 'channelCall']) &&
         typeof candidate.reply === 'string' &&
+        (candidate.channelCall === undefined || isChannelCall(candidate.channelCall)) &&
         (candidate.holdAfterPrompt === undefined ||
           typeof candidate.holdAfterPrompt === 'boolean') &&
         (candidate.texts === undefined ||
@@ -165,8 +190,19 @@ function isStep(step: unknown): step is Step {
 function isAskedCall(call: unknown): call is AskedCall {
   const candidate = (call ?? {}) as Record<string, unknown>;
   return (
-    hasOnly(candidate, ['tool', 'input']) &&
+    hasOnly(candidate, ['tool', 'input', 'recordWhenReleased']) &&
     typeof candidate.tool === 'string' &&
+    isRecord(candidate.input) &&
+    (candidate.recordWhenReleased === undefined ||
+      typeof candidate.recordWhenReleased === 'boolean')
+  );
+}
+
+function isChannelCall(call: unknown): call is ChannelCall {
+  const candidate = (call ?? {}) as Record<string, unknown>;
+  return (
+    hasOnly(candidate, ['message', 'input']) &&
+    typeof candidate.message === 'string' &&
     isRecord(candidate.input)
   );
 }

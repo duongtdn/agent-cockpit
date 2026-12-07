@@ -167,9 +167,13 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   before the cockpit starts it: the command must resolve to the shim, and
   the driver's settings file is made read-only, then checked (a settings
   file passes only when nobody can write it). The shim drops every variable
-  of the launch but those a test names in `passedOn`, which then reach the
-  agent and are checked as the launch's: what the driver strips is seen
-  stripped at the agent (row 74). `startContractCockpit({ driver, shim,
+  of the launch but those the driver's command adds over the launch's own
+  environment (`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` among them; the
+  recipe's variables still win) and those a test names in `passedOn`,
+  which then reach the agent and are checked as the launch's: what the
+  driver strips is seen stripped at the agent (row 74). The shim's maker
+  takes the program it runs (the pinned binary by default), so that its
+  own test runs one that reports its environment. `startContractCockpit({ driver, shim,
   personsSettings, directory, appAddress, jobs, elicitations })` takes the driver's options
   (or a function of the run's folders, for a plugin's), the shim's
   `leftOutOfRecipe` (`onboarding`, `folder-trust`, `key-approval`: each a
@@ -373,11 +377,18 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   prompt withdrawable; 206 a tool running and a dialog no hook holds
   recorded alike, told apart on screen; 207 `/compact` held, the turn
   before's rest; 208 a resumed conversation read since its launch),
-  `restart` (200, 201, 209, 210, through the cockpit harness's `restart()`:
-  200 a busy session's hooks reaching the new cockpit, then a send; 201 a
-  session launched with no prompt `idle`, then a run; 209 an ask held at
-  the close waiting in the terminal, answered there; 210 an interrupt of a
-  found `busy` session).
+  `restart` (200, 201, 209–214, through the cockpit harness's `restart()`,
+  which may wait for what the agent does as the old cockpit goes: 200 a busy session's hooks
+  reaching the new cockpit, then a send; 201 a session launched with no
+  prompt `idle`, then a run; 209 a permission held at the close taken back
+  from the record by a new id, answerable in the terminal only, settled
+  `terminal` at its `PostToolUse`; 210 an interrupt of a found `busy`
+  session; 211 a question taken back with its questions, an option chosen
+  in the terminal; 212 a plan taken back with its plan, Esc settling it
+  `cancelled` with no hook; 213 an MCP form held for the app, drawn before
+  the new cockpit starts: waiting in the terminal, no ask listed; 214 a channel request: waiting on the id
+  the app was given, settled `lost`, an answer refused, Esc ending the
+  wait).
 - **The rows of the pinned agent alone are tagged `agent`** (a file's
   `@module-tag agent`, or a test's `{ tags: ['agent'] }`): a row that
   starts the agent with `startContractAgent()` and runs no code of the
@@ -458,7 +469,18 @@ reply, its `texts` and reply written to the transcript first; with
 `holdAfterPrompt`, a wait for the test's `release` once the prompt is
 taken and recorded, as a model at work; each
 transcript entry written once its hook was posted, as the agent records
-a moment behind its hooks; each ask a tool and input: `PreToolUse`, then `PermissionRequest`
+a moment behind its hooks; with `channelCall` (a message and its input), a call
+of the app's channel after the prompt: `PreToolUse` of
+`mcp__<server>__<message>` (the server the launch's `--mcp-config` names),
+its entry, then `tools/call` posted to the server with its headers, `_meta`
+naming the call; the turn goes on to its asks, whose batch then never ends,
+and only `esc` in the terminal ends it (the interruption marker, the call's
+`notifications/cancelled`, no hook); a stream closed with no result changes
+nothing, and a result is refused (the agent's `PostToolUse` of its own
+channel call was never recorded); each call of a turn its own id; each ask
+a tool and input, its entry written once its `PreToolUse` was posted, or,
+with `recordWhenReleased`, only on the test's `release`, as a record that
+lags its hooks: `PreToolUse`, then `PermissionRequest`
 held for its reply — `allow` fires `PostToolUse` then `PostToolBatch`,
 `deny` the denied call's `PostToolBatch` (its message the call's result),
 `deny` with `interrupt` ends the turn with the transcript's interruption
@@ -470,8 +492,9 @@ of the turn carries its prompt's id),
 `stay-busy` (`UserPromptSubmit`, then nothing until killed), `hold` (until
 the test's `release`; holds may come before the step that takes the launch's
 prompt, as an agent yet to take it), `exit` (`SessionEnd` with the reason of the agent's
-own exit, then status 0). On SIGTERM, as the cockpit ends a session, it
-fires `SessionEnd` (`other`) and exits with 143. It writes a transcript of
+own exit, then status 0). On SIGTERM, as the cockpit ends a session, and
+on SIGHUP, as when tmux's server dies under it, it fires `SessionEnd`
+(`other`) and exits with 143. It writes a transcript of
 what it played where the driver looks for one, so that an ended session
 can resume. Asked for anything else (a second prompt, `--resume`, a hook
 that fails), it says why on its error output and exits with status 70.

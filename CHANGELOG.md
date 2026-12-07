@@ -612,6 +612,19 @@ Nothing is published yet.
   `unobservable`; one with neither file nor record is killed. The new code
   `host-unavailable` fails `createCockpit` when tmux cannot list or end the
   app's sessions.
+- What a session taken back had pending when the server stopped is listed
+  again: an ask whose call of its own its record holds open behind a
+  dialog is taken back, a permission, a question or a plan of a new id,
+  `answerable: 'terminal'` (the app's answer refused `terminal-only`),
+  settled `terminal` once the call ends; an MCP form, a background task's
+  ask or a dialog over several calls is a wait in the terminal with no
+  ask. A channel request the agent was waiting on keeps its id, which is
+  now made from the agent's own id of the call, and is settled `lost`
+  (`ChannelSettled.by`, emitted from now on); the session waits on it until
+  the agent lets go of the call. A record that lags a dialog on screen is
+  read again for up to 2 s before the session is rebuilt.
+- The tmux server dying under live sessions ends each `lost`, its asks and
+  requests settled as at any end; the next launch starts a new server.
 
 ### Not yet: refused or missing in this version
 
@@ -622,9 +635,5 @@ Nothing is published yet.
   `id`, `title`, `description`, `args`, `key`, `prompt`, `driver`,
   `options`, `directory` and `fresh`, with `invalid-options`.
 - `createCockpit` checks the platform and tmux, not Node's version.
-- An ask pending when the server stops is not offered again after a
-  restart: the agent keeps its dialog in the terminal. Nor is a channel
-  request: the agent waits on its call until its own idle limit, and no
-  settlement `lost` is emitted yet.
 - A denial of the channel held in server-managed settings or an operating
   system's policy is not reported: no file the driver reads holds them.

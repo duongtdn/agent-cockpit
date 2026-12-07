@@ -88,7 +88,18 @@
  * session was taken back; (R-d) no key is written into a session being
  * taken back; (R-e) once drained, no session is still being taken back;
  * (R-f) a session whose agent reports to another address than the new
- * cockpit's, or that left no launch, ends `unobservable`.
+ * cockpit's, or that left no launch, ends `unobservable`; (R-g) a found
+ * session whose record holds one call of its own open behind a dialog
+ * lists one ask of it, answerable in the terminal only (none for an MCP
+ * tool's call), no call has two asks pending, and no ask taken back stays
+ * pending once its call ended in the record; (R-h) each of the channel's
+ * calls open in the record of a found session is settled `lost` by the new
+ * cockpit under the id the app was given, once per cockpit, no other
+ * request is, and every answer to it after is refused (`unknown-id` or
+ * `already-settled`); (R-i) a session lists a request settled `lost` only
+ * while its call is open in the record. The agent records its calls, the
+ * channel's among them, and their ends; its record may lag a dialog it
+ * shows, a reading then read again.
  *
  * A failure prints its seed, its path and the shrunk sequence with its
  * `replayPath`; run it again with `INTERLEAVINGS_SEED`, `INTERLEAVINGS_PATH`
@@ -103,11 +114,18 @@ import { type Activity, createActivity } from '../../src/server/activity/activit
 import { ACTIVITY_RECORD_WAIT_MS } from '../../src/server/activity/order.ts';
 import type { HeldHook } from '../../src/server/agent-listener/agent-listener.ts';
 import type { Asks } from '../../src/server/asks/asks.ts';
-import type { DriverEvent, RecordAnchor, RecordStanding } from '../../src/server/driver.ts';
+import type {
+  DriverEvent,
+  HookOutcome,
+  OpenCall,
+  RecordAnchor,
+  RecordStanding,
+} from '../../src/server/driver.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { ATTACH_INTERVAL_MS } from '../../src/server/sessions/attach-watch.ts';
 import type { JobRuns } from '../../src/server/sessions/job-runs.ts';
 import { type FoundSession, findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
+import { requestIdOf } from '../../src/server/sessions/request-ids.ts';
 import {
   createSessionChannels,
   type SessionChannels,
@@ -117,6 +135,7 @@ import {
   INPUT_BOX_BOUND_MS,
   LIVENESS_INTERVAL_MS,
   PROMPT_BOUND_MS,
+  RECORD_LAG_BOUND_MS,
   type Sessions,
   SessionsClosedError,
 } from '../../src/server/sessions/sessions.ts';
@@ -142,6 +161,7 @@ import {
   ASK_PATH,
   ASKED_IN_TERMINAL_PATH,
   askSettledPath,
+  CALL_ENDED_PATH,
   CALL_FINISHED_PATH,
   CONVERSATION_PATH,
   createFakeHolds,
@@ -199,6 +219,7 @@ const PAST_EVERY_BOUND_MS =
   TYPING_PATIENCE_MS +
   DRIVER_DEFAULTS.ending.boundMs +
   DRIVER_DEFAULTS.interrupting.boundMs +
+  RECORD_LAG_BOUND_MS +
   2 * LIVENESS_INTERVAL_MS;
 /** How long the drain lets time pass: every bound, for each of a few launches queued one after another. */
 const DRAIN_MS = 3 * PAST_EVERY_BOUND_MS;
@@ -335,6 +356,20 @@ interface MadeCall {
 /** The answers an app gives a request: one that fits, one that does not. */
 const REQUEST_ANSWERS = { fits: { approved: true }, misfit: { approved: 'yes' } } as const;
 
+/** What a cockpit's channel watch shares with the watches of the cockpits before and after it. */
+interface AcrossRestarts {
+  /** The next JSON-RPC id of an agent's call: no two calls share one, nor their own ids, whichever cockpit they reach. */
+  nextRpcId(): number;
+  /** The requests the app was told opened by the cockpits before this one: it may answer any. */
+  earlierRequests(): readonly string[];
+  /** Told each request the cockpit settles `lost`, as it is told. */
+  lostTold(settled: ChannelSettled): void;
+  /** Whether a cockpit, this one or one before, settled the request `lost`. */
+  settledLostEver(id: string): boolean;
+  /** Notes a breach of R-h. */
+  breach(what: string): void;
+}
+
 /**
  * The channel as the world drives it: the agent's calls made in memory, the
  * app's answers, and what the properties M1–M7 look at.
@@ -359,7 +394,7 @@ class ChannelWatch {
   readonly #closures = new Map<string, number>();
   /** The calls that must be refused 401 once the runtime read their token (M7). */
   readonly #mustBeRefused: { readonly made: MadeCall; readonly why: string }[] = [];
-  #nextRpcId = 0;
+  readonly #restarts: AcrossRestarts;
 
   /** Whether the cockpit closed: from then on nobody is told, and nothing is checked. */
   readonly #isClosed: () => boolean;
@@ -377,8 +412,10 @@ class ChannelWatch {
     isClosed: () => boolean,
     requestOpened: (key: string, ofATask: boolean) => void,
     breaches: string[],
+    restarts: AcrossRestarts,
   ) {
     this.breaches = breaches;
+    this.#restarts = restarts;
     this.#channels = channels;
     this.#hooks = hooks;
     this.#sessions = sessions;
@@ -402,13 +439,25 @@ class ChannelWatch {
     channels.follow(
       'awaitReview',
       () => {},
-      ({ id, by }) => {
+      (settled) => {
+        const { id, by } = settled;
         const told = (this.#settledTold.get(id) ?? 0) + 1;
         this.#settledTold.set(id, told);
         this.#settledBy.set(id, by);
         if (told > 1) this.breaches.push(`M3 told again ${id}`);
+        if (settled.by === 'lost') this.#restarts.lostTold(settled);
       },
     );
+  }
+
+  /** Whether the cockpit settled the request `lost`: one pending as the server before it stopped. */
+  settledLost(id: string): boolean {
+    return this.#settledBy.get(id) === 'lost';
+  }
+
+  /** How many calls the key's agent made of this cockpit. */
+  callsOf(key: string): number {
+    return this.#calls.filter((each) => each.key === key).length;
   }
 
   /** The requests of a key told opened and not yet told settled, in the order they opened. */
@@ -421,9 +470,13 @@ class ChannelWatch {
   /** Checks a session as it is told: M1, M2, M3. */
   seeSession(session: Session): void {
     if (this.#isClosed()) return;
+    // A request settled lost as the session was taken back stays listed while the agent waits on
+    // its call: R-i's, not the channel's open ones.
     const listed =
       session.state === 'waiting'
-        ? session.pending.flatMap((each) => (each.kind === 'request' ? [each.id ?? ''] : []))
+        ? session.pending.flatMap((each) =>
+            each.kind === 'request' && !this.settledLost(each.id ?? '') ? [each.id ?? ''] : [],
+          )
         : [];
     if (listed.length > 0 && this.#closed.has(session.key)) {
       this.breaches.push(`M1 ${session.key} lists [${listed}] on a closed channel`);
@@ -451,10 +504,10 @@ class ChannelWatch {
       readonly token?: string;
     },
     hear: (path: string) => void,
-  ): void {
+  ): MadeCall | undefined {
     const token = options.token ?? this.#hooks.tokenOf(key);
-    if (token === undefined) return;
-    const rpcId = ++this.#nextRpcId;
+    if (token === undefined) return undefined;
+    const rpcId = this.#restarts.nextRpcId();
     const ref = `ref-${rpcId}`;
     if (options.task !== undefined) hear(taskCallStartedPath(options.task, ref));
     const args =
@@ -469,7 +522,7 @@ class ChannelWatch {
       meta: { 'claudecode/toolUseId': ref },
       bodyHeld: options.held === true,
     });
-    this.#calls.push({
+    const made: MadeCall = {
       key,
       token,
       message,
@@ -479,7 +532,9 @@ class ChannelWatch {
       exchange,
       closuresBefore: this.#closures.get(key) ?? 0,
       held: options.held === true,
-    });
+    };
+    this.#calls.push(made);
+    return made;
   }
 
   /** A call with the key's previous launch's token: refused (M7). */
@@ -514,13 +569,13 @@ class ChannelWatch {
 
   /** The agent cancels one of the key's calls, drawn from every one it made. */
   cancel(key: string, pick: number): void {
-    const made = this.#pick(key, pick);
+    const made = this.pick(key, pick);
     if (made !== undefined) cancelInMemory(this.#channels.handle, made.token, made.rpcId);
   }
 
   /** The agent closes the connection of one of the key's calls. */
   closeConnection(key: string, pick: number): void {
-    this.#pick(key, pick)?.exchange.close();
+    this.pick(key, pick)?.exchange.close();
   }
 
   /**
@@ -547,25 +602,35 @@ class ChannelWatch {
   }
 
   /**
-   * The app answers a request: one drawn from every request id issued, or
-   * one never issued; checked as M4 says.
+   * The app answers a request: one drawn from every request id issued, by
+   * this cockpit or one before it, or one never issued; checked as M4 says.
    */
   respond(pick: number | 'unknown', given: keyof typeof REQUEST_ANSWERS): void {
+    const issuedEver = [
+      ...this.#opened.map((each) => each.id),
+      ...this.#restarts.earlierRequests(),
+    ];
     const id =
       pick === 'unknown'
         ? 'no-such-request'
-        : (this.#opened[pick % Math.max(this.#opened.length, 1)]?.id ?? 'no-such-request');
+        : (issuedEver[pick % Math.max(issuedEver.length, 1)] ?? 'no-such-request');
     const issued = this.#opened.some((each) => each.id === id);
     const settledBefore = this.#settledBy.get(id);
     const openBefore = issued && settledBefore === undefined;
+    const lost = this.#restarts.settledLostEver(id);
     this.#channels.respond(id, REQUEST_ANSWERS[given]).then(
       () => {
         if (settledBefore !== undefined)
           this.breaches.push(`M4 answer to ${id} settled ${settledBefore} taken`);
         if (given === 'misfit') this.breaches.push(`M4 misfit answer to ${id} taken`);
+        if (lost) this.#restarts.breach(`R-h answer to ${id} settled lost taken`);
       },
       (refused: unknown) => {
         if (this.#isClosed() && !(refused instanceof CockpitError)) return;
+        const refusedPlainly =
+          isCockpitError(refused, 'unknown-id') || isCockpitError(refused, 'already-settled');
+        if (lost && !refusedPlainly)
+          this.#restarts.breach(`R-h answer to ${id} settled lost refused ${String(refused)}`);
         const by = this.#settledBy.get(id);
         const fine =
           (isCockpitError(refused, 'already-settled') && by !== undefined && refused.by === by) ||
@@ -619,7 +684,13 @@ class ChannelWatch {
     }
   }
 
-  #pick(key: string, pick: number): MadeCall | undefined {
+  /** The requests the app was told opened, in order. */
+  openedIds(): string[] {
+    return this.#opened.map(({ id }) => id);
+  }
+
+  /** One of the key's calls, drawn from every one it made of this cockpit. */
+  pick(key: string, pick: number): MadeCall | undefined {
     const ofKey = this.#calls.filter((each) => each.key === key);
     return ofKey[pick % Math.max(ofKey.length, 1)];
   }
@@ -682,8 +753,10 @@ interface Adoption {
   readonly found: FoundSession;
   /** Whether its agent reports to another address than the cockpit's, or it left no launch: none of its hooks reaches it. */
   readonly unobservable: boolean;
-  /** The reading of its record the world gave, once given. */
+  /** The last reading of its record the cockpit was given, once given: a reading read again replaces it. */
   standing?: RecordStanding;
+  /** What its screen showed as that reading was given: the cockpit reads it next. */
+  screenAtReading?: Screen | undefined;
   /** Whether a hook or a channel call of its agent reached the cockpit while it was taken back. */
   heardMeanwhile: boolean;
   /** The prompts taken its agent told the cockpit while it was taken back, in order: `<turn>:<prompt>`. */
@@ -699,12 +772,27 @@ interface Adoption {
 /** An entry a world's agent wrote in its record, as a reading of where the agent stands sees it. */
 interface RecordedFact {
   readonly kind: 'prompt' | 'call' | 'result' | 'end' | 'marker';
-  /** When it was written, on the fake clock. */
+  /** When it was written, on the fake clock: a call the record lags carries its own time. */
   readonly at: string;
   /** A prompt's text. */
   readonly text?: string;
   /** A call's reference, or the reference of the call a result is of. */
   readonly ref?: string;
+  /** A call's tool: `Bash` for a permission, an MCP tool's for a form; none for the channel's. */
+  readonly tool?: string;
+  /** The channel's message a call of the channel calls. */
+  readonly channel?: string;
+}
+
+/** The tool of a call whose ask is an MCP server's form: an MCP tool's, as the record names it. */
+const FORM_TOOL = 'mcp__house-tools__pick_roof';
+
+/** What a session's screen shows, as a command or the agent's dialog last showed it. */
+type Screen = 'input-box' | 'dialog' | 'withdrawn' | 'blank' | 'ask-dialog';
+
+/** Whether a screen shows no input box: a dialog of the agent's, as a rebuild reads one. */
+function showsADialog(screen: Screen | undefined): boolean {
+  return screen === 'dialog' || screen === 'ask-dialog';
 }
 
 /** A reading of a found session's record held, for a command to give. */
@@ -736,7 +824,7 @@ function standingOf(
   const finished = new Set(after.flatMap((fact) => (fact.kind === 'result' ? [fact.ref] : [])));
   const calls = after.flatMap((fact) =>
     fact.kind === 'call' && fact.ref !== undefined && !finished.has(fact.ref)
-      ? [{ ref: fact.ref, tool: 'Bash', input: { command: `touch ${fact.ref}` }, at: fact.at }]
+      ? [openCallOf(fact, fact.ref)]
       : [],
   );
   const withdrawable =
@@ -748,17 +836,101 @@ function standingOf(
   };
 }
 
+/** A call recorded and open, as a driver reads it: its tool and input as the stub's asks name them. */
+function openCallOf(fact: RecordedFact, ref: string): OpenCall {
+  if (fact.channel !== undefined) {
+    return {
+      ref,
+      tool: `mcp__house__${fact.channel}`,
+      input: { summary: 'Two floors.' },
+      at: fact.at,
+      channel: fact.channel,
+    };
+  }
+  const tool = fact.tool ?? 'Bash';
+  const input =
+    tool === 'Bash' ? { command: `touch ${ref}` } : { message: `Which roof, for ${ref}?` };
+  return { ref, tool, input, at: fact.at };
+}
+
+/** The calls of the agent's own open in a reading, oldest first: the channel's waits on no person. */
+function ownCallsOf(standing: RecordStanding['standing']): readonly OpenCall[] {
+  return standing.kind === 'in-turn'
+    ? byTime(standing.calls.filter((call) => call.channel === undefined))
+    : [];
+}
+
+/** The channel's calls open in a reading, oldest first: the requests a rebuild settles lost. */
+function lostCallsOf(standing: RecordStanding['standing']): OpenCall[] {
+  return standing.kind === 'in-turn'
+    ? byTime(standing.calls.filter((call) => call.channel !== undefined))
+    : [];
+}
+
+/** The items, oldest first, those of one time in their order. */
+function byTime<T extends { readonly at: string }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
 /** A prompt taken, as R-b compares those kept and those told. */
 function promptTaken(event: DriverEvent): string[] {
   return event.type === 'prompt-taken' ? [`${event.turn ?? '-'}:${event.prompt ?? '-'}`] : [];
 }
 
-/** The states a found session's rebuilt course may be in, by where its agent stands. */
-function coursesOf({ standing }: RecordStanding): readonly Session['state'][] {
-  if (standing.kind === 'resting') return ['idle'];
-  if (standing.kind === 'in-turn')
-    return standing.calls.length === 0 ? ['busy'] : ['busy', 'waiting'];
+/**
+ * The states a found session's rebuilt course may be in, by where its
+ * agent stands and its screen: a dialog the record does not explain, or
+ * the channel's call, keeps it waiting.
+ */
+function coursesOf(
+  { standing }: RecordStanding,
+  screen: Screen | undefined,
+): readonly Session['state'][] {
+  if (standing.kind === 'resting') return showsADialog(screen) ? ['idle', 'waiting'] : ['idle'];
+  if (standing.kind === 'in-turn') {
+    const waits = showsADialog(screen) || lostCallsOf(standing).length > 0;
+    return waits ? ['waiting'] : ['busy'];
+  }
   return ['starting', 'idle', 'waiting'];
+}
+
+/**
+ * When a found session's rebuilt course is since, by where its agent
+ * stands and its screen: a turn's or a rest's time, or the oldest call it
+ * waits on; none where the reading does not tell it.
+ */
+function sinceOf(
+  standing: RecordStanding['standing'],
+  screen: Screen | undefined,
+): string | undefined {
+  if (standing.kind === 'resting') return standing.at;
+  if (standing.kind !== 'in-turn') return undefined;
+  const waitedOn = [
+    ...(showsADialog(screen) ? ownCallsOf(standing) : []),
+    ...lostCallsOf(standing),
+  ];
+  return byTime(waitedOn)[0]?.at ?? standing.at;
+}
+
+/** A call of the channel's the world's agent made, as its record follows it. */
+interface ChannelCallMade {
+  readonly key: string;
+  readonly made: MadeCall;
+  /** The conversation the agent recorded it in. */
+  readonly conversationId: string;
+  /** The cockpit it reached. */
+  readonly cockpit: Cockpit;
+  /** Whether the agent recorded its end. */
+  over: boolean;
+  /** Whether its cockpit closed under it: the agent waits on it still, unaware, until it gives it up. */
+  cut: boolean;
+}
+
+/** An ask a cockpit took back as a found session went live: its key, its call, the conversation recording it. */
+interface AskTakenBack {
+  readonly key: string;
+  readonly call: string;
+  readonly conversationId: string;
 }
 
 /** The core and the units of work on their doubles, and what the properties look at. */
@@ -785,12 +957,50 @@ class World {
   readonly #closedWhileAdopting = new Set<FakeHeldHook>();
   /** The keys a kill failed on since the last restart: their end may not be the one asked. */
   readonly #killFailed = new Set<string>();
+  /** The keys a kill failed on, until their next start: what their agent told while it was out went unheard. */
+  readonly #unheardInAKill = new Set<string>();
   /** The app's turns the records kept as a cockpit closed for a restart: told, or held untold. */
   readonly #appTurnsKeptAtARestart = new Set<string>();
   /** The asks left pending by a cockpit as it closed: settled by nobody, told to nobody. */
   readonly #asksOfAClosedCockpit = new Set<string>();
-  /** Each breach of R-a–R-f: `R-<x> <what>`. */
+  /** Each breach of R-a–R-i: `R-<x> <what>`. */
   readonly restartBreaches: string[] = [];
+  /** The own calls of the channel's the world's agents made, in order. */
+  readonly #channelCalls: ChannelCallMade[] = [];
+  /** How many calls of the channel's the agents made, whichever cockpit they reached. */
+  #rpcIds = 0;
+  /** The id of the request each call of the channel's opened, as a cockpit told the app, by the agent's id of the call. */
+  readonly #requestOfCall = new Map<string, string>();
+  /** The requests a cockpit settled lost, by id: the key, the call, the conversation recording it. */
+  readonly #lostRequests = new Map<string, AskTakenBack>();
+  /** The asks a cockpit took back as a found session went live, by id. */
+  readonly #takenBackAsks = new Map<string, AskTakenBack>();
+  /** The call whose ask the driver described as a found session goes live, until that ask opens. */
+  #reopening: string | undefined;
+  /** The calls whose asks the process of the cockpit open now read from their hooks. */
+  #asksRead = new Set<string>();
+  /** The calls whose asks a process before it read. */
+  readonly #asksReadBefore = new Set<string>();
+  /** Each key's calls whose dialog its agent shows in its terminal. */
+  readonly #dialogs = new Map<string, Set<string>>();
+  /** Each key's calls asked while its record lagged, with the conversation they go in: a later command writes them. */
+  readonly #lagging = new Map<
+    string,
+    { readonly conversationId: string; readonly fact: RecordedFact }[]
+  >();
+  /** Each conversation of a found session whose record the cockpit open now was given to read: its key and since when it counts. */
+  readonly #readingsGiven = new Map<
+    string,
+    { readonly key: string; readonly since: string | undefined }
+  >();
+  /**
+   * The interruptions recorded in each conversation of a session being
+   * taken back since its record was last read: its follow from that
+   * reading reads them.
+   */
+  readonly #markersUnread = new Map<string, number>();
+  /** A hook as the agent sent it, read with no process's memory: the world's own bookkeeping. */
+  readonly #readHookAsSent: StubDriver['readHook'];
   /** Each breach of M1–M7, by every cockpit's channel watch. */
   readonly channelBreaches: string[] = [];
   /** Every cockpit's channel watch, in order. */
@@ -928,8 +1138,8 @@ class World {
    * drawn back into the box by the interrupt's keys, read on screen.
    */
   readonly #restSeenInTheInterrupt = new Set<string>();
-  /** What each key's screen shows, as a command last showed it. */
-  readonly #shown = new Map<string, string>();
+  /** What each key's screen shows, as a command or its agent's dialog last showed it. */
+  readonly #shown = new Map<string, Screen>();
   /** The keys whose interrupt runs in the core and saw its session listed waiting on background tasks' asks alone. */
   readonly #tasksAloneSeen = new Set<string>();
   /**
@@ -1039,6 +1249,21 @@ class World {
       interrupting: { ...driver.interrupting, terminalAsk: { keys: TERMINAL_ASK_KEYS } },
     });
     driver.promptFitsLaunch = (prompt) => prompt.length <= COMMAND_LINE_LIMIT;
+    const readHook = driver.readHook.bind(driver);
+    this.#readHookAsSent = readHook;
+    driver.readHook = (request) => this.#readByTheProcess(readHook(request));
+    // A record read again reads what the agent wrote since: a found session's last reading.
+    const readStanding = driver.readStanding.bind(driver);
+    driver.readStanding = async (conversation, options) => {
+      const given = await readStanding(conversation, options);
+      return this.#readAgain(conversation.conversationId) ?? given;
+    };
+    const askOfCall = driver.askOfCall.bind(driver);
+    driver.askOfCall = (call) => {
+      const ask = askOfCall(call);
+      if (ask !== undefined) this.#reopening = call.ref;
+      return ask;
+    };
     // The driver's watch tells where its reading of the record began: where a reading of where
     // the agent stands stopped, or the file's size.
     const follow = driver.follow.bind(driver);
@@ -1054,6 +1279,7 @@ class World {
             from: conversation.from ?? this.#recordSize.get(conversation.conversationId) ?? 0,
           },
         ]);
+        this.#readTheMarkersUnread(conversation.conversationId, report);
       });
       return stop;
     };
@@ -1132,8 +1358,22 @@ class World {
         else this.#seeIdles(this.sessions.list().filter((session) => session.key === key));
       },
       this.channelBreaches,
+      {
+        nextRpcId: () => ++this.#rpcIds,
+        earlierRequests: () =>
+          this.#channelWatches
+            .filter((each) => each !== channel)
+            .flatMap((each) => each.openedIds()),
+        lostTold: (settled) => this.#lostTold(settled),
+        settledLostEver: (id) => this.#lostRequests.has(id),
+        breach: (what) => this.restartBreaches.push(what),
+      },
     );
     this.#channelWatches.push(channel);
+    channels.records((record) => {
+      if (record.type === 'call' && record.kind === 'request' && record.ref !== undefined)
+        this.#requestOfCall.set(record.ref, record.id);
+    });
     const activity = createActivity({
       session: (key) => cockpit.sessions.session(key),
       conversationOf: (key) => cockpit.sessions.conversationOf(key),
@@ -1282,6 +1522,7 @@ class World {
       this.#seeEnds(list);
       this.#seeIdles(list);
       for (const session of list) cockpit.channel.seeSession(session);
+      if (!cockpit.closed) this.#checkTheLostListed(list);
     });
     this.#watchTheAsks();
     this.#watchTheEndabilityCounts();
@@ -1326,6 +1567,11 @@ class World {
     for (const { gate } of this.#heldReadings.values()) gate.open();
     this.#heldReadings.clear();
     await vi.advanceTimersByTimeAsync(0);
+    // What the process gone read and was given dies with it.
+    this.#readingsGiven.clear();
+    this.#markersUnread.clear();
+    for (const ref of this.#asksRead) this.#asksReadBefore.add(ref);
+    this.#asksRead = new Set();
     this.#checkThePromptsKept(before);
     this.#forgetTheClosedCockpit(before);
     this.#restarts += 1;
@@ -1429,7 +1675,11 @@ class World {
     ]) {
       marks.clear();
     }
+    // Listed idle as a task asked, or its own turn over as its hooks told: what the closed
+    // cockpit knew, which the next one learns anew from the record.
     for (const marks of [
+      this.#idleBeneath,
+      this.#ownTurnOver,
       this.#stoppedByTheReply,
       this.#interruptsRunning,
       this.#idleSeen,
@@ -1437,6 +1687,7 @@ class World {
       this.#restSeenInTheInterrupt,
       this.#ending,
       this.#killFailed,
+      this.#unheardInAKill,
     ]) {
       marks.clear();
     }
@@ -1453,6 +1704,7 @@ class World {
     if (held === undefined) return;
     this.#heldReadings.delete(key);
     const { conversationId, since, gate } = held;
+    this.#readingsGiven.set(conversationId, { key, since });
     const standing = standingOf(
       this.#recorded.get(conversationId) ?? [],
       since,
@@ -1462,6 +1714,71 @@ class World {
     const adoption = this.#now.adoptions.get(key);
     if (adoption !== undefined) adoption.standing = standing;
     gate.open();
+  }
+
+  /**
+   * A reading of a found session's record, once its first was given: where
+   * its agent stands by what it wrote until now, the cockpit's last reading
+   * of it, with the screen it reads next. None for a record the world gave
+   * no reading of.
+   */
+  #readAgain(conversationId: string): RecordStanding | undefined {
+    const given = this.#readingsGiven.get(conversationId);
+    if (given === undefined) return undefined;
+    const standing = standingOf(
+      this.#recorded.get(conversationId) ?? [],
+      given.since,
+      this.#recordSize.get(conversationId) ?? 0,
+    );
+    const adoption = this.#now.adoptions.get(given.key);
+    if (adoption !== undefined) {
+      adoption.standing = standing;
+      // A screen of an agent gone says nothing new: the one last seen stands, none before any.
+      if (this.host.pidOf(given.key) !== undefined)
+        adoption.screenAtReading = this.#shown.get(given.key);
+    }
+    // The reading holds every interruption recorded so far: none is left for the follow.
+    this.#markersUnread.delete(conversationId);
+    return standing;
+  }
+
+  /** The interruptions a found session's follow reads, recorded after its last reading. */
+  #readTheMarkersUnread(conversationId: string, report: (events: DriverEvent[]) => void): void {
+    const unread = this.#markersUnread.get(conversationId) ?? 0;
+    const key = this.#readingsGiven.get(conversationId)?.key;
+    this.#markersUnread.delete(conversationId);
+    if (key === undefined) return;
+    for (let marker = 0; marker < unread; marker += 1) {
+      this.#hearing = 'marker';
+      try {
+        report([{ type: 'interrupted' }]);
+      } finally {
+        this.#hearing = undefined;
+      }
+      this.#ownTurnMoved(key, true);
+    }
+  }
+
+  /**
+   * A hook as the driver of the cockpit open now reads it: the asks it read
+   * are its own; a call whose ask only a process before it read ends as one
+   * it never saw asked (`call-ended`).
+   */
+  #readByTheProcess(outcome: HookOutcome): HookOutcome {
+    const asked = outcome.events.flatMap((event) =>
+      event.type === 'asked-in-terminal' ? [event.ask.ref] : [],
+    );
+    if (outcome.ask !== undefined) asked.push(outcome.ask.ref);
+    for (const ref of asked) this.#asksRead.add(ref);
+    const events = outcome.events.map(
+      (event): DriverEvent =>
+        event.type === 'call-finished' &&
+        this.#asksReadBefore.has(event.ref) &&
+        !this.#asksRead.has(event.ref)
+          ? { type: 'call-ended', ref: event.ref, outcome: 'done' }
+          : event,
+    );
+    return { ...outcome, events };
   }
 
   /** Does what the app does, once its cockpit opened: no app calls one before `createCockpit` resolves. */
@@ -1499,7 +1816,7 @@ class World {
     if (adoption === undefined || !this.#isAdopting(key)) return;
     adoption.heardMeanwhile = true;
     if (path === undefined) return;
-    const { events } = this.#driver.readHook({ key, path, body: {} });
+    const { events } = this.#readHookAsSent({ key, path, body: {} });
     adoption.promptsKept.push(...events.flatMap(promptTaken));
   }
 
@@ -1522,7 +1839,7 @@ class World {
       if (adoption === undefined) continue;
       if (adoption.firstTold === undefined) {
         adoption.firstTold = session;
-        this.#checkTheCourse(adoption, session);
+        this.#checkTheCourse(cockpit, adoption, session);
       }
       if (session.state !== 'ended' || adoption.endTold) continue;
       adoption.endTold = true;
@@ -1544,24 +1861,169 @@ class World {
    * reading rebuilds, from the reading's time, unless its agent was heard
    * meanwhile.
    */
-  #checkTheCourse({ standing, heardMeanwhile }: Adoption, session: Session): void {
+  #checkTheCourse(cockpit: Cockpit, adoption: Adoption, session: Session): void {
+    const { standing, heardMeanwhile, screenAtReading } = adoption;
     const { key, state } = session;
     const gone = state === 'ended' && this.host.pidOf(key) === undefined;
     if (standing === undefined) {
       if (!gone) this.restartBreaches.push(`R-a ${key} told ${state} before its reading`);
       return;
     }
+    if (state !== 'ended') this.#checkTheRequestLost(cockpit, adoption);
     if (heardMeanwhile || gone) return;
-    if (!coursesOf(standing).includes(state)) {
+    const courses = coursesOf(standing, screenAtReading);
+    if (!courses.includes(state)) {
       this.restartBreaches.push(
-        `R-a ${key} told ${state} for ${JSON.stringify(standing.standing)}`,
+        `R-a ${key} told ${state} for ${JSON.stringify(standing.standing)} at ${screenAtReading}`,
       );
       return;
     }
-    const at = standing.standing.kind === 'nothing' ? undefined : standing.standing.at;
-    const exact = coursesOf(standing).length === 1 && at !== undefined;
-    if (exact && session.since !== at) {
-      this.restartBreaches.push(`R-a ${key} ${state} since ${session.since}, its reading ${at}`);
+    const since = sinceOf(standing.standing, screenAtReading);
+    if (courses.length === 1 && since !== undefined && session.since !== since) {
+      this.restartBreaches.push(`R-a ${key} ${state} since ${session.since}, its reading ${since}`);
+    }
+    this.#checkTheAskTakenBack(cockpit, adoption, session);
+  }
+
+  /**
+   * Checks R-g on the first state told of a found session its agent was not
+   * heard meanwhile: one call of its own open behind a dialog is listed by
+   * one ask of it, answerable in the terminal only; an MCP tool's call, by
+   * a wait in the terminal with no ask.
+   */
+  #checkTheAskTakenBack(cockpit: Cockpit, adoption: Adoption, session: Session): void {
+    const { standing, screenAtReading } = adoption;
+    const [only, ...others] = standing === undefined ? [] : ownCallsOf(standing.standing);
+    if (!showsADialog(screenAtReading) || only === undefined || others.length > 0) return;
+    const { key } = session;
+    const terminal =
+      session.state === 'waiting' ? session.pending.filter((each) => each.kind === 'terminal') : [];
+    const listed = `${session.state} ${JSON.stringify(terminal)}`;
+    if (only.tool.startsWith('mcp__')) {
+      if (terminal.length !== 1 || terminal[0]?.id !== undefined)
+        this.restartBreaches.push(`R-g ${key} lists ${listed} for the form of ${only.ref}`);
+      return;
+    }
+    const ask = cockpit.asks.pending(key).find((each) => each.id === terminal[0]?.id);
+    if (
+      terminal.length !== 1 ||
+      ask === undefined ||
+      ask.answerable !== 'terminal' ||
+      refOf(ask) !== only.ref
+    ) {
+      this.restartBreaches.push(`R-g ${key} lists ${listed} for ${only.ref}`);
+    }
+  }
+
+  /**
+   * Checks R-h on a found session gone live: each of the channel's calls
+   * open by its last reading was settled lost by the id made from the call,
+   * unless a request of that id opened live in the new cockpit, pending or
+   * settled.
+   */
+  #checkTheRequestLost(cockpit: Cockpit, adoption: Adoption): void {
+    const { key, conversationId } = adoption.found;
+    if (adoption.standing === undefined || conversationId === undefined) return;
+    for (const lost of lostCallsOf(adoption.standing.standing)) {
+      const id = requestIdOf(key, conversationId, lost.ref);
+      const { pending, settled } = cockpit.channels.snapshot();
+      if (pending.some((each) => each.id === id)) continue;
+      // A request of that id opened live in this cockpit and settled meanwhile is the call's.
+      if (settled.some((each) => each.id === id && each.by !== 'lost')) continue;
+      if (!cockpit.channel.settledLost(id))
+        this.restartBreaches.push(`R-h ${key} ${lost.ref} open, ${id} not settled lost`);
+    }
+  }
+
+  /**
+   * Checks R-h on a settlement `lost` as the cockpit open now tells it: of
+   * one of the channel's calls open in its session's last reading, by the
+   * id the app was told for that call, if it was.
+   */
+  #lostTold({ id, session }: ChannelSettled): void {
+    const key = session?.key ?? '';
+    const adoption = this.#now.adoptions.get(key);
+    const conversationId = adoption?.found.conversationId;
+    const lost =
+      adoption?.standing === undefined || conversationId === undefined
+        ? undefined
+        : lostCallsOf(adoption.standing.standing).find(
+            (call) => requestIdOf(key, conversationId, call.ref) === id,
+          );
+    if (lost === undefined || conversationId === undefined) {
+      this.restartBreaches.push(`R-h ${key} ${id} settled lost, of no call open by its reading`);
+      return;
+    }
+    const told = this.#requestOfCall.get(lost.ref);
+    if (told !== undefined && told !== id)
+      this.restartBreaches.push(`R-h ${key} ${lost.ref} told as ${told}, settled lost as ${id}`);
+    this.#lostRequests.set(id, { key, call: lost.ref, conversationId });
+  }
+
+  /** Whether a call is open in a conversation's record: written, with no result of it and no end or interruption of its turn after it. */
+  #callOpenInTheRecord(conversationId: string, ref: string): boolean {
+    const facts = this.#recorded.get(conversationId) ?? [];
+    const at = facts.findIndex((fact) => fact.kind === 'call' && fact.ref === ref);
+    return (
+      at >= 0 &&
+      !facts
+        .slice(at + 1)
+        .some(
+          (fact) =>
+            fact.kind === 'end' ||
+            fact.kind === 'marker' ||
+            (fact.kind === 'result' && fact.ref === ref),
+        )
+    );
+  }
+
+  /**
+   * Whether what the key's agent recorded is not yet the cockpit's to
+   * know: its agent reports where the cockpit does not listen, its session
+   * ends, a kill that failed had it unheard meanwhile, or an interruption
+   * waits for its follow to read it.
+   */
+  #recordAhead(key: string, conversationId: string): boolean {
+    return (
+      this.#lostAgents.has(key) ||
+      this.#ending.has(key) ||
+      this.#unheardInAKill.has(key) ||
+      this.#gone.has(key) ||
+      this.#markersUnread.has(conversationId)
+    );
+  }
+
+  /** Checks R-i on a list the cockpit open now tells: a request settled lost is listed only while its call is open in the record. */
+  #checkTheLostListed(list: readonly Session[]): void {
+    for (const session of list) {
+      if (session.state !== 'waiting') continue;
+      for (const each of session.pending) {
+        const lost = each.kind === 'request' ? this.#lostRequests.get(each.id ?? '') : undefined;
+        if (lost === undefined || !this.channel.settledLost(each.id ?? '')) continue;
+        if (this.#recordAhead(lost.key, lost.conversationId)) continue;
+        if (!this.#callOpenInTheRecord(lost.conversationId, lost.call))
+          this.restartBreaches.push(`R-i ${lost.key} lists ${each.id}, its call ${lost.call} over`);
+      }
+    }
+  }
+
+  /**
+   * Checks R-g on the asks of the cockpit open now once a command ran (a
+   * session's list is told before the asks it settles): an ask taken back
+   * is pending only while its call is open in the record, and no call has
+   * two asks pending.
+   */
+  #checkTheAsksTakenBack(): void {
+    const asked = new Set<string>();
+    for (const ask of this.asks.pending('*')) {
+      const call = `${ask.key} ${refOf(ask)}`;
+      if (!this.#taskAsks.has(ask.id) && asked.has(call))
+        this.restartBreaches.push(`R-g ${call} has two asks pending`);
+      asked.add(call);
+      const back = this.#takenBackAsks.get(ask.id);
+      if (back === undefined || this.#recordAhead(back.key, back.conversationId)) continue;
+      if (!this.#callOpenInTheRecord(back.conversationId, back.call))
+        this.restartBreaches.push(`R-g ${back.key} ${ask.id} pending, its call ${back.call} over`);
     }
   }
 
@@ -1606,15 +2068,25 @@ class World {
   /** The agent of the key writes in its record, if it runs: in the conversation it works in. */
   #recordFact(key: string, fact: Omit<RecordedFact, 'at'>): void {
     const conversationId = this.#agentConversation.get(key);
-    if (this.host.pidOf(key) === undefined || conversationId === undefined) return;
+    if (conversationId !== undefined) {
+      this.#recordFactIn(key, conversationId, { ...fact, at: new Date().toISOString() });
+    }
+  }
+
+  /** The agent of the key writes in a conversation's record, if it runs. */
+  #recordFactIn(key: string, conversationId: string, fact: RecordedFact): void {
+    if (this.host.pidOf(key) === undefined) return;
     const recorded = this.#recorded.get(conversationId) ?? [];
-    recorded.push({ ...fact, at: new Date().toISOString() });
+    recorded.push(fact);
     this.#recorded.set(conversationId, recorded);
   }
 
-  /** What the key's agent records as it sends a hook: a prompt taken, a call's result, a turn's end. */
+  /**
+   * What the key's agent records as it sends a hook: a prompt taken, a
+   * call's result, a turn's end; and the dialogs it closes.
+   */
   #recordTheHook(key: string, path: string): void {
-    for (const event of this.#driver.readHook({ key, path, body: {} }).events) {
+    for (const event of this.#readHookAsSent({ key, path, body: {} }).events) {
       if (event.type === 'conversation') this.#agentConversation.set(key, event.conversationId);
       else if (event.type === 'prompt-taken') {
         this.#recordFact(key, {
@@ -1623,9 +2095,60 @@ class World {
         });
       } else if (event.type === 'turn-ended' || event.type === 'turn-failed') {
         this.#recordFact(key, { kind: 'end' });
-      } else if (event.type === 'call-finished')
+        this.#dialogsClosed(key);
+      } else if (event.type === 'call-finished' || event.type === 'call-ended') {
         this.#recordFact(key, { kind: 'result', ref: event.ref });
+        this.#dialogClosed(key, event.ref);
+      } else if (event.type === 'ask-settled') this.#dialogClosed(key, event.ref);
+      else if (event.type === 'batch-ended' && event.task === undefined) this.#dialogsClosed(key);
     }
+  }
+
+  /** The key's agent shows the dialog of a call in its terminal, if it runs. */
+  #showsItsDialog(key: string, call: string): void {
+    if (this.host.pidOf(key) === undefined) return;
+    this.#dialogs.set(key, (this.#dialogs.get(key) ?? new Set()).add(call));
+    this.#showTheDialogs(key);
+  }
+
+  /** The key's agent closes the dialog of a call: its end, or its answer in the terminal. */
+  #dialogClosed(key: string, call: string): void {
+    this.#dialogs.get(key)?.delete(call);
+    this.#showTheDialogs(key);
+  }
+
+  /** The key's agent closes every dialog of its turn: the turn ended, or was stopped. */
+  #dialogsClosed(key: string): void {
+    this.#dialogs.delete(key);
+    this.#showTheDialogs(key);
+  }
+
+  /** Shows a dialog over the key's input box while its agent shows one, the input box once none: another screen a command showed stands. */
+  #showTheDialogs(key: string): void {
+    const shown = this.#shown.get(key);
+    const asking = (this.#dialogs.get(key)?.size ?? 0) > 0;
+    if (asking && shown === 'input-box') this.show(key, 'ask-dialog');
+    else if (!asking && shown === 'ask-dialog') this.show(key, 'input-box');
+  }
+
+  /**
+   * The listener of a cockpit closing goes with it: each hook it held for
+   * an ask of a session's own is dropped, and the agent shows that ask's
+   * dialog in its terminal.
+   */
+  #dialogsOfTheHooksDropped(cockpit: Cockpit): void {
+    for (const ask of cockpit.asks.pending('*')) {
+      const call = refOf(ask);
+      if (!this.#taskAsks.has(ask.id) && this.#calls.get(ask.key)?.includes(call))
+        this.#showsItsDialog(ask.key, call);
+    }
+  }
+
+  /** The key's agent writes in its record, late, the calls it asked about while its record lagged. */
+  recordCatchesUp(key: string): void {
+    const lagging = this.#lagging.get(key) ?? [];
+    this.#lagging.delete(key);
+    for (const { conversationId, fact } of lagging) this.#recordFactIn(key, conversationId, fact);
   }
 
   /** A time just past the idle timeout: 1 ms when there is none. */
@@ -1646,12 +2169,13 @@ class World {
 
   /**
    * Shows a screen in a session: its input box, a start-up dialog, the
-   * last prompt passed withdrawn into the box by an early Esc, or nothing
-   * yet.
+   * last prompt passed withdrawn into the box by an early Esc, nothing
+   * yet, or the dialog of a call its agent asks about.
    */
-  show(key: string, screen: 'input-box' | 'dialog' | 'withdrawn' | 'blank'): void {
+  show(key: string, screen: Screen): void {
     this.#shown.set(key, screen);
     if (screen === 'blank') this.host.show(key, '');
+    else if (screen === 'ask-dialog') this.host.show(key, stubScreen('dialog'));
     else if (screen === 'withdrawn') {
       // A prompt shown withdrawn while an interrupt runs is read so: its own turn rests (I7).
       if (this.#interruptsRunning.has(key)) this.#restSeenInTheInterrupt.add(key);
@@ -1673,7 +2197,14 @@ class World {
     );
     // An agent that runs writes it whether or not a cockpit reads its record: a reading later sees it.
     this.#recordFact(key, { kind: 'marker' });
-    if (following === undefined) return;
+    this.#dialogsClosed(key);
+    if (following === undefined) {
+      // A session being taken back: its follow, from its last reading, reads it.
+      const found = this.#now.adoptions.get(key)?.found.conversationId;
+      if (found !== undefined && this.#isAdopting(key) && this.host.pidOf(key) !== undefined)
+        this.#markersUnread.set(found, (this.#markersUnread.get(found) ?? 0) + 1);
+      return;
+    }
     this.#sessionStarts(key);
     this.#hearing = 'marker';
     try {
@@ -2265,6 +2796,8 @@ class World {
 
   close(): void {
     const cockpit = this.#now;
+    this.#cutTheChannelCalls(cockpit);
+    this.#dialogsOfTheHooksDropped(cockpit);
     cockpit.closed = true;
     if (cockpit.units !== undefined) this.call('close', cockpit.units.close());
     cockpit.channels.close();
@@ -2280,12 +2813,80 @@ class World {
     if (task !== undefined && this.sessions.session(key)?.state === 'idle')
       this.#idleBeneath.add(key);
     this.#calledWhileAdopting(key);
-    this.channel.call(
+    const made = this.channel.call(
       key,
       'awaitReview',
       { ...(task === undefined ? {} : { task }), held },
       (path) => this.receive(key, path),
     );
+    // A task's calls are in its own record; the session's, in the conversation its agent works in.
+    const conversationId = this.#agentConversation.get(key);
+    if (made === undefined || task !== undefined || conversationId === undefined) return;
+    this.#recordFact(key, { kind: 'call', ref: made.ref, channel: made.message });
+    this.#channelCalls.push({
+      key,
+      made,
+      conversationId,
+      cockpit: this.#now,
+      over: false,
+      cut: false,
+    });
+  }
+
+  /**
+   * The agent hears the end of each call of the channel's the cockpit open
+   * now ended: answered, refused, or its stream ended by a cancel or a
+   * close of its connection.
+   */
+  seeTheChannelCallsEnd(): void {
+    for (const each of this.#channelCalls) {
+      if (each.over || each.cut || each.cockpit !== this.#now) continue;
+      const { status, ended } = each.made.exchange;
+      if (ended || (status !== undefined && status !== 200)) this.#channelCallEnded(each);
+    }
+  }
+
+  /** The agent records a call of the channel's ended, and its tool hook tells it. */
+  #channelCallEnded(each: ChannelCallMade): void {
+    each.over = true;
+    if (this.host.pidOf(each.key) !== undefined)
+      this.receive(each.key, `${CALL_ENDED_PATH}${each.made.ref}`);
+  }
+
+  /**
+   * A cockpit closes under the calls of the channel's still open on it:
+   * their streams end with no result, which the agent does not see; it
+   * waits on each still.
+   */
+  #cutTheChannelCalls(cockpit: Cockpit): void {
+    this.seeTheChannelCallsEnd();
+    for (const each of this.#channelCalls) {
+      if (each.cockpit === cockpit && !each.over) each.cut = true;
+    }
+  }
+
+  /**
+   * The agent cancels one of the key's calls of the channel's, or closes
+   * its connection: one of the cockpit open now, as the channel then
+   * settles it; or one it still waits on of a cockpit closed under it,
+   * which it gives up by its own limit, its tool hook telling the call
+   * ended.
+   */
+  giveUpACall(key: string, pick: number, closes: boolean): void {
+    const ofThisCockpit = this.channel.callsOf(key);
+    const cut = this.#channelCalls.filter((each) => each.key === key && each.cut && !each.over);
+    const at = pick % Math.max(ofThisCockpit + cut.length, 1);
+    const earlier = cut[at - ofThisCockpit];
+    if (earlier === undefined) {
+      const made = this.channel.pick(key, at);
+      if (closes) this.channel.closeConnection(key, at);
+      else this.channel.cancel(key, at);
+      const tracked = this.#channelCalls.find((each) => each.made === made && !each.over);
+      if (tracked !== undefined) this.#channelCallEnded(tracked);
+      return;
+    }
+    if (this.host.pidOf(key) === undefined) return;
+    this.#channelCallEnded(earlier);
   }
 
   /** The agent of the key publishes a notice, or calls with an input that does not fit. */
@@ -2334,13 +2935,15 @@ class World {
   /**
    * The agent asks about a new call: held for the app, on a request the
    * interrupt's reply stops or on one only keys stop, or in its terminal
-   * only.
+   * only, its record holding the call or lagging it.
    */
-  ask(key: string, way: 'held' | 'held-by-keys' | 'in-terminal' | 'elicited'): void {
+  ask(key: string, way: 'held' | 'held-by-keys' | 'in-terminal' | 'elicited' | 'lagging'): void {
     const call = `call-${[...this.#calls.values()].flat().length + 1}`;
     this.#calls.set(key, [...(this.#calls.get(key) ?? []), call]);
-    // The agent records its call before it asks about it.
-    this.#recordFact(key, { kind: 'call', ref: call });
+    const tool = way === 'elicited' ? FORM_TOOL : 'Bash';
+    // The agent records its call before it asks about it, or a moment after it shows its dialog.
+    if (way !== 'lagging') this.#recordFact(key, { kind: 'call', ref: call, tool });
+    else this.#lagBehind(key, { kind: 'call', ref: call, tool, at: new Date().toISOString() });
     // A held elicitation takes no reply: keys stop its turn.
     if (way === 'held-by-keys' || way === 'elicited') this.#callsByKeys.add(call);
     if (way === 'elicited') this.#elicitations.set(key, [...this.#elicitationsOf(key), call]);
@@ -2351,11 +2954,25 @@ class World {
       'held-by-keys': ASK_BY_KEYS_PATH,
       'in-terminal': ASKED_IN_TERMINAL_PATH,
       elicited: ELICITED_PATH,
+      lagging: ASKED_IN_TERMINAL_PATH,
     };
     this.receive(key, `${path[way]}${call}`);
     const hook = this.holds.held[held];
     if (hook !== undefined) this.#callOfHeld.set(hook, call);
     if (way === 'elicited') this.#checkTheHold(call, hook, this.asks.pending(key).length > opened);
+    // An ask held for the app shows no dialog until its hook is let go; a form let go at once does.
+    const inTheTerminal =
+      way === 'in-terminal' ||
+      way === 'lagging' ||
+      (way === 'elicited' && this.#elicitationsOption === 'terminal');
+    if (inTheTerminal) this.#showsItsDialog(key, call);
+  }
+
+  /** The key's agent will write an entry of its record late, in the conversation it works in now. */
+  #lagBehind(key: string, fact: RecordedFact): void {
+    const conversationId = this.#agentConversation.get(key);
+    if (this.host.pidOf(key) === undefined || conversationId === undefined) return;
+    this.#lagging.set(key, [...(this.#lagging.get(key) ?? []), { conversationId, fact }]);
   }
 
   /**
@@ -2560,6 +3177,11 @@ class World {
       (each) => each.end === 'open' && calls.has(this.#callOfHeld.get(each) ?? ''),
     );
     hook?.closeByAgent();
+    const call = hook === undefined ? undefined : this.#callOfHeld.get(hook);
+    if (call === undefined) return;
+    // The call refused: the agent records it so, and closes its dialog.
+    this.#recordFact(key, { kind: 'result', ref: call });
+    this.#dialogClosed(key, call);
   }
 
   /** The app answers the oldest pending ask of the key (or the last it opened, or an id never opened). */
@@ -2597,7 +3219,9 @@ class World {
     if (this.#lostAgents.has(key)) return;
     this.#heardWhileAdopting(key, path);
     if (
-      [ASK_SETTLED_PREFIX, CALL_FINISHED_PATH, TOOL_RAN_PATH].some((each) => path.startsWith(each))
+      [ASK_SETTLED_PREFIX, CALL_FINISHED_PATH, CALL_ENDED_PATH, TOOL_RAN_PATH].some((each) =>
+        path.startsWith(each),
+      )
     ) {
       this.#wordAt.set(key, Date.now());
     }
@@ -2633,6 +3257,8 @@ class World {
     this.checkTheRefusals();
     if (this.closed) return;
     this.#checkNoAskOfAHookClosed();
+    this.#checkTheLostListed(this.sessions.list());
+    this.#checkTheAsksTakenBack();
     for (const key of KEYS) {
       const session = this.sessions.session(key);
       const listed =
@@ -2736,6 +3362,11 @@ class World {
       if (this.#isAdopting(ask.key))
         this.restartBreaches.push(`R-a ${ask.key} ask opened meanwhile`);
       const call = refOf(ask);
+      if (call === this.#reopening) {
+        const conversationId = this.#now.adoptions.get(ask.key)?.found.conversationId ?? '';
+        this.#takenBackAsks.set(ask.id, { key: ask.key, call, conversationId });
+      }
+      this.#reopening = undefined;
       this.#askOfCall.set(call, ask.id);
       if (this.#taskOfCall.has(call) && !this.#taskAsks.has(ask.id)) {
         this.#taskAsks.add(ask.id);
@@ -2781,7 +3412,10 @@ class World {
 
   /** Marks the held hook of a call's ask as handed to the terminal. */
   #handOver(call: string): void {
-    for (const [hook, of] of this.#callOfHeld) if (of === call) this.#handedOver.add(hook);
+    // A hook the listener of a cockpit closed holds no more: an ask taken back since has none.
+    for (const [hook, of] of this.#callOfHeld) {
+      if (of === call && this.holds.held.includes(hook)) this.#handedOver.add(hook);
+    }
   }
 
   /**
@@ -2847,6 +3481,11 @@ class World {
       else this.#agentConversation.set(options.name, conversationId);
       this.#ending.delete(options.name);
       this.#gone.delete(options.name);
+      this.#unheardInAKill.delete(options.name);
+      // A new process of the agent: no dialog of the last one shown, nothing of it left to record.
+      this.#dialogs.delete(options.name);
+      this.#lagging.delete(options.name);
+      this.#showTheDialogs(options.name);
       this.#startedAt.set(options.name, Date.now());
       this.channel.reopenedFor(options.name);
       this.#ownTurnMoved(options.name, false);
@@ -2874,6 +3513,7 @@ class World {
         // A kill that failed leaves the session live: it takes keys again, its channel opens again.
         this.#ending.delete(name);
         this.#killFailed.add(name);
+        this.#unheardInAKill.add(name);
         this.channel.reopenedFor(name);
         throw error;
       }
@@ -3261,6 +3901,8 @@ function command(label: string, act: (world: World) => unknown): Command {
       await act(world);
       await vi.advanceTimersByTimeAsync(0);
       await world.letTheAppIn();
+      world.seeTheChannelCallsEnd();
+      await vi.advanceTimersByTimeAsync(0);
       world.checkTheAsks();
     },
     toString: () => label,
@@ -3382,6 +4024,35 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
   { weight: 1, arbitrary: fc.constant(command('restart', (world) => world.restart())) },
   {
     weight: 2,
+    arbitrary: fc
+      .tuple(
+        file,
+        fc.constantFrom(
+          'held',
+          'in-terminal',
+          'lagging',
+          'elicited',
+          'request',
+          'request-and-ask',
+          'two-asks',
+        ),
+      )
+      .map(([file, pending]) =>
+        command(`restart-in-a-turn ${file} ${pending}`, (world) => {
+          // What a server stopping in the middle of a turn leaves pending, as it often does.
+          const key = keyOf(file);
+          world.receive(key, turnPromptPath(world.nameTurn(key), world.lastPrompt.get(key) ?? ''));
+          if (pending === 'request' || pending === 'request-and-ask') world.request(key);
+          if (pending === 'request-and-ask' || pending === 'two-asks')
+            world.ask(key, 'in-terminal');
+          else if (pending !== 'request') world.ask(key, pending);
+          if (pending === 'two-asks') world.ask(key, 'held');
+          return world.restart();
+        }),
+      ),
+  },
+  {
+    weight: 2,
     arbitrary: file.map((file) =>
       command(`standing ${file}`, (world) => world.giveStanding(keyOf(file))),
     ),
@@ -3448,9 +4119,7 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
       .tuple(file, fc.nat({ max: 7 }), fc.boolean())
       .map(([file, pick, closes]) =>
         command(`${closes ? 'connection-closed' : 'cancel'} ${file} ${pick}`, (world) =>
-          closes
-            ? world.channel.closeConnection(keyOf(file), pick)
-            : world.channel.cancel(keyOf(file), pick),
+          world.giveUpACall(keyOf(file), pick, closes),
         ),
       ),
   },
@@ -3519,6 +4188,7 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           'asked',
           'asked-by-keys',
           'asked-in-terminal',
+          'asked-lagging',
           'asked-of-concurrent-calls',
           'elicited',
           'elicited-beside-permission',
@@ -3534,6 +4204,8 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           if (act === 'asked') world.ask(key, 'held');
           else if (act === 'asked-by-keys') world.ask(key, 'held-by-keys');
           else if (act === 'asked-in-terminal') world.ask(key, 'in-terminal');
+          // Its dialog on screen, its call not yet in its record: a reading then reads it again.
+          else if (act === 'asked-lagging') world.ask(key, 'lagging');
           else if (act === 'asked-of-concurrent-calls') {
             // Concurrent calls of one batch: held by either way, one in the terminal only, a form.
             world.ask(key, 'held');
@@ -3552,6 +4224,12 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           else world.receive(key, '/batch-ended');
         }),
       ),
+  },
+  {
+    weight: 1,
+    arbitrary: file.map((file) =>
+      command(`record-catches-up ${file}`, (world) => world.recordCatchesUp(keyOf(file))),
+    ),
   },
   {
     weight: 2,
@@ -3717,7 +4395,7 @@ afterEach(() => {
 
 describe('the sessions, whatever the order of what happens to them', () => {
   it(
-    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`',
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`, R-g one call of its own open behind a dialog listed by one ask of it answerable in the terminal only, no call with two asks, none taken back pending past its call’s end, R-h each of the channel’s calls open settled `lost` under the id the app was given, once per cockpit, no other, every answer to it refused, R-i a request settled `lost` listed only while its call is open',
     async () => {
       const { parameters, replayPath } = replay();
       await fc.assert(

@@ -105,6 +105,13 @@ describe('an ask opened', () => {
     expect(asks.open('k1', LIST, connection().answering).id).not.toBe(ask.id);
   });
 
+  it('keeps the time it is given as its own, for an ask taken back that opened before; the clock’s otherwise', () => {
+    const { asks } = registry();
+    const before = '2026-11-28T09:12:00.000Z';
+    expect(asks.open('k1', LIST, TERMINAL_ONLY, before).since).toBe(before);
+    expect(asks.open('k1', LIST, TERMINAL_ONLY).since).toBe(OPENED_AT);
+  });
+
   it('is pending in its key, in the order the asks opened', () => {
     const { asks } = registry();
     const first = asks.open('k1', LIST, connection().answering);

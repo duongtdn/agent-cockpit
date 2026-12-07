@@ -311,6 +311,22 @@ describe('a request', () => {
     expect(server.pending()).toEqual([told[0]?.[1]]);
   });
 
+  it('opens with the id its context gives, asked with the call as sent', async () => {
+    const asked: unknown[] = [];
+    const { base, told } = await serveChannel({
+      idOf: (call) => {
+        asked.push(call);
+        return 'id-of-context';
+      },
+    });
+
+    await sendCall(base, toolCall(3, 'awaitReview', { summary: 'two rooms' }, META));
+    await eventually(() => expect(told).toHaveLength(1));
+
+    expect(told[0]?.[1]).toMatchObject({ id: 'id-of-context' });
+    expect(asked).toEqual([{ connection: 'launch-1', message: 'awaitReview', meta: META }]);
+  });
+
   it.each([7, 'tok'])('sends progress with its own token while open: %j', async (progressToken) => {
     const { base } = await serveChannel();
 

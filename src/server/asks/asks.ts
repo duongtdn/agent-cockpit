@@ -117,15 +117,17 @@ export class Asks {
    * @param content - What the agent asks, as the driver read it: its input
    * frozen from now on.
    * @param answering - Who can answer it.
+   * @param since - When the agent asked it, for an ask taken back from its
+   * record after a restart; now by default.
    * @returns The ask, with its new id.
    */
-  open(key: string, content: AskContent, answering: Answering): Ask {
+  open(key: string, content: AskContent, answering: Answering, since?: string): Ask {
     const ask: Ask = deepFrozen({
       id: randomUUID(),
       key,
       ...content,
       answerable: answering.answerable,
-      since: this.#clock().toISOString(),
+      since: since ?? this.#clock().toISOString(),
     });
     this.#pending.set(ask.id, { ask, answering });
     this.#tellFollowers(ask);

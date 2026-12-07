@@ -8,6 +8,7 @@
  */
 
 export {
+  type ChannelCallOrigin,
   type ChannelServer,
   type ChannelServerOptions,
   createChannelServer,

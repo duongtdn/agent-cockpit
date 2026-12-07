@@ -26,6 +26,16 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 /** How often a request's progress is sent by default: a keep-alive the agent's client resets its idle limit on. */
 const PROGRESS_INTERVAL_MS = 15_000;
 
+/** A call whose input fits, as its id is asked for: where it came from and what it sent beside its arguments. */
+export interface ChannelCallOrigin {
+  /** The connection it came on, as `authenticate` gave it. */
+  readonly connection: string;
+  /** The message's name in the declaration. */
+  readonly message: string;
+  /** The call's `_meta` as received, frozen; `{}` when none. */
+  readonly meta: Readonly<Record<string, unknown>>;
+}
+
 /** What the runtime is given. */
 export interface ChannelServerOptions {
   /** The app's declaration, checked here. */
@@ -51,6 +61,12 @@ export interface ChannelServerOptions {
   readonly clock?: (() => Date) | undefined;
   /** The interval of a request's progress notifications, 15 s by default. */
   readonly progressIntervalMs?: number | undefined;
+  /**
+   * The id of a call whose input fits, a random UUID by default. It must
+   * give no id the runtime holds, open or settled: the runtime keeps one
+   * request by id.
+   */
+  readonly idOf?: ((call: ChannelCallOrigin) => string) | undefined;
 }
 
 /** The channel's runtime: its endpoint and its requests. */
@@ -72,6 +88,16 @@ export interface ChannelServer {
    * `ChannelClosedError` once closed.
    */
   respond(id: string, output: unknown): Promise<void>;
+  /**
+   * Holds a request this runtime never opened, pending in an earlier
+   * process of the app, as settled `lost`: an answer to its id is refused
+   * `already-settled` with `by: 'lost'`. No sink is told: the caller tells
+   * it.
+   *
+   * @param id - The request's id.
+   * @returns `false`, holding nothing, when a request of that id is open.
+   */
+  lost(id: string): boolean;
   /** The open requests' calls, in the order they opened. */
   pending(): readonly ChannelCall[];
   /**
@@ -109,10 +135,12 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     progressIntervalMs: options.progressIntervalMs ?? PROGRESS_INTERVAL_MS,
     told: sinks,
   });
-  const endpoint = new Endpoint({ ...options, channel, tools, clock, sinks, requests });
+  const idOf = options.idOf ?? (() => randomUUID());
+  const endpoint = new Endpoint({ ...options, channel, tools, clock, sinks, requests, idOf });
   return {
     handle: (request, response) => endpoint.handle(request, response),
     respond: (id, output) => requests.respond(id, output),
+    lost: (id) => requests.lost(id),
     pending: () => requests.pending(),
     closeConnection: (connection) => requests.closeConnection(connection),
     close: () => requests.close(),
@@ -128,6 +156,7 @@ interface EndpointContext {
   readonly clock: () => Date;
   readonly sinks: ChannelSinks;
   readonly requests: OpenRequests;
+  readonly idOf: (call: ChannelCallOrigin) => string;
 }
 
 /** A call of a declared message, its id and connection known. */
@@ -339,7 +368,11 @@ class Endpoint {
   /** A call whose input fits: a notice delivered, a request opened. */
   #take(call: DeclaredCall, stream: EventStream, input: unknown): void {
     const record: ChannelCall = deepFrozen({
-      id: randomUUID(),
+      id: this.#context.idOf({
+        connection: call.connection,
+        message: call.name,
+        meta: call.meta,
+      }),
       connection: call.connection,
       message: call.name,
       kind: call.message.kind,

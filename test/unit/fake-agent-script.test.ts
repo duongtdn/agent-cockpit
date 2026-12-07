@@ -45,6 +45,37 @@ describe("the fake agent's script", () => {
     expect(read(steps, 'Explain a.ts')).toEqual(steps);
   });
 
+  it("reads a turn that calls the app's channel on the way, a message and its input", () => {
+    const steps = [
+      {
+        do: 'turn',
+        reply: 'Reviewed.',
+        channelCall: { message: 'awaitReview', input: { summary: 'Two floors.' } },
+        asks: [{ tool: 'Bash', input: { command: 'touch a.txt', description: 'Create a.txt' } }],
+      },
+    ];
+
+    expect(read(steps, 'Ask for a review')).toEqual(steps);
+  });
+
+  it('reads an ask whose call is recorded only once the test releases it, as a record that lags its hooks', () => {
+    const steps = [
+      {
+        do: 'turn',
+        reply: 'Done.',
+        asks: [
+          {
+            tool: 'Bash',
+            input: { command: 'touch a.txt', description: 'Create a.txt' },
+            recordWhenReleased: true,
+          },
+        ],
+      },
+    ];
+
+    expect(read(steps, 'Make a.txt')).toEqual(steps);
+  });
+
   it('reads a launch with no prompt that only waits, or no script at all', () => {
     expect(read([{ do: 'hold' }, { do: 'exit' }])).toEqual([{ do: 'hold' }, { do: 'exit' }]);
     expect(read([])).toEqual([]);
@@ -74,6 +105,30 @@ describe("the fake agent's script", () => {
     [
       'an ask with a field of no use',
       [{ do: 'turn', reply: 'a', asks: [{ tool: 'Bash', input: {}, answer: 'allow' }] }],
+      'hi',
+      'step 1 cannot be played',
+    ],
+    [
+      'a channel call with no message',
+      [{ do: 'turn', reply: 'a', channelCall: { input: {} } }],
+      'hi',
+      'step 1 cannot be played',
+    ],
+    [
+      'a channel call whose input is no object',
+      [{ do: 'turn', reply: 'a', channelCall: { message: 'awaitReview', input: 'x' } }],
+      'hi',
+      'step 1 cannot be played',
+    ],
+    [
+      'a channel call with a field of no use',
+      [{ do: 'turn', reply: 'a', channelCall: { message: 'awaitReview', input: {}, id: 1 } }],
+      'hi',
+      'step 1 cannot be played',
+    ],
+    [
+      'an ask recorded when released that is no flag',
+      [{ do: 'turn', reply: 'a', asks: [{ tool: 'Bash', input: {}, recordWhenReleased: 'yes' }] }],
       'hi',
       'step 1 cannot be played',
     ],

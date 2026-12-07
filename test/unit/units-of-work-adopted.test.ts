@@ -160,10 +160,11 @@ const restingAt = (since: string): AgentStanding => ({
 });
 const resting = restingAt(ENTRY_AT);
 const inTurn: AgentStanding = { kind: 'in-turn', at: ENTRY_AT, calls: [] };
-const callOpen: AgentStanding = {
+/** A call open whose ask cannot be taken back from the record: an MCP tool's, its form unrecorded. */
+const formCallOpen: AgentStanding = {
   kind: 'in-turn',
   at: ENTRY_AT,
-  calls: [{ ref: 'toolu_1', tool: 'Bash', input: {}, at: ENTRY_AT }],
+  calls: [{ ref: 'toolu_1', tool: 'mcp__elicit__choose_roof', input: {}, at: ENTRY_AT }],
 };
 
 interface Start {
@@ -389,7 +390,7 @@ describe("the app's operations on a found session", () => {
   });
 
   it('ends one waiting in the terminal on no ask at once, no key pressed, and removes it with its files', async () => {
-    await leftLive(KEY, {}, callOpen);
+    await leftLive(KEY, {}, formCallOpen);
     host.show(KEY, stubScreen('dialog'));
     await start({ records: [recordOf(KEY)] });
     expect(listed()).toMatchObject({ state: 'waiting', pending: [{ kind: 'terminal' }] });

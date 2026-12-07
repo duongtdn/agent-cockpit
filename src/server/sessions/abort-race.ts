@@ -52,3 +52,24 @@ export async function fulfilledWithin<T>(
     clearTimeout(timer);
   }
 }
+
+/**
+ * Waits for a time, unless a signal aborts first. The timer is cleared and
+ * nothing is kept on the signal once the wait is over.
+ *
+ * @param ms - How long, in milliseconds.
+ * @param signal - The abort that stops the wait.
+ * @returns `true` once the time passed; `false` once the signal aborted
+ * first, or had aborted already.
+ */
+export async function pausedFor(ms: number, signal: AbortSignal): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const passed = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms);
+  });
+  try {
+    return await settlesBeforeAbort(passed, signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}

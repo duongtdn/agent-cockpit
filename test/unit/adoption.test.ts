@@ -3,6 +3,7 @@ import type { AgentStanding, OpenCall, RecordStanding } from '../../src/server/d
 import {
   type LaunchFacts,
   rebuiltCourse,
+  recordLags,
   type ScreenSeen,
   screenNeeded,
 } from '../../src/server/sessions/adoption.ts';
@@ -43,10 +44,10 @@ function standing(given: AgentStanding, tasks: readonly BackgroundTask[] = []): 
   return { offset: 120, tasks, standing: given };
 }
 
-function call(ref: string, at: string, channel?: string): OpenCall {
+function call(ref: string, at: string, channel?: string, tool = 'Bash'): OpenCall {
   return {
     ref,
-    tool: 'Bash',
+    tool,
     input: { command: 'ls' },
     at,
     ...(channel === undefined ? {} : { channel }),
@@ -173,16 +174,18 @@ describe('a session in a turn with no call open', () => {
     });
   });
 
-  it('is so whatever a screen read by mistake shows: the row reads none', () => {
-    expect(
-      rebuiltCourse(KEY, standing(inTurn([], 'Explain a.')), read('unknown'), COMMAND_LINE).course
-        .session,
-    ).toEqual({
-      key: KEY,
-      state: 'busy',
-      since: T1,
-    });
-  });
+  it.each([read('input-box'), read('nothing'), UNREADABLE])(
+    'is so whatever else its screen shows (%o): no dialog the record leaves unexplained',
+    (screen) => {
+      expect(
+        rebuiltCourse(KEY, standing(inTurn([], 'Explain a.')), screen, COMMAND_LINE).course.session,
+      ).toEqual({
+        key: KEY,
+        state: 'busy',
+        since: T1,
+      });
+    },
+  );
 });
 
 describe('a session in a turn with a call open', () => {
@@ -216,15 +219,15 @@ describe('a session in a turn with a call open', () => {
     });
   });
 
-  it.each([read('dialog'), read('panel'), read('unknown')])(
-    'waits in the terminal when its screen shows no input box (%o): a dialog the hooks no longer hold',
-    (screen) => {
-      const rebuilt = rebuiltCourse(
-        KEY,
-        standing(inTurn([call('toolu_1', T2)])),
-        screen,
-        COMMAND_LINE,
-      );
+  it.each(
+    ['Bash', 'AskUserQuestion', 'ExitPlanMode', 'mcp__elicit__choose_roof'].flatMap((tool) =>
+      [read('dialog'), read('panel'), read('unknown')].map((screen) => [tool, screen] as const),
+    ),
+  )(
+    'waits in the terminal on the %s call open when its screen shows no input box (%o), the call handed on to be taken back',
+    (tool, screen) => {
+      const open = call('toolu_1', T2, undefined, tool);
+      const rebuilt = rebuiltCourse(KEY, standing(inTurn([open])), screen, COMMAND_LINE);
 
       expect(rebuilt).toEqual({
         course: {
@@ -233,7 +236,9 @@ describe('a session in a turn with a call open', () => {
         },
         heard: true,
         watch: 'none',
+        reopen: open,
       });
+      expect(rebuilt.lostRequests).toBeUndefined();
       expect(next(rebuilt.course, { type: 'working' })).toEqual({
         key: KEY,
         state: 'busy',
@@ -253,25 +258,208 @@ describe('a session in a turn with a call open', () => {
     },
   );
 
-  it('waits since its oldest open call', () => {
-    const calls = [call('toolu_1', T2), call('toolu_2', T3)];
+  it('waits since its oldest open call, with no call handed on when several are open: the dialog is not told whose', () => {
+    const calls = [call('toolu_2', T3), call('toolu_1', T2)];
+    const rebuilt = rebuiltCourse(KEY, standing(inTurn(calls)), read('unknown'), COMMAND_LINE);
 
-    expect(
-      rebuiltCourse(KEY, standing(inTurn(calls)), read('unknown'), COMMAND_LINE).course.session,
-    ).toMatchObject({
+    expect(rebuilt.course.session).toEqual({
+      key: KEY,
       state: 'waiting',
       since: T2,
+      pending: [{ kind: 'terminal' }],
+    });
+    expect(rebuilt.reopen).toBeUndefined();
+    expect(rebuilt.lostRequests).toBeUndefined();
+  });
+});
+
+describe("a session in a turn with the app channel's call open", () => {
+  const channelCall = call('toolu_1', T2, 'awaitReview');
+
+  it.each([read('nothing'), read('input-box'), NOT_READ])(
+    'waits on the request, lost with the stopped server, since the call, whatever its screen shows over a box (%o)',
+    (screen) => {
+      const rebuilt = rebuiltCourse(KEY, standing(inTurn([channelCall])), screen, COMMAND_LINE);
+
+      expect(rebuilt.lostRequests).toEqual([{ ref: 'toolu_1', at: T2, message: 'awaitReview' }]);
+      expect(rebuilt.reopen).toBeUndefined();
+      expect(rebuilt.course.session).toMatchObject({ key: KEY, state: 'waiting', since: T2 });
+      expect(rebuilt.course.promptTakenAt).toBe(T1);
+      expect(rebuilt.heard).toBe(true);
+      expect(rebuilt.watch).toBe('none');
+      expect(next(rebuilt.course, { type: 'interrupted' })).toEqual({
+        key: KEY,
+        state: 'idle',
+        since: LATER,
+      });
+      expect(next(rebuilt.course, { type: 'turn-ended', lastMessage: 'Done.' })).toEqual({
+        key: KEY,
+        state: 'idle',
+        since: LATER,
+        lastMessage: 'Done.',
+      });
+    },
+  );
+
+  it.each([
+    [call('toolu_2', T3), channelCall],
+    [call('toolu_2', T2), call('toolu_1', T3, 'awaitReview')],
+  ])(
+    'hands on both its own call and the request, beside a dialog, waiting since the older call (%o, %o)',
+    (own, channel) => {
+      const rebuilt = rebuiltCourse(
+        KEY,
+        standing(inTurn([own, channel])),
+        read('unknown'),
+        COMMAND_LINE,
+      );
+
+      expect(rebuilt.reopen).toEqual(own);
+      expect(rebuilt.lostRequests).toEqual([
+        { ref: channel.ref, at: channel.at, message: 'awaitReview' },
+      ]);
+      expect(rebuilt.course.session).toMatchObject({ state: 'waiting', since: T2 });
+    },
+  );
+
+  it('hands on every channel call open, oldest first, each its own request, waiting since the oldest', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing(inTurn([call('toolu_4', T3, 'awaitAnswer'), channelCall])),
+      read('nothing'),
+      COMMAND_LINE,
+    );
+
+    expect(rebuilt.lostRequests).toEqual([
+      { ref: 'toolu_1', at: T2, message: 'awaitReview' },
+      { ref: 'toolu_4', at: T3, message: 'awaitAnswer' },
+    ]);
+    expect(rebuilt.reopen).toBeUndefined();
+    expect(rebuilt.course.session).toMatchObject({ state: 'waiting', since: T2, pending: [] });
+  });
+
+  it('hands on the request but no call when several of its own are open beside a dialog', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing(inTurn([channelCall, call('toolu_2', T2), call('toolu_3', T3)])),
+      read('unknown'),
+      COMMAND_LINE,
+    );
+
+    expect(rebuilt.reopen).toBeUndefined();
+    expect(rebuilt.lostRequests).toEqual([{ ref: 'toolu_1', at: T2, message: 'awaitReview' }]);
+    expect(rebuilt.course.session).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'terminal' }],
     });
   });
 
-  it("is busy when the call open is the app channel's, its screen unread", () => {
-    const channelCall = standing(inTurn([call('toolu_1', T2, 'notice')]));
+  it('waits on the request alone when its screen shows the input box: its own calls run, no dialog', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing(inTurn([channelCall, call('toolu_2', T3)])),
+      read('input-box'),
+      COMMAND_LINE,
+    );
 
-    expect(screenNeeded(channelCall.standing, COMMAND_LINE)).toBe('none');
-    expect(rebuiltCourse(KEY, channelCall, NOT_READ, COMMAND_LINE).course.session).toEqual({
+    expect(rebuilt.reopen).toBeUndefined();
+    expect(rebuilt.lostRequests).toEqual([{ ref: 'toolu_1', at: T2, message: 'awaitReview' }]);
+    expect(rebuilt.course.session).toMatchObject({ state: 'waiting', since: T2 });
+  });
+
+  it('lists the request, and a wait in the terminal, beside a dialog the record does not explain', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing(inTurn([channelCall])),
+      read('dialog'),
+      COMMAND_LINE,
+    );
+
+    expect(rebuilt.lostRequests).toEqual([{ ref: 'toolu_1', at: T2, message: 'awaitReview' }]);
+    expect(rebuilt.reopen).toBeUndefined();
+    expect(rebuilt.course.session).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'terminal' }],
+    });
+  });
+
+  it('is idle, nothing lost, once the turn whose channel call ended is over', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing({ kind: 'resting', at: T2, lastMessage: 'Done.' }),
+      read('input-box'),
+      COMMAND_LINE,
+    );
+
+    expect(rebuilt.course.session).toEqual({
       key: KEY,
-      state: 'busy',
-      since: T1,
+      state: 'idle',
+      since: T2,
+      lastMessage: 'Done.',
+    });
+    expect(rebuilt.lostRequests).toBeUndefined();
+    expect(rebuilt.reopen).toBeUndefined();
+  });
+});
+
+describe('a dialog the record does not explain, once the record was read again for its bound', () => {
+  it.each([read('dialog'), read('panel'), read('unknown')])(
+    'waits in the terminal from the prompt of a turn open with no call (%o), moved on by the next hook',
+    (screen) => {
+      const rebuilt = rebuiltCourse(KEY, standing(inTurn()), screen, COMMAND_LINE);
+
+      expect(rebuilt).toEqual({
+        course: {
+          session: { key: KEY, state: 'waiting', since: T1, pending: [{ kind: 'terminal' }] },
+          promptTakenAt: T1,
+        },
+        heard: true,
+        watch: 'none',
+      });
+      expect(next(rebuilt.course, { type: 'working' })).toEqual({
+        key: KEY,
+        state: 'busy',
+        since: LATER,
+      });
+      expect(next(rebuilt.course, { type: 'turn-ended', lastMessage: 'Done.' })).toEqual({
+        key: KEY,
+        state: 'idle',
+        since: LATER,
+        lastMessage: 'Done.',
+      });
+    },
+  );
+
+  it('waits in the terminal from the end of a turn over with no task running', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing({ kind: 'resting', at: T1 }),
+      read('unknown'),
+      COMMAND_LINE,
+    );
+
+    expect(rebuilt).toEqual({
+      course: {
+        session: { key: KEY, state: 'waiting', since: T1, pending: [{ kind: 'terminal' }] },
+      },
+      heard: true,
+      watch: 'none',
+    });
+    expect(next(rebuilt.course, { type: 'turn-ended', lastMessage: 'Done.' })).toEqual({
+      key: KEY,
+      state: 'idle',
+      since: LATER,
+      lastMessage: 'Done.',
+    });
+  });
+
+  it('is idle, its tasks listed, when a background task runs: the dialog may be the task’s', () => {
+    expect(
+      rebuiltCourse(KEY, standing({ kind: 'resting', at: T1 }, [TASK]), read('dialog'), NO_PROMPT),
+    ).toEqual({
+      course: { session: { key: KEY, state: 'idle', since: T1, backgroundTasks: [TASK] } },
+      heard: true,
+      watch: 'none',
     });
   });
 });
@@ -313,7 +501,7 @@ describe('a session whose agent recorded nothing since a launch with a prompt on
     });
   });
 
-  it.each([read('input-box', true), read('nothing'), read('unknown'), UNREADABLE, NOT_READ])(
+  it.each([read('input-box', true), read('nothing'), UNREADABLE, NOT_READ])(
     'is starting from the launch, its prompt not taken yet, when the screen shows %o',
     (screen) => {
       const rebuilt = rebuiltCourse(KEY, standing({ kind: 'nothing' }), screen, COMMAND_LINE);
@@ -356,7 +544,7 @@ describe('a session whose agent recorded nothing since a launch with no prompt o
     },
   );
 
-  it.each([read('input-box', false), read('nothing'), read('unknown'), UNREADABLE])(
+  it.each([read('input-box', false), read('nothing'), UNREADABLE])(
     'is starting, its idle box watched for, when the box was not read free twice alike (%o)',
     (screen) => {
       expect(rebuiltCourse(KEY, standing({ kind: 'nothing' }), screen, NO_PROMPT)).toEqual({
@@ -441,35 +629,88 @@ describe('a session whose record cannot be read', () => {
   );
 });
 
-describe('a screen read where the row reads none', () => {
-  it('changes nothing', () => {
-    expect(
-      rebuiltCourse(
-        KEY,
-        standing({ kind: 'resting', at: T1, lastMessage: 'Done.' }),
-        read('dialog'),
-        COMMAND_LINE,
-      ),
-    ).toEqual(
-      rebuiltCourse(
-        KEY,
-        standing({ kind: 'resting', at: T1, lastMessage: 'Done.' }),
-        NOT_READ,
-        COMMAND_LINE,
-      ),
-    );
+describe('a session whose agent recorded nothing, at a screen with no input box of no known kind', () => {
+  it.each([COMMAND_LINE, NO_PROMPT, TYPED])(
+    'waits in the terminal from the launch, unheard, its start watched, never starting (%o)',
+    (launch) => {
+      const rebuilt = rebuiltCourse(KEY, standing({ kind: 'nothing' }), read('unknown'), launch);
+
+      expect(rebuilt).toEqual({
+        course: {
+          session: { key: KEY, state: 'waiting', since: T0, pending: [{ kind: 'terminal' }] },
+        },
+        heard: false,
+        watch: 'start-up',
+      });
+      expect(next(rebuilt.course, { type: 'working' })).toEqual({
+        key: KEY,
+        state: 'busy',
+        since: LATER,
+      });
+    },
+  );
+
+  it.each([COMMAND_LINE, NO_PROMPT, TYPED])(
+    'is so when its record could not be read either (%o)',
+    (launch) => {
+      expect(rebuiltCourse(KEY, undefined, read('unknown'), launch)).toEqual(
+        rebuiltCourse(KEY, standing({ kind: 'nothing' }), read('unknown'), launch),
+      );
+    },
+  );
+});
+
+describe('whether the record lags what the screen shows', () => {
+  /** A start-up dialog the screen names: never an ask's. */
+  const NAMED_DIALOG: ScreenSeen = {
+    seen: 'read',
+    shows: 'dialog',
+    dialog: 'trust-folder',
+    ready: false,
+  };
+  const nothing = standing({ kind: 'nothing' });
+  const turnNoCall = standing(inTurn());
+  const channelOnly = standing(inTurn([call('toolu_1', T2, 'awaitReview')]));
+  const ownCall = standing(inTurn([call('toolu_1', T2)]));
+  const resting = standing({ kind: 'resting', at: T1 });
+  const restingWithTask = standing({ kind: 'resting', at: T1 }, [TASK]);
+
+  it.each([
+    ['nothing recorded', nothing, read('dialog')],
+    ['nothing recorded', nothing, read('unknown')],
+    ['a turn with no call', turnNoCall, read('dialog')],
+    ['a turn with no call', turnNoCall, read('unknown')],
+    ["a turn with the channel's call only", channelOnly, read('dialog')],
+    ['a rest with no task', resting, read('unknown')],
+  ] as const)('does for %s under %o', (_, given, screen) => {
+    expect(recordLags(given, screen)).toBe(true);
+  });
+
+  it.each([
+    ['a turn with its own call', ownCall, read('dialog')],
+    ['nothing recorded', nothing, read('input-box')],
+    ['a turn with no call', turnNoCall, read('nothing')],
+    ['a rest with no task', resting, UNREADABLE],
+    ['a rest with a task', restingWithTask, read('dialog')],
+    ['no record read', undefined, read('dialog')],
+    ['nothing recorded', nothing, read('panel')],
+    ['a turn with no call', turnNoCall, read('panel')],
+    ['a rest with no task', resting, read('panel')],
+    ['nothing recorded', nothing, NAMED_DIALOG],
+  ] as const)('does not for %s under %o', (_, given, screen) => {
+    expect(recordLags(given, screen)).toBe(false);
   });
 });
 
 describe('the screen a rebuild reads', () => {
   it.each([
-    ['a resting record', { kind: 'resting', at: T1 }, COMMAND_LINE, 'none'],
-    ['a turn with no call open', inTurn(), COMMAND_LINE, 'none'],
+    ['a resting record', { kind: 'resting', at: T1 }, COMMAND_LINE, 'shows'],
+    ['a turn with no call open', inTurn(), COMMAND_LINE, 'shows'],
     [
       "a turn with the channel's call open",
       inTurn([call('toolu_1', T2, 'notice')]),
       COMMAND_LINE,
-      'none',
+      'shows',
     ],
     ['a turn with another call open', inTurn([call('toolu_1', T2)]), NO_PROMPT, 'shows'],
     ['nothing, after a prompt on the command line', { kind: 'nothing' }, COMMAND_LINE, 'shows'],

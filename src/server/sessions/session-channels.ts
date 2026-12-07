@@ -7,10 +7,12 @@
  * @packageDocumentation
  */
 
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Channel } from '../../channel/index.js';
 import {
   type ChannelCall as CallRecord,
+  type ChannelCallOrigin,
   type ChannelRefusal,
   type ChannelServer,
   type ChannelSettlement,
@@ -23,6 +25,7 @@ import { checkMessageName } from '../../shared/channel-shape.js';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import { deepFrozen } from '../../shared/deep-frozen.js';
 import type { FollowedChannel } from '../http/handler.js';
+import { requestIdOf } from './request-ids.js';
 import type { Sessions, SessionsChannel } from './sessions.js';
 
 /** How many settlements the snapshot keeps, as the runtime keeps them to refuse a late answer. */
@@ -70,7 +73,7 @@ interface RecordPlace {
 /** The sessions as the channel reads them. */
 export type ChannelSessions = Pick<
   Sessions,
-  'connectionOf' | 'requestOpened' | 'requestSettled' | 'keyOfConnection'
+  'connectionOf' | 'requestOpened' | 'requestSettled' | 'keyOfConnection' | 'channelLaunchOf'
 >;
 
 /** The core's channel: the runtime, the members `cockpit.channel` gives, the wire's follower, the records. */
@@ -167,6 +170,7 @@ class CoreChannel implements SessionChannels {
       ...(options.progressIntervalMs === undefined
         ? {}
         : { progressIntervalMs: options.progressIntervalMs }),
+      idOf: (call) => this.#idOf(call),
     });
   }
 
@@ -204,6 +208,22 @@ class CoreChannel implements SessionChannels {
 
   respond(id: string, output: unknown): Promise<void> {
     return this.#runtime.respond(id, output);
+  }
+
+  lostAtStart(key: string, id: string, message: string, at: string): boolean {
+    const launch = this.#sessions?.channelLaunchOf(key);
+    // A session gone meanwhile has no request to settle; a request of the id
+    // this process opened, open or settled already, is not lost.
+    if (launch === undefined || this.#held(id) || !this.#runtime.lost(id)) return false;
+    const settlement: ChannelSettlement = {
+      id,
+      connection: launch.connection,
+      message,
+      by: 'lost',
+      at,
+    };
+    this.#tellSettled(settlement, { key });
+    return true;
   }
 
   snapshot(): ReturnType<FollowedChannel['snapshot']> {
@@ -273,27 +293,51 @@ class CoreChannel implements SessionChannels {
     const ref = this.#refs.get(settlement.id);
     this.#requests.delete(settlement.id);
     this.#refs.delete(settlement.id);
+    this.#tellSettled(settlement, opened === undefined ? {} : placeOf(opened, ref));
+  }
+
+  /** A settlement remembered for the snapshot, recorded, then told to its followers and the watchers. */
+  #tellSettled(settlement: ChannelSettlement, place: RecordPlace): void {
     const { id, message, by, at, connection } = settlement;
-    const key = opened?.session?.key;
     const told: ChannelSettled = deepFrozen({
       id,
       message,
       by,
       at,
       connection,
-      ...(key === undefined ? {} : { session: { key } }),
+      ...(place.key === undefined ? {} : { session: { key: place.key } }),
     });
     this.#remember(told);
-    this.#record({
-      type: 'settled',
-      ...(opened === undefined ? {} : placeOf(opened, ref)),
-      ...settlement,
-    });
+    this.#record({ type: 'settled', ...place, ...settlement });
     for (const follower of [...this.#followers]) {
       if (follower.message === message && follower.settled !== undefined)
         tell(follower.settled, told);
     }
     for (const watcher of [...this.#watchers]) tell(watcher.onSettled, told);
+  }
+
+  /**
+   * The id of a call: made from its session, its conversation and the
+   * agent's own id of the call, so that a later process of the app gives a
+   * call pending across its restart the id the app holds; random for a
+   * call that carries no id of the agent's, or whose made id is held, open
+   * or settled, so that no two requests share one.
+   */
+  #idOf(call: ChannelCallOrigin): string {
+    const ref = this.#callRefOf(call.meta);
+    const key = ref === undefined ? undefined : this.#sessions?.keyOfConnection(call.connection);
+    const launch = key === undefined ? undefined : this.#sessions?.channelLaunchOf(key);
+    if (ref === undefined || key === undefined || launch === undefined) return randomUUID();
+    const made = requestIdOf(key, launch.conversationId, ref);
+    return this.#held(made) ? randomUUID() : made;
+  }
+
+  /** Whether an id is a request's, open or among the settlements kept. */
+  #held(id: string): boolean {
+    return (
+      this.#runtime.pending().some((call) => call.id === id) ||
+      this.#settled.some((settled) => settled.id === id)
+    );
   }
 
   /** A call refused for an input that does not fit: the agent's tool error, a record only. */

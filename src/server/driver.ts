@@ -1295,4 +1295,17 @@ export interface Driver {
    * @throws The file system's error, when the record exists but cannot be read.
    */
   readStanding(conversation: Conversation, options?: StandingReadOptions): Promise<RecordStanding>;
+  /**
+   * Describes the ask a call the agent recorded open waits on, as its hook
+   * would have: for a session found live with a dialog on screen and one
+   * open call of its own, whose hook went with the server that stopped.
+   * Pure: no reading state is kept, so the hook that ends the call is read
+   * as for any call the driver did not see asked.
+   *
+   * @param call - The open call, as {@link Driver.readStanding} gave it.
+   * @returns The ask, stopped by keys (no request is held for it);
+   * `undefined` when the call cannot be described from what the record
+   * keeps (an MCP tool's form or permission, a question with none).
+   */
+  askOfCall(call: OpenCall): AskOfCall | undefined;
 }

@@ -1,7 +1,8 @@
 import { type CallOutcome, callOutcome } from '../hooks/payload-recording.ts';
 import type { ShapeChoice } from '../recorded-hooks.ts';
+import { type ChannelCalling, type ChannelServer, callChannel } from './channel-call.ts';
 import type { HookRunner } from './hook-runner.ts';
-import type { AskedCall, Step, TerminalAnswer, TurnStep } from './script.ts';
+import type { AskedCall, ChannelCall, Step, TerminalAnswer, TurnStep } from './script.ts';
 import type { Transcript } from './transcript.ts';
 
 /** The status the fake agent exits with when it is asked to play what it does not. */
@@ -13,8 +14,11 @@ export const TERMINATED_STATUS = 143;
 /** The `SessionEnd` reason of an agent that exits by itself, seen of Claude Code on `/exit`. */
 const OWN_EXIT_REASON = 'prompt_input_exit';
 
-/** The `SessionEnd` reason of an agent ended by a signal, seen of Claude Code on SIGTERM. */
+/** The `SessionEnd` reason of an agent ended by a signal, seen of Claude Code on SIGTERM and SIGHUP. */
 const SIGNAL_REASON = 'other';
+
+/** The name the recorded payloads give the app channel's server: the contract suite serves it as `house`. */
+const RECORDED_CHANNEL_SERVER = 'house';
 
 /** What the fake agent is made of: its session, its script, and the world around it. */
 export interface FakeAgentParts {
@@ -39,6 +43,11 @@ export interface FakeAgentParts {
    * otherwise.
    */
   readonly answeredInTerminal: (signal: AbortSignal) => Promise<TerminalAnswer>;
+  /**
+   * Gives the app channel's server the launch's `--mcp-config` names;
+   * throws when it names none.
+   */
+  readonly channelServer: () => ChannelServer;
   /** Ends the process with a status. */
   readonly exit: (status: number) => never;
 }
@@ -47,7 +56,7 @@ export interface FakeAgentParts {
 export interface FakeAgent {
   /** Takes input, `SessionStart`, then plays the script. */
   start(): Promise<void>;
-  /** Ends as on SIGTERM: `SessionEnd`, then the status of a terminated process. */
+  /** Ends as on SIGTERM or SIGHUP: `SessionEnd`, then the status of a terminated process. */
   terminate(): Promise<void>;
 }
 
@@ -88,8 +97,10 @@ export const batchWhoseCalls =
 
 /** The hooks of one asked call, each fired when the call gets that far. */
 interface CallHooks {
-  /** Fires its `PreToolUse`. */
+  /** Fires its `PreToolUse`, and records the call: at once, or on the test's release. */
   before(): Promise<void>;
+  /** Waits until the call is recorded. */
+  recorded(): Promise<void>;
   /** Gives its `PermissionRequest`, for the caller to fire and hold. */
   permission(): Record<string, unknown>;
   /** Fires its `PostToolUse`, then the `PostToolBatch` of a call that ran. */
@@ -102,6 +113,18 @@ interface CallHooks {
 
 /** How an ask's turn goes on: to its next ask and its end, or ended as an interruption. */
 type AskOutcome = 'went-on' | 'interrupted';
+
+/**
+ * The recorded call's id made the given one of its turn's calls, as the
+ * scripted API numbers a reply's calls: each call of a turn its own id, the
+ * first the recorded one.
+ */
+function callIdOf(recorded: unknown, index: number): string {
+  return String(recorded).replace(/_\d+$/u, `_${index}`);
+}
+
+/** A signal never aborted: a wait for the person that only an answer ends. */
+const UNTIL_ANSWERED = new AbortController().signal;
 
 /** What decides an ask first: the hook's reply, or the person in the terminal. */
 type FirstAnswer =
@@ -165,9 +188,57 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
   async function turn(prompt: string, step: TurnStep): Promise<void> {
     const promptId = await takePrompt(prompt);
     if (step.holdAfterPrompt === true) await parts.released();
-    for (const call of step.asks ?? []) {
-      if ((await ask(hooksOfCall(call, promptId), promptId)) === 'interrupted') return;
+    if (step.channelCall === undefined) {
+      if ((await askAll(step.asks, promptId, { from: 0, batchEnds: true })) === 'went-on')
+        await endTurn(step);
+      return;
     }
+    const calling = await callTheChannel(step.channelCall, promptId);
+    const refused = calling.answered.then((answer) => {
+      throw new Error(
+        `${answer}: the agent's PostToolUse of its own channel call was never recorded, and the fake agent does not play it`,
+      );
+    });
+    // Once the turn was interrupted the call is cancelled, and nothing it answers is taken.
+    refused.catch(() => {});
+    await Promise.race([waitOnTheChannel(step, promptId, calling), refused]);
+  }
+
+  /**
+   * Plays a turn's asks beside its channel call, then waits on the call:
+   * the batch ends only with its last call, and the channel's never
+   * answers here, so only an interruption ends the turn.
+   */
+  async function waitOnTheChannel(
+    step: TurnStep,
+    promptId: unknown,
+    calling: ChannelCalling,
+  ): Promise<void> {
+    if ((await askAll(step.asks, promptId, { from: 1, batchEnds: false })) === 'went-on') {
+      const answer = await parts.answeredInTerminal(UNTIL_ANSWERED);
+      if (answer !== 'esc') {
+        throw new Error(
+          `the person's ${answer} with no dialog shown: only Esc interrupts a channel call`,
+        );
+      }
+      interrupted(promptId);
+    }
+    await calling.cancel();
+  }
+
+  async function askAll(
+    asks: readonly AskedCall[] | undefined,
+    promptId: unknown,
+    { from, batchEnds }: { readonly from: number; readonly batchEnds: boolean },
+  ): Promise<AskOutcome> {
+    for (const [index, call] of (asks ?? []).entries()) {
+      const hooksOf = hooksOfCall(call, promptId, { index: from + index, batchEnds });
+      if ((await ask(hooksOf, promptId)) === 'interrupted') return 'interrupted';
+    }
+    return 'went-on';
+  }
+
+  async function endTurn(step: TurnStep): Promise<void> {
     // Each whole in one entry: the real agent writes a text block once it ends.
     for (const text of step.texts ?? []) transcript.recordText(text);
     transcript.recordText(step.reply);
@@ -176,19 +247,47 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
   }
 
   /**
+   * Calls the app's channel, as the agent does: the recorded `PreToolUse`
+   * of the message's tool, named by the launch's server, the call
+   * recorded, then posted.
+   */
+  async function callTheChannel(call: ChannelCall, promptId: unknown): Promise<ChannelCalling> {
+    const server = parts.channelServer();
+    const tool = `mcp__${server.name}__${call.message}`;
+    const before = recorded(
+      'PreToolUse',
+      ofTheCall(`mcp__${RECORDED_CHANNEL_SERVER}__${call.message}`),
+    );
+    const ref = callIdOf(before.tool_use_id, 0);
+    await fire({
+      ...before,
+      tool_name: tool,
+      tool_input: call.input,
+      prompt_id: promptId,
+      tool_use_id: ref,
+      mcp_server: { ...(before.mcp_server as object), name: server.name },
+    });
+    transcript.recordCall(ref, tool, call.input);
+    return callChannel(server, { message: call.message, input: call.input, ref });
+  }
+
+  /**
    * Builds a call's hooks from the recorded payloads, given its tool and
    * input, its turn's prompt id and its `PreToolUse`'s `tool_use_id`, as
    * one call's hooks carry them.
    */
-  function hooksOfCall(call: AskedCall, promptId: unknown): CallHooks {
+  function hooksOfCall(call: AskedCall, promptId: unknown, numbering: CallNumbering): CallHooks {
     const ofThisCall = (event: string) => ({
       ...recorded(event, ofTheCall(call.tool)),
       tool_input: call.input,
       prompt_id: promptId,
     });
-    const before = ofThisCall('PreToolUse');
-    const { tool_use_id } = before as Record<string, unknown>;
-    const batch = (outcome: CallOutcome, result: Record<string, unknown> = {}) => {
+    const recordedBefore = ofThisCall('PreToolUse') as Record<string, unknown>;
+    const tool_use_id = callIdOf(recordedBefore.tool_use_id, numbering.index);
+    const before = { ...recordedBefore, tool_use_id };
+    let recording = Promise.resolve();
+    const batch = async (outcome: CallOutcome, result: Record<string, unknown> = {}) => {
+      if (!numbering.batchEnds) return;
       const recordedBatch = recorded('PostToolBatch', batchWhoseCalls(outcome));
       const [recordedCall] = recordedBatch.tool_calls as Record<string, unknown>[];
       const ofTheBatch = { tool_name: call.tool, tool_input: call.input, tool_use_id };
@@ -198,11 +297,14 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
         tool_calls: [{ ...recordedCall, ...ofTheBatch, ...result }],
       });
     };
+    const record = () => transcript.recordCall(tool_use_id, call.tool, call.input);
     return {
       before: async () => {
         await fire(before);
-        transcript.recordCall(tool_use_id, call.tool, call.input);
+        if (call.recordWhenReleased === true) recording = parts.released().then(record);
+        else record();
       },
+      recorded: () => recording,
       permission: () => ofThisCall('PermissionRequest'),
       ran: async () => {
         const after = { ...ofThisCall('PostToolUse'), tool_use_id };
@@ -231,6 +333,8 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
     const letGo = new AbortController();
     const holding = hooks.fire(hooksOf.permission(), letGo.signal);
     const first = await firstAnswer(holding);
+    // The agent ends no call it has not recorded.
+    await hooksOf.recorded();
     if (first.by === 'hook') return followDecision(first.decision, hooksOf, promptId);
     switch (first.answer) {
       case 'esc':
@@ -312,6 +416,14 @@ export function createFakeAgent(parts: FakeAgentParts): FakeAgent {
       parts.exit(TERMINATED_STATUS);
     },
   };
+}
+
+/** Where an asked call stands among its turn's calls. */
+interface CallNumbering {
+  /** Its place among the turn's calls, from 0: its id is made from it. */
+  readonly index: number;
+  /** Whether its answer ends the turn's batch: not while the channel's call of the batch is open. */
+  readonly batchEnds: boolean;
 }
 
 /** Reads the decision of a `PermissionRequest` hook's reply; none for a reply that decides nothing. */

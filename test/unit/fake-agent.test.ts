@@ -43,6 +43,9 @@ it("leaves the call to the terminal on a reply with no decision: the person's am
     },
     released: () => Promise.resolve(),
     answeredInTerminal: () => answered,
+    channelServer: () => {
+      throw new Error('this turn calls no channel');
+    },
     exit: (status) => {
       throw new Error(`exited with ${status}`);
     },

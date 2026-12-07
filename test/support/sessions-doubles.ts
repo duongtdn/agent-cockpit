@@ -14,6 +14,7 @@ import type {
   JsonValue,
   Launch,
   LaunchCommand,
+  OpenCall,
   RecordStanding,
   ScreenReading,
   StandingReadOptions,
@@ -472,6 +473,13 @@ export const ASK_BY_KEYS_PATH = '/ask-by-keys:';
 export const CALL_FINISHED_PATH = '/call-finished:';
 
 /**
+ * The start of the path of a stub hook that tells a call ended that the
+ * driver never saw asked (a `PostToolUse` read as `call-ended`): the
+ * call's reference follows it.
+ */
+export const CALL_ENDED_PATH = '/call-ended/';
+
+/**
  * The start of the path of a stub hook that tells a call ran (`PostToolUse`):
  * the turn works, and the call finished; the call's reference follows it.
  */
@@ -671,6 +679,10 @@ function readCallHook(path: string): HookOutcome | undefined {
   if (path.startsWith(CALL_FINISHED_PATH)) {
     return { events: [{ type: 'call-finished', ref: path.slice(CALL_FINISHED_PATH.length) }] };
   }
+  if (path.startsWith(CALL_ENDED_PATH)) {
+    const ref = path.slice(CALL_ENDED_PATH.length);
+    return { events: [{ type: 'call-ended', ref, outcome: 'done', durationMs: 12 }] };
+  }
   if (path.startsWith(ASKED_IN_TERMINAL_PATH)) {
     const ask = stubAsk(path.slice(ASKED_IN_TERMINAL_PATH.length));
     return { events: [{ type: 'asked-in-terminal', ask: { ...ask, interrupt: 'keys' } }] };
@@ -794,8 +806,18 @@ export interface StubDriver extends Driver {
   /**
    * What `readStanding` gives for each conversation, by its id: a standing,
    * or an error it rejects with; nothing recorded, at offset 0, for any other.
+   * A list is a record read again: each reading gives the next, the last
+   * one given again from then on.
    */
-  readonly standings: Map<string, RecordStanding | Error>;
+  readonly standings: Map<string, RecordStanding | Error | readonly (RecordStanding | Error)[]>;
+  /**
+   * Describes the ask of an open call: a permission of its tool and input,
+   * stopped by keys; none for an MCP tool's call (`mcp__…`). A test may
+   * replace it.
+   */
+  askOfCall(call: OpenCall): AskOfCall | undefined;
+  /** Every call `askOfCall` was given, in order. */
+  readonly askOfCalls: OpenCall[];
   /** Every `readStanding` call, in order: the conversation and the options. */
   readonly standingCalls: {
     readonly conversation: Conversation;
@@ -841,8 +863,10 @@ export function createStubDriver(): StubDriver {
   const follows: Following[] = [];
   let nextLaunchError: unknown;
   let nextResume: Gate | undefined;
-  const standings = new Map<string, RecordStanding | Error>();
+  const standings: StubDriver['standings'] = new Map();
+  const readings = new Map<string, number>();
   const standingCalls: StubDriver['standingCalls'] = [];
+  const askOfCalls: OpenCall[] = [];
   const heldStandings = new Map<string | undefined, Gate>();
   return {
     ...DRIVER_DEFAULTS,
@@ -863,8 +887,21 @@ export function createStubDriver(): StubDriver {
         await held.promise;
       }
       const given = standings.get(conversationId) ?? NOTHING_RECORDED;
-      if (given instanceof Error) throw given;
-      return given;
+      const reading = readings.get(conversationId) ?? 0;
+      readings.set(conversationId, reading + 1);
+      const now = Array.isArray(given) ? given[Math.min(reading, given.length - 1)] : given;
+      if (now instanceof Error) throw now;
+      return now as RecordStanding;
+    },
+    askOfCalls,
+    askOfCall(call) {
+      askOfCalls.push(call);
+      if (call.tool.startsWith('mcp__')) return undefined;
+      return {
+        ref: call.ref,
+        content: { kind: 'permission', tool: call.tool, input: call.input },
+        interrupt: 'keys',
+      };
     },
     resumeQuestions,
     follows,

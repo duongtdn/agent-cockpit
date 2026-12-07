@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionsActivity } from '../../src/server/activity/activity.ts';
 import type { Asks } from '../../src/server/asks/asks.ts';
-import type { AgentStanding, Confinement, RecordStanding } from '../../src/server/driver.ts';
+import type {
+  AgentStanding,
+  Confinement,
+  OpenCall,
+  RecordStanding,
+} from '../../src/server/driver.ts';
+import { RECORD_LAG_BOUND_MS, RECORD_LAG_INTERVAL_MS } from '../../src/server/sessions/adoption.ts';
 import { type FoundSession, findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
+import { requestIdOf } from '../../src/server/sessions/request-ids.ts';
 import {
   createSessions,
   LIVENESS_INTERVAL_MS,
@@ -15,9 +22,12 @@ import {
 import type { LaunchFile } from '../../src/server/state/launch-files.ts';
 import type { UnitRecord } from '../../src/server/state/records.ts';
 import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
+import type { Ask, AskSettled } from '../../src/shared/ask.ts';
 import type { Session } from '../../src/shared/session.ts';
 import {
   ASK_PATH,
+  ASKED_IN_TERMINAL_PATH,
+  CALL_ENDED_PATH,
   createFakeHolds,
   createFakeHost,
   createMemoryRecords,
@@ -66,6 +76,12 @@ let asks: Asks;
 let activityCalls: [string, ...unknown[]][];
 let sessions: Sessions;
 let told: Session[];
+/** Each request the core settled lost at start, as the channel was told it. */
+let lost: [key: string, id: string, message: string, at: string][];
+/** Whether the channel settles a request lost at start: it does unless it holds its id. */
+let channelLostAtStart: () => boolean;
+/** Each launch connection whose channel the core closed. */
+let channelsClosed: string[];
 
 beforeEach(() => {
   vi.useFakeTimers({ now: T0 });
@@ -78,7 +94,18 @@ beforeEach(() => {
   asks = createTestAsks();
   activityCalls = [];
   told = [];
-  sessions = createSessions({
+  lost = [];
+  channelLostAtStart = () => true;
+  channelsClosed = [];
+  sessions = createCore();
+  sessions.follow((listed) => {
+    for (const session of listed) if (session.key === KEY) told.push(session);
+  });
+});
+
+/** A sessions core over the test's doubles, as a process of the app makes it. */
+function createCore(): Sessions {
+  return createSessions({
     host,
     driver,
     hooks: access,
@@ -90,14 +117,15 @@ beforeEach(() => {
     asks,
     channel: {
       launch: { server: 'demo', url: `${URL}/channel`, messages: ['notice', 'awaitReview'] },
-      closeConnection: () => {},
+      closeConnection: (connection) => void channelsClosed.push(connection),
+      lostAtStart: (...args) => {
+        lost.push(args);
+        return channelLostAtStart();
+      },
     },
     activity: spyActivity(),
   });
-  sessions.follow((listed) => {
-    for (const session of listed) if (session.key === KEY) told.push(session);
-  });
-});
+}
 
 afterEach(() => {
   sessions.close();
@@ -180,6 +208,16 @@ async function adopting(): Promise<{ readonly adopted: Promise<void> }> {
 async function adopted(): Promise<void> {
   const { adopted: done } = await adopting();
   await settle();
+  await done;
+}
+
+/**
+ * Adopts and waits until every found session is live or gone, the record
+ * of one at a screen it does not explain read again for its whole bound.
+ */
+async function adoptedPastTheRecordLag(): Promise<void> {
+  const { adopted: done } = await adopting();
+  await vi.advanceTimersByTimeAsync(RECORD_LAG_BOUND_MS + RECORD_LAG_INTERVAL_MS);
   await done;
 }
 
@@ -403,6 +441,18 @@ describe('the close of the core during an adoption', () => {
 
     await expect(sessions.adopt(found_, URL)).rejects.toBeInstanceOf(SessionsClosedError);
   });
+
+  it('tells nothing of a found session gone once the core closed, a terminal attached then finding it so', async () => {
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(resting));
+    await adopted();
+    sessions.close();
+    const before = told.length;
+    host.exit(KEY);
+
+    await expect(sessions.attach(KEY, { columns: 80, rows: 24 })).resolves.toBeUndefined();
+    expect(told).toHaveLength(before);
+  });
 });
 
 describe('the watches of a found session', () => {
@@ -417,6 +467,28 @@ describe('the watches of a found session', () => {
     expect(host.screenReads).toBe(0);
     expect(sessions.liveKeys()).toEqual([KEY]);
   });
+
+  it.each([
+    [
+      'a named start-up dialog',
+      stubScreen('trust-folder'),
+      { kind: 'terminal', dialog: 'trust-folder' },
+    ],
+    ["the launch prompt's panel", stubScreen('panel'), { kind: 'terminal' }],
+  ] as const)(
+    'is listed at once at %s, which is never an ask: its record read once',
+    async (_, screen, pending) => {
+      await leftLive();
+      host.show(KEY, screen);
+      const { adopted: done } = await adopting();
+
+      await settle();
+
+      expect(sessionOf()).toMatchObject({ state: 'waiting', pending: [pending] });
+      await done;
+      expect(driver.standingCalls).toHaveLength(1);
+    },
+  );
 
   it('waits at a start-up dialog, then ends declined when the person declines it', async () => {
     await leftLive();
@@ -564,7 +636,7 @@ describe('the watches of a found session', () => {
 
 describe('the screen a rebuild reads', () => {
   it.each([
-    ['none for a record at rest', resting, 'command-line', 0],
+    ['once for a record at rest', resting, 'command-line', 1],
     ['once for a call open', callOpen, 'command-line', 1],
     ['twice for nothing recorded after a launch with no prompt', { kind: 'nothing' }, 'none', 2],
   ] as const)('is read %s', async (_, given, prompt, reads) => {
@@ -691,8 +763,51 @@ describe('a found session whose agent reports to another address', () => {
     expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'unobservable' });
   });
 
+  it('is interrupted at the ask it had pending, taken back, by its keys, then ended unobservable', async () => {
+    await leftLive(KEY, { address: { url: 'http://127.0.0.1:9999', token: 'elsewhere' } });
+    driver.standings.set(conversationOf(KEY), standing(callOpen));
+    host.show(KEY, stubScreen('dialog'));
+    await adopted();
+
+    await settle();
+    expect(host.writes).toEqual([`${KEY} Escape`]);
+    driver.follows[0]?.report([{ type: 'interrupted' }]);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(host.kills).toEqual([KEY]);
+    expect(asks.pending(KEY)).toEqual([]);
+    expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'unobservable' });
+  });
+
+  it('is ended unobservable when its agent goes during the interrupt and the core closes before its end is told', async () => {
+    await leftLive(KEY, { address: { url: 'http://127.0.0.1:9999', token: 'elsewhere' } });
+    driver.standings.set(conversationOf(KEY), standing(callOpen));
+    host.show(KEY, stubScreen('dialog'));
+    await adopted();
+    await settle();
+    expect(host.writes).toEqual([`${KEY} Escape`]);
+    const resume = driver.holdNextResume();
+
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+    sessions.close();
+    await settle();
+    resume.open();
+    await settle();
+
+    expect(told.at(-1)).toMatchObject({ state: 'ended', reason: 'unobservable' });
+  });
+
   it.each([
-    ['waiting in the terminal on a dialog no hook holds', callOpen, stubScreen('dialog')],
+    [
+      'waiting in the terminal on a dialog no ask is taken back for',
+      {
+        kind: 'in-turn',
+        at: ENTRY_AT,
+        calls: [{ ref: 'toolu_1', tool: 'mcp__elicit__choose_roof', input: {}, at: ENTRY_AT }],
+      } as AgentStanding,
+      stubScreen('dialog'),
+    ],
     [
       'starting, its prompt not taken yet',
       { kind: 'nothing' } as AgentStanding,
@@ -779,5 +894,595 @@ describe('the adoption', () => {
     hook(`${PROMPT_PATH}Go on.`);
 
     expect(sessionOf()?.state).toBe('busy');
+  });
+});
+
+/** When the agent recorded the calls open. */
+const CALL_AT = '2026-12-07T09:59:10.000Z';
+const LATER_CALL_AT = '2026-12-07T09:59:20.000Z';
+
+function openCall(ref: string, at = CALL_AT, tool = 'Bash', channel?: string): OpenCall {
+  return {
+    ref,
+    tool,
+    input: tool === 'Bash' ? { command: `touch ${ref}` } : {},
+    at,
+    ...(channel === undefined ? {} : { channel }),
+  };
+}
+
+const turnWith = (...calls: OpenCall[]): AgentStanding => ({
+  kind: 'in-turn',
+  at: ENTRY_AT,
+  calls,
+});
+
+/** The channel's call the agent recorded open. */
+const channelCall = openCall('toolu_c', CALL_AT, 'mcp__demo__awaitReview', 'awaitReview');
+/** The id the app was given for the request of that call. */
+const REQUEST_ID = requestIdOf(KEY, conversationOf(KEY), 'toolu_c');
+
+/** Every ask opened and every settlement told by the asks, in order. */
+function asksTold(): (['opened', Ask] | ['settled', AskSettled])[] {
+  const seen: (['opened', Ask] | ['settled', AskSettled])[] = [];
+  asks.follow('*', (ask) => void seen.push(['opened', ask]));
+  asks.on('settled', (settled) => void seen.push(['settled', settled]));
+  return seen;
+}
+
+/** Every settlement told by the asks from now on, in order. */
+function settlementsTold(): AskSettled[] {
+  const seen: AskSettled[] = [];
+  asks.on('settled', (settled) => void seen.push(settled));
+  return seen;
+}
+
+/** Leaves a live session in a turn with the calls open, its screen as given. */
+async function leftAt(screen: string, ...calls: OpenCall[]): Promise<void> {
+  await leftLive();
+  driver.standings.set(conversationOf(KEY), standing(turnWith(...calls)));
+  host.show(KEY, screen);
+}
+
+describe('an ask pending when the earlier process stopped: one call of its own open behind a dialog', () => {
+  it('is taken back as the session goes live, in the same step: an ask of the call answerable in the terminal only, since the call', async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    const seen = asksTold();
+
+    await adopted();
+
+    const [ask] = asks.pending(KEY);
+    expect(asks.pending(KEY)).toEqual([
+      {
+        id: expect.any(String),
+        key: KEY,
+        kind: 'permission',
+        tool: 'Bash',
+        input: { command: 'touch toolu_stub' },
+        answerable: 'terminal',
+        since: CALL_AT,
+      },
+    ]);
+    expect(told).toEqual([
+      { key: KEY, state: 'waiting', since: CALL_AT, pending: [{ kind: 'terminal', id: ask?.id }] },
+    ]);
+    expect(seen).toEqual([['opened', ask]]);
+  });
+
+  it("refuses the app's answer terminal-only, and presses no key", async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    await adopted();
+    const [ask] = asks.pending(KEY);
+
+    await expect(asks.answer(ask?.id ?? '', { allow: true })).rejects.toMatchObject({
+      code: 'terminal-only',
+    });
+    expect(host.writes).toEqual([]);
+    expect(sessionOf()?.state).toBe('waiting');
+  });
+
+  it("is settled terminal by its call's end, heard once the session is live; no other call's end settles it", async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    await adopted();
+    const [ask] = asks.pending(KEY);
+    const seen = settlementsTold();
+
+    hook(`${CALL_ENDED_PATH}toolu_other`);
+    expect(seen).toEqual([]);
+    expect(sessionOf()?.state).toBe('waiting');
+
+    hook(`${CALL_ENDED_PATH}toolu_stub`);
+    expect(seen).toEqual([{ id: ask?.id, key: KEY, by: 'terminal' }]);
+    expect(sessionOf()).toEqual({ key: KEY, state: 'busy', since: expect.any(String) });
+
+    hook('/turn-ended');
+    expect(sessionOf()?.state).toBe('idle');
+  });
+
+  it("is settled at once when its call's end was heard while the session was rebuilt: never left open on a call over", async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    const reading = driver.holdStanding();
+    const seen = asksTold();
+    await adopting();
+    await settle();
+
+    hook(`${CALL_ENDED_PATH}toolu_stub`);
+    reading.open();
+    await settle();
+
+    expect(asks.pending(KEY)).toEqual([]);
+    const openedAsk = seen[0]?.[1] as Ask | undefined;
+    expect(seen).toEqual([
+      ['opened', openedAsk],
+      ['settled', { id: openedAsk?.id, key: KEY, by: 'terminal' }],
+    ]);
+    expect(told.map(({ state }) => state)).toEqual(['busy']);
+  });
+
+  it.each([
+    ['shown in the terminal', ASKED_IN_TERMINAL_PATH, 'terminal'],
+    ['held for the app', ASK_PATH, 'app'],
+  ] as const)(
+    'is the ask its hook heard while the session was rebuilt opens, %s: one ask of the call, listed once',
+    async (_, path, answerable) => {
+      await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+      const reading = driver.holdStanding();
+      await adopting();
+      await settle();
+
+      hook(`${path}toolu_stub`);
+      reading.open();
+      await settle();
+
+      const [ask, ...others] = asks.pending(KEY);
+      expect(others).toEqual([]);
+      expect(ask).toMatchObject({ input: { command: 'touch toolu_stub' }, answerable });
+      expect(sessionOf()).toMatchObject({
+        state: 'waiting',
+        since: CALL_AT,
+        pending: [{ kind: answerable === 'app' ? 'ask' : 'terminal', id: ask?.id }],
+      });
+      expect(told.map((each) => each.state)).toEqual(['waiting']);
+      expect(driver.askOfCalls).toEqual([]);
+    },
+  );
+
+  it("is settled once though its call's end is heard twice, by the hook and by the record", async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    await adopted();
+    const seen = settlementsTold();
+
+    hook(`${CALL_ENDED_PATH}toolu_stub`);
+    driver.follows[0]?.report([{ type: 'call-ended', ref: 'toolu_stub', outcome: 'done' }]);
+
+    expect(seen).toHaveLength(1);
+  });
+
+  it.each([
+    ['the batch’s end', (_: string) => hook('/batch-ended'), 'terminal', 'busy'],
+    [
+      'an interruption the record tells',
+      (_: string) => driver.follows[0]?.report([{ type: 'interrupted' }]),
+      'cancelled',
+      'idle',
+    ],
+    ['the turn’s end', (_: string) => hook('/turn-ended'), 'terminal', 'idle'],
+  ] as const)('is settled by %s as a terminal ask is: %s, then %s', async (_, end, by, state) => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    await adopted();
+    const [ask] = asks.pending(KEY);
+    const seen = settlementsTold();
+
+    end(KEY);
+
+    expect(seen).toEqual([{ id: ask?.id, key: KEY, by }]);
+    expect(sessionOf()?.state).toBe(state);
+  });
+
+  it("is settled cancelled by the app's end of the session, which ends app", async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_stub'));
+    await adopted();
+    const [ask] = asks.pending(KEY);
+    const seen = settlementsTold();
+
+    const ending = sessions.end(KEY, 'app');
+    await settle();
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+    await ending;
+
+    expect(seen).toEqual([{ id: ask?.id, key: KEY, by: 'cancelled' }]);
+    expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'app' });
+  });
+
+  it('is no ask when the driver cannot describe the call (an MCP tool’s): a wait in the terminal, moved by the next hook', async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_m', CALL_AT, 'mcp__elicit__choose_roof'));
+
+    await adopted();
+
+    expect(asks.pending(KEY)).toEqual([]);
+    expect(sessionOf()).toMatchObject({ state: 'waiting', pending: [{ kind: 'terminal' }] });
+    expect(sessionOf()?.state === 'waiting' && sessionOf()).toMatchObject({
+      pending: [{ kind: 'terminal' }],
+    });
+    hook('/working');
+    expect(sessionOf()?.state).toBe('busy');
+  });
+
+  it('is no ask when several calls of its own are open: the driver is asked to describe none', async () => {
+    await leftAt(stubScreen('dialog'), openCall('toolu_1'), openCall('toolu_2', LATER_CALL_AT));
+
+    await adopted();
+
+    expect(driver.askOfCalls).toEqual([]);
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: CALL_AT,
+      pending: [{ kind: 'terminal' }],
+    });
+  });
+});
+
+describe('a channel request pending when the earlier process stopped: the channel’s call open', () => {
+  it('lists the session waiting on it, by the id made from the call, settled lost at once, told once', async () => {
+    await leftAt('the tool at work', channelCall);
+
+    await adopted();
+
+    expect(told).toEqual([
+      {
+        key: KEY,
+        state: 'waiting',
+        since: CALL_AT,
+        pending: [{ kind: 'request', id: REQUEST_ID }],
+      },
+    ]);
+    expect(lost).toEqual([[KEY, REQUEST_ID, 'awaitReview', expect.any(String)]]);
+  });
+
+  it.each([
+    ["its call's end", () => hook(`${CALL_ENDED_PATH}toolu_c`), { state: 'busy' }],
+    [
+      'an interruption',
+      () => driver.follows[0]?.report([{ type: 'interrupted' }]),
+      { state: 'idle' },
+    ],
+    ['the turn’s end', () => hook('/turn-ended'), { state: 'idle' }],
+  ] as const)('stops waiting on it at %s, settling it no more', async (_, end, expected) => {
+    await leftAt('the tool at work', channelCall);
+    await adopted();
+
+    end();
+
+    expect(sessionOf()).toMatchObject(expected);
+    expect(sessionOf()).not.toHaveProperty('pending');
+    expect(lost).toHaveLength(1);
+  });
+
+  it('settles every channel call open lost, each by the id made from its call, and waits on each until its call ends', async () => {
+    const later = openCall('toolu_d', LATER_CALL_AT, 'mcp__demo__awaitAnswer', 'awaitAnswer');
+    const laterId = requestIdOf(KEY, conversationOf(KEY), 'toolu_d');
+    await leftAt('the tool at work', later, channelCall);
+
+    await adopted();
+
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      since: CALL_AT,
+      pending: [
+        { kind: 'request', id: REQUEST_ID },
+        { kind: 'request', id: laterId },
+      ],
+    });
+    expect(lost).toEqual([
+      [KEY, REQUEST_ID, 'awaitReview', expect.any(String)],
+      [KEY, laterId, 'awaitAnswer', expect.any(String)],
+    ]);
+
+    hook(`${CALL_ENDED_PATH}toolu_c`);
+
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'request', id: laterId }],
+    });
+  });
+
+  it("ends with the session's end, settled no more", async () => {
+    await leftAt('the tool at work', channelCall);
+    await adopted();
+
+    const ending = sessions.end(KEY, 'app');
+    await settle();
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+    await ending;
+
+    expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'app' });
+    expect(lost).toHaveLength(1);
+  });
+});
+
+describe('a channel request the new cockpit opened while the session was rebuilt, its call open in the record read', () => {
+  it('is the live request it opened: listed once, never settled lost', async () => {
+    await leftAt('the tool at work', channelCall);
+    const reading = driver.holdStanding();
+    await adopting();
+    await settle();
+    const connection = sessions.connectionOf(launchFile().address.token) ?? '';
+
+    sessions.requestOpened(connection, REQUEST_ID, 'toolu_c');
+    reading.open();
+    await settle();
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: CALL_AT,
+      pending: [{ kind: 'request', id: REQUEST_ID }],
+    });
+    expect(lost).toEqual([]);
+  });
+
+  it('is not listed again once settled meanwhile: the channel holds its id, not lost', async () => {
+    await leftAt('the tool at work', channelCall);
+    const reading = driver.holdStanding();
+    await adopting();
+    await settle();
+    const connection = sessions.connectionOf(launchFile().address.token) ?? '';
+    sessions.requestOpened(connection, REQUEST_ID, 'toolu_c');
+    sessions.requestSettled(connection, REQUEST_ID);
+    // The channel holds the settled request of that id: it settles it lost no more.
+    channelLostAtStart = () => false;
+
+    reading.open();
+    await settle();
+
+    expect(sessionOf()).toEqual({ key: KEY, state: 'busy', since: ENTRY_AT });
+  });
+});
+
+describe('an ask and a channel request both pending when the earlier process stopped', () => {
+  it('lists both, waiting since the older call, each settled by its own call’s end', async () => {
+    await leftAt(stubScreen('unknown'), openCall('toolu_stub', LATER_CALL_AT), channelCall);
+    await adopted();
+    const [ask] = asks.pending(KEY);
+    const listed = sessionOf();
+    expect(listed).toMatchObject({ state: 'waiting', since: CALL_AT });
+    expect(listed?.state === 'waiting' ? listed.pending : []).toHaveLength(2);
+    expect(listed).toMatchObject({
+      pending: expect.arrayContaining([
+        { kind: 'terminal', id: ask?.id },
+        { kind: 'request', id: REQUEST_ID },
+      ]),
+    });
+
+    hook(`${CALL_ENDED_PATH}toolu_stub`);
+    expect(asks.settled(KEY)).toEqual([{ id: ask?.id, key: KEY, by: 'terminal' }]);
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'request', id: REQUEST_ID }],
+    });
+
+    driver.follows[0]?.report([{ type: 'interrupted' }]);
+    expect(sessionOf()?.state).toBe('idle');
+  });
+
+  it('waits on the ask still once the channel’s call ended first', async () => {
+    await leftAt(stubScreen('unknown'), openCall('toolu_stub', LATER_CALL_AT), channelCall);
+    await adopted();
+    const [ask] = asks.pending(KEY);
+
+    hook(`${CALL_ENDED_PATH}toolu_c`);
+
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'terminal', id: ask?.id }],
+    });
+  });
+
+  it('lists the request alone when the screen shows the input box: the call of its own runs', async () => {
+    await leftAt(stubScreen('input-box'), openCall('toolu_stub', LATER_CALL_AT), channelCall);
+
+    await adopted();
+
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'request', id: REQUEST_ID }],
+    });
+    expect(driver.askOfCalls).toEqual([]);
+  });
+});
+
+describe('a record that lags what the screen shows', () => {
+  it('is read again each interval until it holds the call, the ask then taken back; nothing told before', async () => {
+    await leftLive();
+    const noCall = standing(turnWith());
+    const withCall = standing(turnWith(openCall('toolu_stub')));
+    driver.standings.set(conversationOf(KEY), [noCall, noCall, withCall]);
+    host.show(KEY, stubScreen('dialog'));
+    const { adopted: done } = await adopting();
+
+    await settle();
+    expect(told).toEqual([]);
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_INTERVAL_MS);
+    expect(told).toEqual([]);
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_INTERVAL_MS);
+    await done;
+
+    const [ask] = asks.pending(KEY);
+    expect(ask).toMatchObject({ answerable: 'terminal', since: CALL_AT });
+    expect(told).toEqual([
+      { key: KEY, state: 'waiting', since: CALL_AT, pending: [{ kind: 'terminal', id: ask?.id }] },
+    ]);
+    expect(driver.standingCalls).toHaveLength(3);
+    expect(new Set(driver.standingCalls.map(({ options }) => options.since))).toEqual(
+      new Set([LAUNCHED_AT]),
+    );
+    await vi.advanceTimersByTimeAsync(2 * RECORD_LAG_INTERVAL_MS);
+    expect(driver.standingCalls).toHaveLength(3);
+  });
+
+  it('stops being read once the screen shows the input box', async () => {
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(resting));
+    host.showInTurn(KEY, [stubScreen('dialog'), stubScreen('dialog'), stubScreen('input-box')]);
+    const { adopted: done } = await adopting();
+
+    await vi.advanceTimersByTimeAsync(2 * RECORD_LAG_INTERVAL_MS);
+    await done;
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'idle',
+      since: ENTRY_AT,
+      lastMessage: 'Earlier.',
+    });
+    const readings = driver.standingCalls.length;
+    await vi.advanceTimersByTimeAsync(2 * RECORD_LAG_INTERVAL_MS);
+    expect(driver.standingCalls).toHaveLength(readings);
+  });
+
+  it('waits in the terminal once its bound passed with the record still unexplaining, read no more, moved by the next hook', async () => {
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(inTurn));
+    host.show(KEY, stubScreen('dialog'));
+    let settled = false;
+    const { adopted: done } = await adopting();
+    void done.then(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_BOUND_MS - RECORD_LAG_INTERVAL_MS);
+    expect(settled).toBe(false);
+    expect(told).toEqual([]);
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_INTERVAL_MS);
+    await done;
+
+    expect(told).toEqual([
+      { key: KEY, state: 'waiting', since: ENTRY_AT, pending: [{ kind: 'terminal' }] },
+    ]);
+    const readings = driver.standingCalls.length;
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_INTERVAL_MS);
+    expect(driver.standingCalls).toHaveLength(readings);
+    hook('/working');
+    expect(sessionOf()?.state).toBe('busy');
+  });
+
+  it('waits in the terminal from the launch, never starting, when nothing is recorded by its bound', async () => {
+    await leftLive();
+    host.show(KEY, stubScreen('unknown'));
+
+    await adoptedPastTheRecordLag();
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: LAUNCHED_AT,
+      pending: [{ kind: 'terminal' }],
+    });
+    hook('/working');
+    expect(sessionOf()?.state).toBe('busy');
+  });
+
+  it('is read no more once the session is gone meanwhile: ended lost, nothing told after', async () => {
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(inTurn));
+    host.show(KEY, stubScreen('dialog'));
+    const { adopted: done } = await adopting();
+    await settle();
+
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+    expect(sessionOf()).toMatchObject({ state: 'ended', reason: 'lost' });
+    const readings = driver.standingCalls.length;
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_BOUND_MS);
+    await done;
+
+    expect(driver.standingCalls).toHaveLength(readings);
+    expect(told.map(({ state }) => state)).toEqual(['ended']);
+  });
+
+  it('is read no more once the core closes: the adoption rejects', async () => {
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(inTurn));
+    host.show(KEY, stubScreen('dialog'));
+    const { adopted: done } = await adopting();
+    await settle();
+
+    sessions.close();
+    const readings = driver.standingCalls.length;
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_BOUND_MS);
+
+    await expect(done).rejects.toBeInstanceOf(SessionsClosedError);
+    expect(driver.standingCalls).toHaveLength(readings);
+  });
+
+  it('is rebuilt from the last reading that succeeded when a reading again fails', async () => {
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), [
+      standing(inTurn),
+      Object.assign(new Error('EACCES'), { code: 'EACCES' }),
+    ]);
+    host.show(KEY, stubScreen('dialog'));
+    const { adopted: done } = await adopting();
+
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_INTERVAL_MS);
+    await done;
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: ENTRY_AT,
+      pending: [{ kind: 'terminal' }],
+    });
+    expect(driver.standingCalls).toHaveLength(2);
+  });
+
+  it('delays no other session adopted beside it', async () => {
+    await leftLive(KEY);
+    await leftLive(OTHER_KEY);
+    driver.standings.set(conversationOf(KEY), standing(inTurn));
+    driver.standings.set(conversationOf(OTHER_KEY), standing(resting));
+    host.show(KEY, stubScreen('dialog'));
+    host.show(OTHER_KEY, stubScreen('input-box'));
+    const order: string[] = [];
+    sessions.follow((listed) => {
+      for (const session of listed) {
+        if (!order.includes(session.key)) order.push(session.key);
+      }
+    });
+    const { adopted: done } = await adopting();
+
+    await settle();
+    expect(order).toEqual([OTHER_KEY]);
+    await vi.advanceTimersByTimeAsync(RECORD_LAG_BOUND_MS);
+    await done;
+    expect(order).toEqual([OTHER_KEY, KEY]);
+  });
+});
+
+describe('a second restart, the agent on the same calls still', () => {
+  it('takes the ask back by a new id, and settles the request lost again by the same id, once', async () => {
+    await leftAt(stubScreen('unknown'), openCall('toolu_stub', LATER_CALL_AT), channelCall);
+    await adopted();
+    const [first] = asks.pending(KEY);
+    sessions.close();
+    lost = [];
+
+    asks = createTestAsks();
+    sessions = createCore();
+    await adopted();
+
+    const [again] = asks.pending(KEY);
+    expect(again?.id).toEqual(expect.any(String));
+    expect(again?.id).not.toBe(first?.id);
+    expect(lost).toEqual([[KEY, REQUEST_ID, 'awaitReview', expect.any(String)]]);
+    expect(sessionOf()).toMatchObject({
+      pending: expect.arrayContaining([
+        { kind: 'terminal', id: again?.id },
+        { kind: 'request', id: REQUEST_ID },
+      ]),
+    });
   });
 });

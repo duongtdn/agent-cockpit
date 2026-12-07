@@ -12,6 +12,20 @@ import type { Pending, Session, StartupDialog } from '../../shared/session.js';
 import type { AgentStanding, OpenCall, RecordStanding, ScreenReading } from '../driver.js';
 import type { SessionCourse } from './session-states.js';
 
+/**
+ * How often the record of a session found at a screen its record does not
+ * explain is read again: the agent writes its record a moment after its
+ * hooks.
+ */
+export const RECORD_LAG_INTERVAL_MS = 100;
+
+/**
+ * How long the record of such a session is read again before it is
+ * rebuilt from what it holds: the agent's record has been seen to lag its
+ * hooks by about a second.
+ */
+export const RECORD_LAG_BOUND_MS = 2_000;
+
 /** What a rebuild knows of the launch: how its first prompt was given, and when. */
 export interface LaunchFacts {
   /** On the agent's command line, to be typed once it was ready, or none. */
@@ -54,30 +68,81 @@ export type ScreenNeed = 'none' | 'shows' | 'shows-and-ready';
  */
 export type RebuiltWatch = 'none' | 'start-up' | 'start-up-idle-box' | 'panel';
 
+/** A channel call a session found live waits on: its request went with the stopped server. */
+export interface LostRequest {
+  /** The agent's id of the call. */
+  readonly ref: string;
+  /** When the agent recorded it. */
+  readonly at: string;
+  /** The channel's message it calls. */
+  readonly message: string;
+}
+
 /** The rebuilt state of a session found live. */
 export interface Rebuilt {
-  /** Its course, as the core follows it from then on. */
+  /**
+   * Its course, as the core follows it from then on. A course waiting on
+   * a call handed on lists for it what the core cannot open: a wait in the
+   * terminal in place of the ask of `reopen`, nothing for `lostRequests`.
+   */
   readonly course: SessionCourse;
   /** Whether its agent counts as heard past its start: its record told a turn or a command. */
   readonly heard: boolean;
   /** What watches it once it is live. */
   readonly watch: RebuiltWatch;
+  /** The one call of its own open behind a dialog, whose ask the core takes back. */
+  readonly reopen?: OpenCall;
+  /** The channel's calls open, oldest first, whose requests the core settles lost and waits on; absent for none. */
+  readonly lostRequests?: readonly LostRequest[];
 }
 
 /**
- * Tells what a rebuild reads of a session's screen before its course: none
- * where the record tells the state, what the screen shows where an open
- * call's dialog or a start may wait, and, for a session launched with no
- * prompt on its command line that recorded nothing, also whether the agent
- * waits for a prompt.
+ * Tells what a rebuild reads of a session's screen before its course: what
+ * it shows, for every session, since a dialog may wait where the record
+ * lags; and, for a session launched with no prompt on its command line
+ * that recorded nothing, also whether the agent waits for a prompt.
  *
  * @param standing - Where the agent stands; `undefined` when its record could not be read.
  * @param launch - How the launch gave its first prompt.
  */
 export function screenNeeded(standing: AgentStanding | undefined, launch: LaunchFacts): ScreenNeed {
-  if (standing?.kind === 'resting') return 'none';
-  if (standing?.kind === 'in-turn') return ownCallsOf(standing).length > 0 ? 'shows' : 'none';
+  if (standing?.kind === 'resting' || standing?.kind === 'in-turn') return 'shows';
   return launch.prompt === 'command-line' ? 'shows' : 'shows-and-ready';
+}
+
+/**
+ * Tells whether a session's record may not hold yet the ask its screen
+ * shows, so that it is worth reading again: a screen its record does not
+ * explain ({@link screenUnexplained}) that may be an ask's dialog — one of
+ * no name, or a dialog that is no start-up dialog. A named start-up dialog
+ * or a panel is never an ask's: the screen alone decides it.
+ *
+ * @param read - Where the agent stands and its tasks; `undefined` when its record could not be read.
+ * @param screen - What was read of its screen.
+ * @returns Whether to read the record again.
+ */
+export function recordLags(read: RecordStanding | undefined, screen: ScreenSeen): boolean {
+  return screenUnexplained(read, screen) && mayBeAnAsksDialog(screen);
+}
+
+/**
+ * Whether a session's screen shows no input box that its record does not
+ * explain: no call of its own open that a dialog would be for. A session
+ * resting with a background task running is explained: the dialog may be
+ * the task's. A record that could not be read explains nothing here.
+ */
+function screenUnexplained(read: RecordStanding | undefined, screen: ScreenSeen): boolean {
+  if (read === undefined || !showsNoInputBox(screen)) return false;
+  const { standing } = read;
+  if (standing.kind === 'in-turn') return ownCallsOf(standing).length === 0;
+  if (standing.kind === 'resting') return read.tasks.length === 0;
+  return true;
+}
+
+/** Whether what the screen shows may be an ask's dialog: not a named start-up dialog, not a panel. */
+function mayBeAnAsksDialog(screen: ScreenSeen): boolean {
+  if (screen.seen !== 'read') return false;
+  return screen.shows === 'unknown' || (screen.shows === 'dialog' && screen.dialog === undefined);
 }
 
 /**
@@ -97,15 +162,34 @@ export function rebuiltCourse(
   launch: LaunchFacts,
 ): Rebuilt {
   const standing = read?.standing;
-  const seen = screenNeeded(standing, launch) === 'none' ? { seen: 'not-read' as const } : screen;
-  if (standing?.kind === 'resting') return heard({ session: idleOf(key, standing, read) });
-  if (standing?.kind === 'in-turn') return heard(inTurnCourse(key, standing, read, seen));
-  return nothingRecorded(key, seen, launch);
+  if (standing?.kind === 'resting') {
+    return heard({ session: restingSession(key, standing, read, screen) });
+  }
+  if (standing?.kind === 'in-turn') return inTurnRebuilt(key, standing, read, screen);
+  return nothingRecorded(key, screen, launch);
 }
 
 /** A course rebuilt from a record that told a turn: heard, watched by nothing. */
-function heard(course: SessionCourse): Rebuilt {
-  return { course, heard: true, watch: 'none' };
+function heard(course: SessionCourse, handedOn: Partial<Rebuilt> = {}): Rebuilt {
+  return { course, heard: true, watch: 'none', ...handedOn };
+}
+
+/**
+ * A turn over: `idle`; but `waiting` in the terminal at a screen with no
+ * input box the record does not explain (read again for its bound where
+ * it may be an ask's dialog), unless a background task runs, whose the
+ * dialog may be.
+ */
+function restingSession(
+  key: string,
+  standing: Extract<AgentStanding, { kind: 'resting' }>,
+  read: RecordStanding | undefined,
+  screen: ScreenSeen,
+): Session {
+  if (screenUnexplained(read, screen)) {
+    return { key, state: 'waiting', since: standing.at, pending: [{ kind: 'terminal' }] };
+  }
+  return idleOf(key, standing, read);
 }
 
 function idleOf(
@@ -126,53 +210,77 @@ function idleOf(
 }
 
 /**
- * A turn open: `busy`, but `waiting` in the terminal when a call of its own
- * is open and the screen shows no input box — a dialog no hook holds any
- * more. The prompt stays withdrawable only while nothing else of the turn
- * is recorded.
+ * A turn open: `busy`; `waiting` in the terminal when the screen shows no
+ * input box — on the one call of its own open, whose ask is handed on, on
+ * several, or on a dialog the record does not explain; `waiting` on the
+ * channel's calls open, whose requests are handed on, whatever the screen
+ * shows. The prompt stays withdrawable only while nothing else of the
+ * turn is recorded.
  */
-function inTurnCourse(
+function inTurnRebuilt(
   key: string,
   standing: Extract<AgentStanding, { kind: 'in-turn' }>,
   read: RecordStanding | undefined,
   screen: ScreenSeen,
-): SessionCourse {
+): Rebuilt {
   const tasks = read?.tasks ?? [];
   const turn = {
     promptTakenAt: standing.at,
     ...(tasks.length === 0 ? {} : { tasksDuringTurn: tasks }),
   };
   const calls = ownCallsOf(standing);
-  const oldest = calls[0];
-  if (oldest !== undefined && showsNoInputBox(screen)) {
+  const lostRequests = lostRequestsOf(standing);
+  const atADialog = showsNoInputBox(screen);
+  if (atADialog || lostRequests.length > 0) {
+    const waitedOn = [...(atADialog ? calls : []), ...lostRequests];
     const waiting: Session = {
       key,
       state: 'waiting',
-      since: oldest.at,
-      pending: [{ kind: 'terminal' }],
+      since: oldestTime(waitedOn) ?? standing.at,
+      pending: atADialog ? [{ kind: 'terminal' }] : [],
     };
-    return { session: waiting, ...turn };
+    const [only, ...others] = calls;
+    return heard(
+      { session: waiting, ...turn },
+      {
+        ...(atADialog && only !== undefined && others.length === 0 ? { reopen: only } : {}),
+        ...(lostRequests.length === 0 ? {} : { lostRequests }),
+      },
+    );
   }
   const busy: Session = { key, state: 'busy', since: standing.at };
   const withdrawable =
     calls.length === 0 && standing.calls.length === 0 ? standing.withdrawable : undefined;
-  return {
+  return heard({
     session: busy,
     ...turn,
     ...(withdrawable === undefined ? {} : { withdrawablePrompt: withdrawable }),
-  };
+  });
+}
+
+/** The channel's calls open, oldest first, as the requests lost with the stopped server. */
+function lostRequestsOf(standing: Extract<AgentStanding, { kind: 'in-turn' }>): LostRequest[] {
+  return byTime(standing.calls).flatMap(({ ref, at, channel }) =>
+    channel === undefined ? [] : [{ ref, at, message: channel }],
+  );
+}
+
+/** The earliest of the times, `undefined` for none. */
+function oldestTime(waitedOn: readonly { readonly at: string }[]): string | undefined {
+  return byTime(waitedOn)[0]?.at;
 }
 
 /**
  * A session whose agent recorded nothing since its launch, or whose record
- * could not be read: a start-up dialog or a panel waits in the terminal;
- * the agent ready for a prompt it was not launched with is `idle`;
- * anything else is `starting`, watched as a launch is.
+ * could not be read: a start-up dialog or a panel waits in the terminal,
+ * and so does any other screen with no input box, its start watched; the
+ * agent ready for a prompt it was not launched with is `idle`; anything
+ * else is `starting`, watched as a launch is.
  */
 function nothingRecorded(key: string, screen: ScreenSeen, launch: LaunchFacts): Rebuilt {
   const since = launch.launchedAt;
   const promptOnCommandLine = launch.prompt === 'command-line';
-  if (screen.seen === 'read' && (screen.shows === 'dialog' || screen.shows === 'panel')) {
+  if (screen.seen === 'read' && showsNoInputBox(screen)) {
     const pending: Pending =
       screen.shows === 'dialog' && screen.dialog !== undefined
         ? { kind: 'terminal', dialog: screen.dialog }
@@ -204,7 +312,10 @@ function showsNoInputBox(screen: ScreenSeen): boolean {
 
 /** The open calls of the session's own, oldest first: the app channel's call waits on no person. */
 function ownCallsOf(standing: Extract<AgentStanding, { kind: 'in-turn' }>): readonly OpenCall[] {
-  return standing.calls
-    .filter((call) => call.channel === undefined)
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return byTime(standing.calls.filter((call) => call.channel === undefined));
+}
+
+/** The items, oldest first. */
+function byTime<T extends { readonly at: string }>(items: readonly T[]): T[] {
+  return [...items].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }

@@ -5,7 +5,7 @@ import type { Issue } from '../shared/cockpit-error.js';
  * or a request opened. Frozen to its deepest field before any sink sees it.
  */
 export interface ChannelCall {
-  /** Its id, a random UUID: a request's is the id `respond` takes. */
+  /** Its id, as the runtime's `idOf` gave it (a random UUID by default): a request's is the id `respond` takes. */
   readonly id: string;
   /** The connection it came on, as `authenticate` gave it. */
   readonly connection: string;
@@ -36,16 +36,18 @@ export interface ChannelRefusal {
   readonly meta: Readonly<Record<string, unknown>>;
 }
 
-/** A request that left the open ones: answered by the app, or cancelled. */
+/** A request that left the open ones: answered by the app, cancelled, or lost with an earlier process. */
 export interface ChannelSettlement {
   readonly id: string;
   readonly connection: string;
   readonly message: string;
   /**
    * `app` when answered; `cancelled` when the agent cancelled it, its
-   * connection closed, or an answer found the connection gone.
+   * connection closed, or an answer found the connection gone; `lost` when
+   * it was pending in an earlier process of the app, whose stream to the
+   * agent went with it.
    */
-  readonly by: 'app' | 'cancelled';
+  readonly by: 'app' | 'cancelled' | 'lost';
   /** When it was settled, ISO 8601. */
   readonly at: string;
   /** For `app`: the answer written to the agent, as the output schema gave it. */

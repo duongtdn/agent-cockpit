@@ -2,7 +2,7 @@ import { accessSync, chmodSync, constants, statSync, writeFileSync } from 'node:
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { shellWord } from '../../../src/claude-code/launching.ts';
-import type { Driver, LaunchCommand } from '../../../src/server/driver.ts';
+import type { Driver, Launch, LaunchCommand } from '../../../src/server/driver.ts';
 import { pinnedAgentBinary } from './binary.ts';
 import {
   type AgentFolders,
@@ -18,10 +18,21 @@ import { createAgentFolders, type McpServersOf } from './run-root.ts';
 const AGENT_COMMAND = 'claude';
 
 /**
+ * The launch's variable that names, to the shim, the variables the driver
+ * added over the launch's own environment: computed for each launch, where
+ * the guard reads it, and never given to the agent.
+ */
+const ADDED_VARIABLES = 'REAL_AGENT_SHIM_ADDED';
+
+/** The form of a variable's name the shim's shell can expand. */
+const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
  * The pinned agent in place of the `claude` a driver launches, for a test
  * that runs a cockpit with its real driver: a `claude` of the run's own,
  * first on the server's `PATH`, runs the pinned binary with the recipe's
- * variables and no other, whatever the server's environment holds. The
+ * variables and those the driver's launch adds, no other, whatever the
+ * server's environment holds: the agent runs as the product runs it. The
  * driver's launches are checked by the guard before the cockpit starts
  * them, as the runner's are.
  */
@@ -40,7 +51,12 @@ export interface RealAgentShim extends AgentFolders {
    * it: the command resolves to this shim on the launch's `PATH`; the
    * settings file the driver wrote is made read-only, then it and every
    * argument, the work folder and every settings file the agent would read
-   * pass the guard's rules, under the variables the shim gives the agent.
+   * pass the guard's rules, under the variables the shim gives the agent:
+   * the recipe's, those named in {@link RealAgentShimOptions.passedOn} and
+   * every one the launch's command adds over the launch's own environment
+   * (a name it does not carry, or another value), but a name the recipe
+   * gives, whose value stays the recipe's. The command carries one variable
+   * more, which names the added ones to the shim and reaches no agent.
    * Nothing else of the driver changes.
    *
    * @param driver - The driver, as an app builds it.
@@ -69,6 +85,11 @@ export interface RealAgentShimOptions {
   readonly passedOn?: readonly string[];
   /** The person's MCP servers, in the agent's configuration file; none by default. */
   readonly mcpServers?: McpServersOf;
+  /**
+   * The program the shim runs, by its absolute path: the pinned agent by
+   * default; a test of the shim's own gives one that reports what it was given.
+   */
+  readonly program?: string;
 }
 
 /**
@@ -88,18 +109,20 @@ export async function startRealAgentShim(
 ): Promise<RealAgentShim> {
   const apiOrigin = loopbackOrigin(apiBaseUrl);
   const { leftOutOfRecipe = [], variables = {}, passedOn = [], mcpServers } = options;
+  const program = options.program ?? pinnedAgentBinary();
   const folders = await createAgentFolders(leftOutOfRecipe, mcpServers);
   const environment = { ...agentEnvironment(folders, apiOrigin), ...variables };
   const shimFolder = join(folders.root, 'bin');
   const stateFolder = join(folders.root, 'state');
   await mkdir(shimFolder);
-  const shim = writeRealAgentShim(shimFolder, environment, pinnedAgentBinary(), passedOn);
+  const shim = writeRealAgentShim(shimFolder, environment, program, passedOn);
 
-  function checkLaunch(command: LaunchCommand, workFolder: string): void {
-    const program = onPath(command.command, command.environment.PATH, workFolder);
-    if (program !== shim) {
+  function checkLaunch(command: LaunchCommand, launch: Launch): string[] {
+    const workFolder = launch.directory;
+    const resolved = onPath(command.command, command.environment.PATH, workFolder);
+    if (resolved !== shim) {
       throw new Error(
-        `The real agent is not started: ${JSON.stringify(command.command)} on the launch's PATH is ${JSON.stringify(program)}, not the shim ${shim}.`,
+        `The real agent is not started: ${JSON.stringify(command.command)} on the launch's PATH is ${JSON.stringify(resolved)}, not the shim ${shim}.`,
       );
     }
     makeSettingsReadOnly(command.args, folders.root);
@@ -109,12 +132,19 @@ export async function startRealAgentShim(
         return value === undefined ? [] : [[name, value]];
       }),
     );
+    const added = addedNames(command.environment, launch.environment).filter(
+      (name) => !(name in environment) && !passedOn.includes(name),
+    );
+    const addedVariables = Object.fromEntries(
+      added.map((name) => [name, command.environment[name] as string]),
+    );
     assertStaysLocal({
-      environment: { ...environment, ...passed },
+      environment: { ...environment, ...passed, ...addedVariables },
       args: command.args,
       workFolder,
       root: folders.root,
     });
+    return added;
   }
 
   return {
@@ -129,19 +159,44 @@ export async function startRealAgentShim(
       ...driver,
       async launch(launch) {
         const command = await driver.launch(launch);
-        checkLaunch(command, launch.directory);
-        return command;
+        const added = checkLaunch(command, launch);
+        return {
+          ...command,
+          environment: { ...command.environment, [ADDED_VARIABLES]: added.join(' ') },
+        };
       },
     }),
   };
 }
 
 /**
+ * The names of the variables a launch's command sets over the launch's own
+ * environment: one it does not carry, or with another value. One carried
+ * unchanged is the server's, not the driver's.
+ *
+ * @throws Error for a name the shim's shell could not expand.
+ */
+function addedNames(
+  command: Readonly<Record<string, string>>,
+  launch: Readonly<Record<string, string>>,
+): string[] {
+  const added = Object.keys(command).filter((name) => launch[name] !== command[name]);
+  const unnamed = added.find((name) => !VARIABLE_NAME.test(name));
+  if (unnamed !== undefined) {
+    throw new Error(
+      `The real agent is not started: the launch adds ${JSON.stringify(unnamed)}, not a variable's name.`,
+    );
+  }
+  return added;
+}
+
+/**
  * Writes a `claude` that runs a program with exactly the variables given,
  * the terminal's own ({@link TERMINAL_VARIABLES}), the ones the session
- * host sets, and those passed on from the launch when it carries them:
- * everything else the launch carries is dropped. The arguments pass as
- * they are.
+ * host sets, those passed on from the launch when it carries them, and
+ * those its `REAL_AGENT_SHIM_ADDED` names (a guarded driver's launch names
+ * there what the driver added), each over the given: everything else the
+ * launch carries is dropped. The arguments pass as they are.
  *
  * @param folder - An existing folder of the run's own.
  * @param environment - The variables the program is given.
@@ -158,7 +213,7 @@ export function writeRealAgentShim(
   passedOn: readonly string[] = [],
 ): string {
   if (program.includes('=')) throw new Error(`The program's path holds "=": ${program}`);
-  const unnamed = passedOn.find((name) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+  const unnamed = passedOn.find((name) => !VARIABLE_NAME.test(name));
   if (unnamed !== undefined) throw new Error(`Not a variable's name: ${JSON.stringify(unnamed)}`);
   const shim = join(folder, AGENT_COMMAND);
   // `${NAME+"NAME=$NAME"}` is one word when the terminal or the launch set NAME, and none when not.
@@ -170,10 +225,20 @@ export function writeRealAgentShim(
     ...TERMINAL_VARIABLES.map(whenSet),
     ...given,
     ...passedOn.map(whenSet),
-    shellWord(program),
     '"$@"',
   ];
-  writeFileSync(shim, `#!/bin/sh\nexec ${words.join(' ')}\n`);
+  // Each added variable goes before the program as one `NAME=value` word, which env sets after
+  // the given ones; a name that is none (a launch no guard read) stops the shim before any eval.
+  const script = [
+    '#!/bin/sh',
+    `set -- ${shellWord(program)} "$@"`,
+    `for name in $${ADDED_VARIABLES}; do`,
+    `  case $name in ''|[0-9]*|*[!A-Za-z0-9_]*) echo "Not a variable's name: $name" >&2; exit 70;; esac`,
+    '  eval "set -- \\"\\$name=\\$$name\\" \\"\\$@\\""',
+    'done',
+    `exec ${words.join(' ')}`,
+  ];
+  writeFileSync(shim, `${script.join('\n')}\n`);
   chmodSync(shim, 0o700);
   return shim;
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineChannel, request } from '../../src/channel/index.ts';
+import { requestIdOf } from '../../src/server/sessions/request-ids.ts';
 import { noChannel } from '../../src/server/sessions/session-channels.ts';
 import { LIVENESS_INTERVAL_MS, SCREEN_INTERVAL_MS } from '../../src/server/sessions/sessions.ts';
 import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
@@ -86,8 +87,8 @@ function sessionOf(key = KEY): Session | undefined {
   return world.sessions.session(key);
 }
 
-async function busySession(key = KEY): Promise<void> {
-  const launched = world.sessions.launch({ key, directory: DIRECTORY, conversationId: `c-${key}` });
+async function busySession(key = KEY, conversationId = `c-${key}`): Promise<void> {
+  const launched = world.sessions.launch({ key, directory: DIRECTORY, conversationId });
   await settle();
   hook('/ready', key);
   await launched;
@@ -892,6 +893,177 @@ describe('the records for the activity listing', () => {
         arguments: { rooms: [] },
         input: { rooms: [], floors: 1 },
       }),
+    ]);
+  });
+});
+
+/** A process of the app anew: a world of its own, its follow and handlers as `beforeEach` gives them. */
+function restartedWorld(): void {
+  world.close();
+  world = channelWorld();
+  calls = [];
+  requests = [];
+  settlements = [];
+  world.channels.on('awaitReview', (call) => void calls.push(call));
+  world.channels.follow(
+    'awaitReview',
+    (each) => void requests.push(each),
+    (settled) => void settlements.push(settled),
+  );
+}
+
+/** The id a request is given, in a process anew, for a call of a ref in a session of a key and conversation. */
+async function idInNewProcess(key: string, conversationId: string, ref: string): Promise<string> {
+  restartedWorld();
+  await busySession(key, conversationId);
+  await requestOf({ key, ref });
+  return requests[0]?.id ?? '';
+}
+
+describe("a request's id", () => {
+  it("is the same in another process for the same key, conversation and agent's call, shaped as a UUID", async () => {
+    await busySession(KEY, 'c-1');
+    await requestOf({ ref: 'toolu_1' });
+    const first = requests[0]?.id;
+
+    const again = await idInNewProcess(KEY, 'c-1', 'toolu_1');
+
+    expect(first).toMatch(UUID);
+    expect(again).toBe(first);
+  });
+
+  it.each([
+    ['another key', OTHER_KEY, 'c-1', 'toolu_1'],
+    ['another conversation', KEY, 'c-2', 'toolu_1'],
+    ["another agent's call", KEY, 'c-1', 'toolu_2'],
+  ])('differs for %s', async (_title, key, conversationId, ref) => {
+    const base = await idInNewProcess(KEY, 'c-1', 'toolu_1');
+
+    expect(await idInNewProcess(key, conversationId, ref)).not.toBe(base);
+  });
+
+  it("is a new UUID for each call that carries no id of the agent's", async () => {
+    await busySession();
+    await requestOf({ rpcId: 1 });
+    await requestOf({ rpcId: 2 });
+
+    const [first, second] = requests.map((each) => each.id);
+    expect(first).toMatch(UUID);
+    expect(second).toMatch(UUID);
+    expect(first).not.toBe(second);
+  });
+
+  it('is never one held: a second call of the same ref while the first is pending, or once it is settled, gets its own', async () => {
+    await busySession();
+    await requestOf({ ref: 'toolu_1', rpcId: 1 });
+    await requestOf({ ref: 'toolu_1', rpcId: 2 });
+    const [first, second] = requests.map((each) => each.id);
+
+    expect(second).not.toBe(first);
+    expect(world.channels.snapshot().pending.map((each) => each.id)).toEqual([first, second]);
+    await world.channels.respond(first ?? '', ANSWER);
+    expect(settlements.map((each) => each.id)).toEqual([first]);
+    expect(world.channels.snapshot().pending.map((each) => each.id)).toEqual([second]);
+
+    await requestOf({ ref: 'toolu_1', rpcId: 3 });
+    const third = requests[2]?.id;
+    expect(third).toMatch(UUID);
+    expect([first, second]).not.toContain(third);
+    await expect(world.channels.respond(third ?? '', ANSWER)).resolves.toBeUndefined();
+  });
+
+  it('is never one settled lost at start: a live call whose ref makes it gets its own, pending and answerable', async () => {
+    await busySession(KEY, 'c-1');
+    const lost = requestIdOf(KEY, 'c-1', 'toolu_1');
+    world.channels.lostAtStart(KEY, lost, 'awaitReview', T0.toISOString());
+
+    await requestOf({ ref: 'toolu_1' });
+    const live = requests[0]?.id;
+
+    expect(live).toMatch(UUID);
+    expect(live).not.toBe(lost);
+    expect(world.channels.snapshot().pending.map((each) => each.id)).toEqual([live]);
+    await expect(world.channels.respond(live ?? '', ANSWER)).resolves.toBeUndefined();
+  });
+});
+
+describe('a request lost at start', () => {
+  const LOST = '0b7e2c4a-5d1f-4c3e-9a8b-1f2e3d4c5b6a';
+  const AT = '2026-11-29T10:00:05.000Z';
+
+  it('is kept settled lost for the snapshot, told once to the followers of its message, never to an on handler', async () => {
+    await busySession();
+    const connection = world.sessions.channelLaunchOf(KEY)?.connection;
+
+    world.channels.lostAtStart(KEY, LOST, 'awaitReview', AT);
+
+    const lost = {
+      id: LOST,
+      message: 'awaitReview',
+      by: 'lost',
+      at: AT,
+      connection,
+      session: { key: KEY },
+    };
+    const { pending, settled } = world.channels.snapshot();
+    expect(connection).toMatch(UUID);
+    expect(settled).toEqual([lost]);
+    expect(pending.map((each) => each.id)).not.toContain(LOST);
+    expect(settlements).toEqual([lost]);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses an answer unknown-id before it is recorded, already-settled by lost after', async () => {
+    await busySession();
+
+    const before = await refusalOf(world.channels.respond(LOST, ANSWER));
+    world.channels.lostAtStart(KEY, LOST, 'awaitReview', AT);
+    const after = await refusalOf(world.channels.respond(LOST, ANSWER));
+
+    expect(before).toBeInstanceOf(CockpitError);
+    expect(before).toMatchObject({ code: 'unknown-id', id: LOST });
+    expect(after).toBeInstanceOf(CockpitError);
+    expect(after).toMatchObject({ code: 'already-settled', id: LOST, by: 'lost' });
+  });
+
+  it('is not one this process opened, open or settled: nothing held, told or recorded, and says so', async () => {
+    await busySession(KEY, 'c-1');
+    await requestOf({ ref: 'toolu_1' });
+    const id = requests[0]?.id ?? '';
+    const recordsBefore = world.records.length;
+
+    const whileOpen = world.channels.lostAtStart(KEY, id, 'awaitReview', AT);
+    await world.channels.respond(id, ANSWER);
+    const toldBefore = settlements.length;
+    const onceSettled = world.channels.lostAtStart(KEY, id, 'awaitReview', AT);
+
+    expect(id).toBe(requestIdOf(KEY, 'c-1', 'toolu_1'));
+    expect([whileOpen, onceSettled]).toEqual([false, false]);
+    expect(settlements).toHaveLength(toldBefore);
+    expect(world.channels.snapshot().settled.map(({ id, by }) => ({ id, by }))).toEqual([
+      { id, by: 'app' },
+    ]);
+    expect(
+      world.records.slice(recordsBefore).filter((record) => record.type === 'settled'),
+    ).toHaveLength(1);
+  });
+
+  it("is written once as its key's settled record, by lost", async () => {
+    await busySession();
+    const connection = world.sessions.channelLaunchOf(KEY)?.connection;
+
+    world.channels.lostAtStart(KEY, LOST, 'awaitReview', AT);
+
+    expect(world.records.filter((record) => record.type === 'settled')).toEqual([
+      {
+        type: 'settled',
+        key: KEY,
+        id: LOST,
+        connection,
+        message: 'awaitReview',
+        by: 'lost',
+        at: AT,
+      },
     ]);
   });
 });

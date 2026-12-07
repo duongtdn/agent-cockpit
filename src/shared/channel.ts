@@ -52,14 +52,15 @@ export interface ChannelRequest<Message extends string = string, Input = unknown
  * A request that left the pending ones: answered by the app (`app`),
  * cancelled by the agent, its turn interrupted, its connection closed or
  * its session ended (`cancelled`), or pending across a restart of the
- * app's server (`lost`: reserved, not emitted by this version).
+ * app's server (`lost`: its stream to the agent went with the stopped
+ * process; told by the new one, by the id the app was given).
  */
 export interface ChannelSettled<Message extends string = string> {
   /** The request's id. */
   readonly id: string;
   /** The request's message. */
   readonly message: Message;
-  /** What settled it: the app's answer, a cancellation, or a restart (reserved). */
+  /** What settled it: the app's answer, a cancellation, or a restart. */
   readonly by: 'app' | 'cancelled' | 'lost';
   /** When it was settled, ISO 8601. */
   readonly at: string;

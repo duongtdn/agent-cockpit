@@ -66,10 +66,14 @@ export interface ContractCockpit {
    * app. {@link cockpit} names the new one from then on, and the teardown
    * ends it.
    *
+   * @param options - `beforeStart` is waited for between the close and the
+   * new cockpit: what the agent does as the old one goes (a dialog it draws
+   * once its hook is dropped), which an app's new process, slower to start
+   * than this one, would find done.
    * @returns Once the new cockpit was created.
    * @throws What `createCockpit` throws; the closed cockpit stays the one named then.
    */
-  restart(): Promise<void>;
+  restart(options?: { readonly beforeStart?: () => Promise<void> }): Promise<void>;
   /** The folder the sessions work in: the cockpit's `directory`. */
   readonly workFolder: string;
   /** The run's temporary root, which holds the other folders. */
@@ -450,9 +454,10 @@ export async function startContractCockpit(
     get cockpit() {
       return cockpit;
     },
-    async restart() {
+    async restart(restartOptions = {}) {
       following.stop();
       await cockpit.close();
+      await restartOptions.beforeStart?.();
       cockpit = await createCockpit<ChannelShape | undefined>(cockpitOptions);
       app.serve(cockpit);
       following.watch(cockpit);

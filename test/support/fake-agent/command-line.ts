@@ -10,6 +10,8 @@ export interface CommandLine {
   readonly permissionMode: string;
   /** The model given with `--model`, as it was written; none when the launch names none. */
   readonly model: string | undefined;
+  /** The file given with `--mcp-config`, where the app's channel is; none when the launch gives none. */
+  readonly mcpConfigFile: string | undefined;
   /** The prompt that follows `--`: submitted with no keys. */
   readonly prompt: string | undefined;
 }
@@ -55,6 +57,7 @@ export function parseCommandLine(args: readonly string[]): CommandLine {
     settingsFile: options.get('--settings'),
     permissionMode: options.get('--permission-mode') ?? 'default',
     model: options.get('--model'),
+    mcpConfigFile: options.get('--mcp-config'),
     prompt: prompts[0],
   };
 }

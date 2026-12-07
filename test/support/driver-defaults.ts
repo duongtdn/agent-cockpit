@@ -4,7 +4,7 @@ import type { Driver } from '../../src/server/driver.ts';
  * The parts of a driver that a test double's tests do not exercise: no
  * agent found, every part and environment fitting, a confined network (a plan approved into any mode among it), a screen that tells
  * nothing and no sign on it, nothing told outside the hooks, no input box (nothing typed or cleared), every first prompt
- * fitting the launch, the same settings for every part, SIGTERM to end, Esc to interrupt (a held ask by a reply that names it), each answer replied as it is, every channel name fitting, no call's id read and no record kept. A double spreads them, then gives what its tests rest on.
+ * fitting the launch, the same settings for every part, SIGTERM to end, Esc to interrupt (a held ask by a reply that names it), each answer replied as it is, every channel name fitting, no call's id read, no record kept and no ask described from a call. A double spreads them, then gives what its tests rest on.
  */
 export const DRIVER_DEFAULTS: Pick<
   Driver,
@@ -30,6 +30,7 @@ export const DRIVER_DEFAULTS: Pick<
   | 'callRefOf'
   | 'readRecord'
   | 'readStanding'
+  | 'askOfCall'
 > = {
   testedRange: { oldest: '0.0.0', newest: '0.0.0' },
   agentVersion: async () => ({ found: false, command: 'claude' }),
@@ -62,4 +63,5 @@ export const DRIVER_DEFAULTS: Pick<
   callRefOf: () => undefined,
   readRecord: async () => undefined,
   readStanding: async () => ({ offset: 0, tasks: [], standing: { kind: 'nothing' } }),
+  askOfCall: () => undefined,
 };

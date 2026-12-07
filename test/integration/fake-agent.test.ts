@@ -10,6 +10,8 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -80,6 +82,8 @@ function run(
     prompt?: string;
     resume?: boolean;
     environment?: Record<string, string | undefined>;
+    /** The MCP configuration file the launch names, as the cockpit's names its channel's. */
+    mcpConfig?: string;
   } = {},
 ): Run {
   runs += 1;
@@ -100,6 +104,7 @@ function run(
       settingsFile,
       '--permission-mode',
       'default',
+      ...(options.mcpConfig === undefined ? [] : ['--mcp-config', options.mcpConfig]),
       ...(options.prompt === undefined ? [] : ['--', options.prompt]),
     ],
     {
@@ -187,11 +192,20 @@ function transcriptKinds(agent: Run): string[] {
   });
 }
 
+/** Waits for something the run brings; fails with what it said if it ended first. */
+async function whileRunning<T>(agent: Run, waiting: Promise<T>): Promise<T> {
+  const ended = agent.ended.then(({ status, errors }) => {
+    throw new Error(`the fake agent ended with ${status}: ${errors}`);
+  });
+  ended.catch(() => {});
+  return Promise.race([waiting, ended]);
+}
+
 /** Runs a script that asks, its `PermissionRequest` held, and gives the held hook. */
 async function asking(script: readonly Step[] = ASK_THEN_EXIT) {
   receiver.hold('PermissionRequest');
   const agent = run({ script, prompt: 'Make b.txt' });
-  const permission = await receiver.next('PermissionRequest');
+  const permission = await whileRunning(agent, receiver.next('PermissionRequest'));
   return { agent, permission };
 }
 
@@ -283,11 +297,7 @@ describe('the fake agent', () => {
 
   /** Waits for the run's `SessionStart`; fails with what it said if it ended first. */
   async function started(agent: Run): Promise<void> {
-    const ended = agent.ended.then(({ status, errors }) => {
-      throw new Error(`the fake agent ended with ${status} before its SessionStart: ${errors}`);
-    });
-    ended.catch(() => {});
-    await Promise.race([receiver.next('SessionStart'), ended]);
+    await whileRunning(agent, receiver.next('SessionStart'));
   }
 
   it("holds before the turn that takes the launch's prompt, as an agent yet to take it: SessionStart, nothing until released, then the turn", async () => {
@@ -603,6 +613,242 @@ describe('the fake agent', () => {
       expect(postedEvents().slice(3)).toEqual(['PostToolBatch', 'Stop']);
       expect(permission.isOpen()).toBe(true);
     });
+  });
+
+  describe("calls the app's channel", () => {
+    /** The name the launch's MCP configuration gives the channel's server: not the recorded one. */
+    const SERVER = 'app-1';
+    const AUTHORIZATION = 'Bearer channel-token';
+    const REVIEW = { message: 'awaitReview', input: { summary: 'Two floors.' } };
+    const TOOL = `mcp__${SERVER}__${REVIEW.message}`;
+    const RECORDED_TOOL = `mcp__house__${REVIEW.message}`;
+
+    /** A message the stand-in got: its headers and its JSON-RPC body. */
+    interface Arrived {
+      readonly headers: IncomingHttpHeaders;
+      readonly body: Record<string, unknown>;
+    }
+
+    let arrived: Arrived[];
+    let streams: ServerResponse[];
+    let closeServer: () => Promise<void>;
+
+    /**
+     * Stands for the channel's endpoint: a `tools/call` answered as an event
+     * stream from the start and kept open, any other message 202. Writes
+     * the launch's MCP configuration naming it, and gives its path.
+     */
+    async function standInChannel(): Promise<string> {
+      arrived = [];
+      streams = [];
+      const server = createServer((request, response) => {
+        let text = '';
+        request.setEncoding('utf8').on('data', (chunk: string) => {
+          text += chunk;
+        });
+        request.on('end', () => {
+          const body = JSON.parse(text) as Record<string, unknown>;
+          arrived.push({ headers: request.headers, body });
+          if (body.method === 'tools/call') {
+            response.writeHead(200, { 'content-type': 'text/event-stream' });
+            response.flushHeaders();
+            streams.push(response);
+          } else {
+            response.writeHead(202).end();
+          }
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      closeServer = () => {
+        server.closeAllConnections();
+        return new Promise((resolve) => server.close(() => resolve()));
+      };
+      const { port } = server.address() as AddressInfo;
+      const config = join(root, `mcp-${randomUUID()}.json`);
+      writeFileSync(
+        config,
+        JSON.stringify({
+          mcpServers: {
+            [SERVER]: {
+              type: 'http',
+              url: `http://127.0.0.1:${port}/mcp`,
+              headers: { Authorization: AUTHORIZATION },
+              timeout: 3_600_000,
+            },
+          },
+        }),
+      );
+      return config;
+    }
+
+    afterEach(async () => {
+      await closeServer();
+    });
+
+    /** Runs a turn that calls the channel, and waits until its `tools/call` arrived. */
+    async function calling(): Promise<{ agent: Run; call: Arrived }> {
+      const mcpConfig = await standInChannel();
+      const agent = run({
+        script: [{ do: 'turn', reply: 'Reviewed.', channelCall: REVIEW }],
+        prompt: 'Ask for a review',
+        mcpConfig,
+      });
+      const call = await whileRunning(
+        agent,
+        eventually(() => {
+          const found = arrived.find((message) => message.body.method === 'tools/call');
+          expect(found).toBeDefined();
+          return found as Arrived;
+        }),
+      );
+      return { agent, call };
+    }
+
+    it("fires the recorded PreToolUse of the channel's tool, named by the launch's server, records the call with that hook's id, then posts tools/call with the configuration's headers and that id in _meta", async () => {
+      const { agent, call } = await calling();
+      const values = valuesOf(agent);
+      const recorded = recordedPayload('PreToolUse', ofTheCall(RECORDED_TOOL), values);
+      const before = posted()[1]?.payload as Record<string, unknown>;
+
+      expect(postedEvents()).toEqual(['UserPromptSubmit', 'PreToolUse']);
+      expect(before).toEqual({
+        ...recorded,
+        tool_name: TOOL,
+        tool_input: REVIEW.input,
+        prompt_id: recordedPayload('UserPromptSubmit', OF_THE_SESSION, values).prompt_id,
+        mcp_server: { ...(recorded.mcp_server as object), name: SERVER },
+      });
+      expect(transcriptEntries(agent)[1]).toMatchObject({
+        type: 'assistant',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: before.tool_use_id, name: TOOL, input: REVIEW.input }],
+        },
+      });
+      expect(call.headers.authorization).toBe(AUTHORIZATION);
+      expect(call.headers.accept).toBe('application/json, text/event-stream');
+      expect(call.body).toEqual({
+        jsonrpc: '2.0',
+        id: expect.any(Number),
+        method: 'tools/call',
+        params: {
+          name: REVIEW.message,
+          arguments: REVIEW.input,
+          _meta: { 'claudecode/toolUseId': before.tool_use_id, progressToken: call.body.id },
+        },
+      });
+    });
+
+    it("takes no notice of the stream closed with no result; Esc then records the interruption, fires no hook, sends the call's cancellation, and ends the turn alive", async () => {
+      const { agent, call } = await calling();
+
+      streams[0]?.end();
+      answerInTerminal(agent.folder, 'esc');
+
+      await eventually(() =>
+        expect(transcriptTexts(agent).at(-1)).toBe('[Request interrupted by user for tool use]'),
+      );
+      await eventually(() =>
+        expect(arrived.map((message) => message.body.method)).toEqual([
+          'tools/call',
+          'notifications/cancelled',
+        ]),
+      );
+      expect(arrived[1]?.body).toMatchObject({
+        params: { requestId: call.body.id },
+      });
+      expect(arrived[1]?.headers.authorization).toBe(AUTHORIZATION);
+      expect(postedEvents()).toEqual(['UserPromptSubmit', 'PreToolUse']);
+      expect(agent.child.exitCode).toBeNull();
+    });
+
+    it("refuses a result on the stream, saying why, with status 70: the agent's PostToolUse of its own channel call was never recorded", async () => {
+      const { agent, call } = await calling();
+
+      streams[0]?.write(
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: call.body.id, result: { content: [] } })}\n\n`,
+      );
+
+      const { status, errors } = await agent.ended;
+      expect(status).toBe(CANNOT_PLAY_STATUS);
+      expect(errors).toContain('result');
+      expect(postedEvents()).toEqual(['UserPromptSubmit', 'PreToolUse']);
+    });
+
+    it("waits for the channel's call before it ends an ask's batch: Yes fires the ask's PostToolUse and no PostToolBatch; Esc then ends the turn", async () => {
+      receiver.hold('PermissionRequest');
+      const mcpConfig = await standInChannel();
+      const agent = run({
+        script: [
+          { do: 'turn', reply: 'Reviewed.', channelCall: REVIEW, asks: [CALL] },
+          { do: 'hold' },
+        ],
+        prompt: 'Ask for a review',
+        mcpConfig,
+      });
+      await whileRunning(agent, receiver.next('PermissionRequest'));
+      const [channelCall, ownCall] = transcriptEntries(agent)
+        .slice(1)
+        .map((entry) => (entry.message as { content: { id: string }[] }).content[0]?.id);
+      expect(channelCall).not.toBe(ownCall);
+
+      answerInTerminal(agent.folder, 'yes');
+      await receiver.next('PostToolUse');
+      answerInTerminal(agent.folder, 'esc');
+
+      await eventually(() =>
+        expect(transcriptTexts(agent).at(-1)).toBe('[Request interrupted by user for tool use]'),
+      );
+      expect(postedEvents()).toEqual([
+        'UserPromptSubmit',
+        'PreToolUse',
+        'PreToolUse',
+        'PermissionRequest',
+        'PostToolUse',
+      ]);
+      expect(agent.child.exitCode).toBeNull();
+    });
+  });
+
+  it("records an ask's call only once the test releases it, its PermissionRequest held meanwhile; Yes then fires its PostToolUse", async () => {
+    const lagging: AskedCall = { ...CALL, recordWhenReleased: true };
+    const { agent, permission } = await asking([
+      { do: 'turn', reply: 'Made b.txt.', asks: [lagging] },
+      { do: 'hold' },
+    ]);
+    expect(transcriptKinds(agent)).toEqual(['user']);
+
+    release(agent.folder);
+
+    await eventually(() => expect(transcriptKinds(agent)).toEqual(['user', 'assistant tool_use']));
+    expect(transcriptEntries(agent)[1]).toMatchObject({
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            id: (posted()[1] as { payload: Record<string, unknown> }).payload.tool_use_id,
+            name: CALL.tool,
+            input: CALL.input,
+          },
+        ],
+      },
+    });
+    expect(permission.isOpen()).toBe(true);
+    answerInTerminal(agent.folder, 'yes');
+    await receiver.next('PostToolUse');
+    await receiver.next('Stop');
+  });
+
+  it('ends on SIGHUP as on SIGTERM, as the agent does when its terminal goes: SessionEnd `other`, then it exits', async () => {
+    const agent = run({ script: [{ do: 'stay-busy' }], prompt: 'Explain a.ts' });
+    await receiver.next('UserPromptSubmit');
+
+    agent.child.kill('SIGHUP');
+
+    expect((await receiver.next('SessionEnd')).payload).toEqual(
+      recordedPayload('SessionEnd', { reason: 'other' }, valuesOf(agent)),
+    );
+    expect((await agent.ended).status).toBe(TERMINATED_STATUS);
   });
 
   it.each([

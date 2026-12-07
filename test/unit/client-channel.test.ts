@@ -195,6 +195,35 @@ describe("client.channel, over the channel's WebSocket", () => {
     expect(settled).toEqual(['r-1']);
   });
 
+  it('tells a request lost to a restart once, to a follow that was given it only, whatever restarts follow', async () => {
+    const settled: ChannelSettled[] = [];
+    const joinedLate: ChannelSettled[] = [];
+    stops.push(
+      client.channel.follow(
+        'awaitReview',
+        () => {},
+        (each) => void settled.push(each),
+      ),
+    );
+    connectedWith(snapshot([review]));
+    const lost = snapshot([], [settledOf(review, 'lost')]);
+
+    await droppedAndReconnected();
+    connectedWith(lost);
+    stops.push(
+      client.channel.follow(
+        'awaitReview',
+        () => {},
+        (each) => void joinedLate.push(each),
+      ),
+    );
+    await droppedAndReconnected();
+    connectedWith(lost);
+
+    expect(settled).toEqual([settledOf(review, 'lost')]);
+    expect(joinedLate).toEqual([]);
+  });
+
   it('gives on a request that arrived while the stream was down once, from the next snapshot, never twice', async () => {
     const given: string[] = [];
     stops.push(client.channel.on('awaitReview', (call) => void given.push(call.id)));
