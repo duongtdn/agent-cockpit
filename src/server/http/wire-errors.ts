@@ -58,6 +58,7 @@ export const STATUS_OF_CODE: Readonly<Record<CockpitErrorCode, number>> = {
   'model-unavailable': 502,
   'invalid-output': 502,
   'api-error': 502,
+  aborted: 500,
   refused: 403,
   'no-token': 401,
   unreachable: 500,

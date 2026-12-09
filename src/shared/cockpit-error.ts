@@ -202,6 +202,12 @@ export interface CockpitErrorFields {
     /** The result as the model gave it. */
     raw: string;
   };
+  /**
+   * The app's signal ended a one-shot call: before it started anything, or
+   * while its agent ran, which was then ended. `cause` is the signal's
+   * reason (a `TimeoutError` for `AbortSignal.timeout`).
+   */
+  aborted: Record<never, never>;
   /** The model's API answered with an error. */
   'api-error': {
     /** The HTTP status, when there was one. */

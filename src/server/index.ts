@@ -68,3 +68,4 @@ export type { CockpitOptions } from './cockpit-options.js';
 export type { Cockpit } from './create-cockpit.js';
 export { createCockpit } from './create-cockpit.js';
 export type { Job } from './jobs.js';
+export type { OneShotOptions, OneShotResult, OneShotUsage } from './one-shot.js';

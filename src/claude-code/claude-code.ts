@@ -25,9 +25,10 @@ import {
   AGENT_COMMAND,
   agentArguments,
   agentEnvironment,
-  MAX_LAUNCH_PROMPT_BYTES,
+  MAX_ARGUMENT_BYTES,
   sessionStartCommand,
 } from './launching.js';
+import { oneShotCommand, readOneShot } from './one-shot.js';
 import {
   type CheckedOptions,
   type ClaudeCodeJobPart,
@@ -281,7 +282,7 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     readInputBox,
     typePrompt,
     clearInputBox,
-    promptFitsLaunch: (prompt) => Buffer.byteLength(prompt) <= MAX_LAUNCH_PROMPT_BYTES,
+    promptFitsLaunch: (prompt) => Buffer.byteLength(prompt) <= MAX_ARGUMENT_BYTES,
     promptAsTaken,
     launchSettings: (part) => launchSettingsOf(checked, part),
     ending: ENDING,
@@ -308,6 +309,8 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     readRecord: (conversation, options) => readRecord(lookupOf(conversation), options),
     readStanding: (conversation, options) => readStanding(lookupOf(conversation), options),
     askOfCall: askOfOpenCall,
+    oneShotCommand,
+    readOneShot,
   };
 }
 

@@ -33,7 +33,9 @@ own MCP server: notices the app is told of, requests the agent waits on
 until the app answers, settled by an interrupt or the session's end, a
 denied channel reported on the session. What each session does is told as
 events an app follows live, from its server or its page, across a dropped
-connection, and read back from the agent's own record as history.
+connection, and read back from the agent's own record as history. The
+app's server calls the agent once, headless, for text or an object its
+schema checks, with no session (a one-shot call).
 Nothing is published to npm so far.
 
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"
@@ -79,7 +81,9 @@ It runs with no login against a scripted API.
 access: the link and its token, the app's own API checking it, a page of
 the network refused, then served once the app opens itself with
 `authorize`, the app's routes that change something refusing pages of
-other origins, the terminal kept to the machine, and the token renewed.
+other origins, the terminal kept to the machine, and the token renewed;
+and a translation through a route of the app's own that makes a one-shot
+call, its cost shown.
 [examples/asks-on-page](examples/asks-on-page/DEMO.md) shows the agent's
 asks on a page with no terminal: each permission the agent asks, with its
 tool, input and description, answered Allow, Allow for the session or Deny

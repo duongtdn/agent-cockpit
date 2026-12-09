@@ -28,7 +28,7 @@ import { networkInterfaces } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createCockpit } from '@duongtdn/agent-cockpit';
+import { createCockpit, isCockpitError } from '@duongtdn/agent-cockpit';
 import { claudeCode } from '@duongtdn/agent-cockpit/claude-code';
 import { cockpitFastify } from '@duongtdn/agent-cockpit/fastify';
 import Fastify from 'fastify';
@@ -51,6 +51,15 @@ const SIGN_IN_LIFETIME_S = 8 * 60 * 60;
 const WILDCARD_HOSTS = ['0.0.0.0', '::'];
 /** The loopback's names, which only this machine reaches. */
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
+
+/** The longest text the app translates, in characters: one call per press, on the person's account. */
+const MOST_TEXT_CHARACTERS = 2000;
+
+/** How long a translation may take before the app gives up on it, in milliseconds. */
+const TRANSLATION_TIMEOUT_MS = 60_000;
+
+/** What a translation answers with: the model writes an object of this shape, which the cockpit checks. */
+const Translation = z.object({ translation: z.string() });
 
 /** One job, so that there are sessions to follow and a terminal to keep local. */
 const sayHello = {
@@ -213,6 +222,40 @@ async function theApi(api) {
     const provedBy = proofOf(request);
     if (provedBy === undefined) return refuse(reply);
     return { provedBy, from: request.socket.remoteAddress };
+  });
+
+  // A one-shot call spends on the person's account: only a proved page of
+  // the app's own origin asks for one, and for a bounded text.
+  api.post('/translate', async (request, reply) => {
+    if (proofOf(request) === undefined) return refuse(reply);
+    const text = request.body?.text;
+    if (typeof text !== 'string' || text.length < 1 || text.length > MOST_TEXT_CHARACTERS) {
+      return reply.code(400).send({
+        error: 'bad-text',
+        message: `Give a text of 1 to ${MOST_TEXT_CHARACTERS} characters.`,
+      });
+    }
+    // The call ends when it takes too long, or when the page stops waiting for it.
+    const pageGone = new AbortController();
+    reply.raw.on('close', () => pageGone.abort());
+    try {
+      const { result, cost, duration } = await cockpit.oneShot(text, {
+        model: 'haiku',
+        system: "Translate the user's text into Vietnamese. Give only the translation.",
+        output: Translation,
+        signal: AbortSignal.any([AbortSignal.timeout(TRANSLATION_TIMEOUT_MS), pageGone.signal]),
+      });
+      return { translation: result.translation, cost, duration };
+    } catch (error) {
+      if (!isCockpitError(error)) throw error;
+      const status = error.code === 'aborted' ? 504 : 502;
+      return reply.code(status).send({
+        code: error.code,
+        ...(error.code === 'api-error' && error.status !== undefined
+          ? { status: error.status }
+          : {}),
+      });
+    }
   });
 
   // The token only, never a sign-in: renewing cuts every page of this

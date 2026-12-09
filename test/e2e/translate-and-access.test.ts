@@ -7,9 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SESSIONS_PATH, TOKEN_HEADER } from '../../src/shared/wire.ts';
 import { type ExampleApp, LINK_LINE, startExampleApp } from '../support/example-app.ts';
 import { PATIENCE } from '../support/patience.ts';
+import { SCRIPTED_API_FAILURE, SCRIPTED_TRANSLATION } from '../support/scripted-agent.ts';
 
 /**
- * Translate and access end to end, its access half, as a person uses it:
+ * Translate and access end to end, as a person uses it — its translation
+ * through the app's own route and a one-shot call, and its access:
  * the example started as its DEMO.md says (the pinned agent against the
  * scripted API), a real Chromium on its link on this machine, and on its
  * address on the network — a real address of this machine beyond the
@@ -66,6 +68,47 @@ describe('translate and access, not opened, listening on every address', () => {
     await page.getByRole('button', { name: 'Call the API without the token' }).click();
 
     await page.getByText('Without the token’s header, the app’s API answered 401.').waitFor();
+  });
+
+  it('translates a text through the app’s route: the translation, its cost and its duration', async () => {
+    await page.getByLabel('Text to translate').fill('good morning');
+    await page.getByRole('button', { name: 'Translate' }).click();
+
+    await page.locator('#translation').getByText(SCRIPTED_TRANSLATION).waitFor();
+    expect(await page.locator('#translation-cost').textContent()).toMatch(
+      /^Cost \$\d[\d.e-]* · \d+ ms$/,
+    );
+  });
+
+  it('the translate route proves the page and bounds the text', async () => {
+    const translate = (headers: Record<string, string>, body: unknown) =>
+      fetch(`${originOf(app.link)}/api/translate`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+      });
+    const withToken = { [TOKEN_HEADER]: tokenOf(app.link) };
+
+    const unproved = await translate({}, { text: 'good morning' });
+    expect(unproved.status).toBe(401);
+    expect(await unproved.json()).toMatchObject({ error: 'no-proof' });
+    expect((await translate(withToken, { text: '' })).status).toBe(400);
+    expect((await translate(withToken, { text: 'x'.repeat(2_001) })).status).toBe(400);
+  });
+
+  it('answers a failed call with its code and status, which the page shows in place of a translation', async () => {
+    const answer = await fetch(`${originOf(app.link)}/api/translate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [TOKEN_HEADER]: tokenOf(app.link) },
+      body: JSON.stringify({ text: `${SCRIPTED_API_FAILURE} good morning` }),
+    });
+
+    expect(answer.status).toBe(502);
+    expect(await answer.json()).toMatchObject({ code: 'api-error', status: 403 });
+    await page.getByLabel('Text to translate').fill(`${SCRIPTED_API_FAILURE} good evening`);
+    await page.getByRole('button', { name: 'Translate' }).click();
+    await page.getByText('The translation failed (api-error · 403).').waitFor();
+    expect(await page.locator('#translation').textContent()).toBe('');
   });
 
   it('refuses a request carrying a forwarding header, the token with it: forwarded', async () => {

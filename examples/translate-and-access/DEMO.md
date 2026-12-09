@@ -32,10 +32,18 @@ A small app on Fastify that shows who may reach its cockpit, and how:
 - What fails inside the cockpit (a bare 500, an `authorize` that throws)
   reaches the app through `cockpit.on('error')`, which prints it.
 
+- **Translate** (a form on the page): the page posts the text to the app's
+  own route, `POST /api/translate`, which proves the page as the rest of
+  the app's API does (the token, or a sign-in with `--open`), takes a text
+  of 1 to 2,000 characters, and makes one call of the agent with
+  `cockpit.oneShot`: no session and no terminal, a schema for the answer,
+  a signal that ends it after a minute or when the page stops waiting. The
+  page shows the translation, what it cost and how long it took, or the
+  error's code (`api-error` with the API's status, say) in its place. The
+  page never reaches the agent: only the app's route does.
+
 One job ("Say hello") gives it sessions to follow and a terminal to keep
-local. The other half of the example, a translation through the app's own
-route with a one-shot call, comes with the version of the cockpit that
-adds one-shot calls.
+local.
 
 - `server.js` — the app: the cockpit and its access options, the app's API
   and sign-in, the Fastify server, the page's files.
@@ -78,11 +86,15 @@ Open http://127.0.0.1:4320/#cockpit=…
    knows this page by the app's token, from 127.0.0.1." The page asked
    `/api/whoami` with `cockpitHeaders()`. Press _Call the API without the
    token_: "Without the token's header, the app's API answered 401."
-3. **Say hello**: type `Ada` in _Name_, press _Say hello_. A row
+3. **Translate**: type `good morning` in _Text to translate_, press
+   _Translate_. The page shows "Scripted translation of the fake API: no
+   model ran." and below it the cost and the duration ("Cost $… · … ms").
+   No session appears: a one-shot call is the app's own.
+4. **Say hello**: type `Ada` in _Name_, press _Say hello_. A row
    `hello-ada` appears; within a few seconds it is `idle`, with the
    scripted answer. Press
    _Terminal_ on it: the session's terminal opens below, `(open)`.
-4. **A request a proxy forwarded is remote**, even with the token. In
+5. **A request a proxy forwarded is remote**, even with the token. In
    another terminal, with the token from the link:
 
    ```sh
@@ -102,7 +114,7 @@ Open http://127.0.0.1:4320/#cockpit=…
 
    answers `403` and `"error":"wrong-origin"` (with the page's own origin,
    `http://127.0.0.1:4320`, it would renew the token).
-5. **A page of the network is refused.** Stop the server (Ctrl+C) and
+6. **A page of the network is refused.** Stop the server (Ctrl+C) and
    start it listening on every address, not opened:
 
    ```sh
@@ -125,7 +137,7 @@ Open http://127.0.0.1:4320/#cockpit=…
    With `--host <one address of the machine>` it listens there only, and
    the link it prints is on that address (refused there too, `remote`);
    with `--host localhost` the link is on `127.0.0.1`.
-6. **Open it with `--open`.** Stop the server and start it again:
+7. **Open it with `--open`.** Stop the server and start it again:
 
    ```sh
    node examples/translate-and-access/server.js --open
@@ -133,7 +145,7 @@ Open http://127.0.0.1:4320/#cockpit=…
 
    It listens on every address and prints a password: `Password for a page
    of the network: …`, new at every start. Open the network address again
-   (the page of step 5, reloaded). It is still refused (`remote`) until you
+   (the page of step 6, reloaded). It is still refused (`remote`) until you
    sign in: a wrong password gets "That is not the password the app
    printed."; the right one reloads the page, which now shows "Following
    the sessions." and "The app's API knows this page by its sign-in, from
@@ -151,7 +163,7 @@ Open http://127.0.0.1:4320/#cockpit=…
    (`host`) until you add it: `--origin http://my-box.local:4320`.
    The password and the cookie travel in clear over plain HTTP; an app
    that opens itself to a network serves TLS, which is the app's to set up.
-7. **Renew the token**: on the page on `127.0.0.1`, press _Renew the
+8. **Renew the token**: on the page on `127.0.0.1`, press _Renew the
    token_. It says "Renewed: every page needs the new link, printed in the
    server's terminal.", and the server prints "Renewed the token: every
    page needs the new link." and the new `Open …` line. The page's
@@ -164,7 +176,7 @@ Open http://127.0.0.1:4320/#cockpit=…
    it from the address bar, and follows again, its terminal `(open)`. A
    page of the network that is signed in goes on: its proof is the app's
    sign-in, not the token.
-8. **Stop the server** with Ctrl+C (or close its terminal). It prints
+9. **Stop the server** with Ctrl+C (or close its terminal). It prints
    "Stopping… (again to force it)", then "Stopped.", ends the sessions and
    their tmux server, stops the fake API and removes its folder; one that
    cannot start (its port taken) removes them too. Should the stop hang (a
@@ -179,7 +191,9 @@ node examples/translate-and-access/server.js --real
 ```
 
 The sessions run the `claude` of your `PATH`, with your login, in the
-folder you started the server from: **every hello is a real model call**.
+folder you started the server from: **every hello is a real model call**,
+and so is **every translation** (Haiku, on your login: the page shows what
+each cost).
 That folder must be trusted by Claude Code first (run `claude` in it once
 and accept). Its files are in `~/.local/state/agent-cockpit/translate-and-access/`,
 and the link stays the same from one start to the next, until you renew it.

@@ -62,6 +62,19 @@ export const aRealFolderInsideTheRoot: Check<string> = (value, root) => {
   return isOwn ? undefined : `not a real folder inside ${root}`;
 };
 
+/**
+ * A file the agent reads whole as text (a one-shot call's system prompt)
+ * must be the run's own: a regular file, no link, inside the root.
+ */
+const aRealFileInsideTheRoot: Check<string> = (value, root) => {
+  const isOwn =
+    isInside(value, root) &&
+    lstatSync(value, { throwIfNoEntry: false })?.isFile() === true &&
+    realpathSync(value) === value &&
+    isInside(value, realpathSync(root));
+  return isOwn ? undefined : `not a regular file inside ${root}`;
+};
+
 /** The addresses that are the loopback interface, as a URL names its host. */
 const LOOPBACK_HOSTS: readonly string[] = ['127.0.0.1', '[::1]'];
 
@@ -133,7 +146,8 @@ export const VARIABLE_RULES: Readonly<Record<string, VariableRule>> = {
   CLAUDE_CONFIG_DIR: required(aRealFolderInsideTheRoot),
   TMPDIR: required(aRealFolderInsideTheRoot),
   ANTHROPIC_BASE_URL: required(aLoopbackOrigin),
-  ANTHROPIC_API_KEY: required(exactly(FAKE_API_KEY)),
+  // Left out only to show the agent with no login: without a key it calls no one (one-shot calls' row 221).
+  ANTHROPIC_API_KEY: optional(exactly(FAKE_API_KEY)),
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: required(exactly('1')),
   CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: required(exactly('1')),
   DISABLE_AUTOUPDATER: required(exactly('1')),
@@ -563,6 +577,12 @@ export const OPTION_RULES: Readonly<Record<string, Check<string>>> = {
   '--mcp-config': refused('it is checked with the launch it is given in'),
   '--plugin-dir': aPluginOfCommandsAndMcpServers,
   '--setting-sources': someSettingSources,
+  // A one-shot call's: no tool at all, its answer as one JSON object.
+  '--tools': exactly(''),
+  '--output-format': exactly('json'),
+  // A one-shot call's system prompt and output schema: text for the model, which reaches nothing.
+  '--system-prompt-file': aRealFileInsideTheRoot,
+  '--json-schema': allowedAsIs,
 };
 
 /**
@@ -572,6 +592,10 @@ export const OPTION_RULES: Readonly<Record<string, Check<string>>> = {
 export const FLAG_RULES: readonly string[] = [
   // Only the servers of --mcp-config, which has its own rule.
   '--strict-mcp-config',
+  // A one-shot call's: headless, no transcript kept, no skill or command.
+  '-p',
+  '--no-session-persistence',
+  '--disable-slash-commands',
 ];
 
 /** What ends the options of a command line: one prompt may follow. */

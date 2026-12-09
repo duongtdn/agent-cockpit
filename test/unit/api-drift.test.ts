@@ -66,6 +66,7 @@ const fieldsByCode: {
   'no-token': {},
   unreachable: {},
   'internal-failure': { where: 'required' },
+  aborted: {},
 };
 
 describe('docs/api.md and the entries', () => {

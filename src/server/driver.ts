@@ -18,6 +18,7 @@ import type { Issue } from '../shared/cockpit-error.js';
 import type { BackgroundTask, EndReason, StartupDialog, TurnError } from '../shared/session.js';
 import type { KeyRule } from '../shared/wire.js';
 import type { AgentVersion, TestedRange } from './agent-status.js';
+import type { OneShotUsage } from './one-shot.js';
 import type { Screen } from './session-host/session-host.js';
 
 /**
@@ -192,6 +193,78 @@ export interface LaunchCommand {
    * loads; absent when none does, or with no channel.
    */
   readonly channelDenied?: readonly ChannelDenial[];
+}
+
+/**
+ * What the core asks a driver to run for one one-shot call: a bare,
+ * headless call of the agent, with no session, no terminal and no tool.
+ */
+export interface OneShotCall {
+  /** The text sent as the user's message, as the app gave it. */
+  readonly prompt: string;
+  /** The model, in the driver's names, as the app gave it. */
+  readonly model: string;
+  /** The system prompt that replaces the agent's own; absent for the agent's own. */
+  readonly system?: string;
+  /**
+   * The JSON Schema (draft-07) the answer must fit, its top an object,
+   * written from the app's schema; absent for a text answer.
+   */
+  readonly schema?: Readonly<Record<string, unknown>>;
+  /** The folder the agent runs in: the state folder. An absolute path. */
+  readonly directory: string;
+  /**
+   * The call's own folder, which exists and only the app's user can read:
+   * where the driver writes what the call needs, and the agent leaves what
+   * it keeps for the time of the call. The core removes it.
+   */
+  readonly files: string;
+  /**
+   * The environment the agent would get: the server's, without the
+   * variables the app hides. The driver removes what its agent must not
+   * inherit.
+   */
+  readonly environment: Readonly<Record<string, string>>;
+}
+
+/** How to run the agent for a one-shot call; the core runs it as it is. */
+export interface OneShotCommand {
+  /** The program: a name looked up on the environment's `PATH`, or a path. */
+  readonly command: string;
+  /** Its arguments, each passed as it is, with no shell between. */
+  readonly args: readonly string[];
+  /** The agent's whole environment. */
+  readonly environment: Readonly<Record<string, string>>;
+  /** What the agent reads on its standard input. */
+  readonly input: string;
+}
+
+/** How a program the core ran ended. */
+export interface ProgramEnding {
+  /** Its standard output, whole. */
+  readonly output: string;
+  /** Its error output, cut to a few kilobytes. */
+  readonly errors: string;
+  /** Its exit status; `null` when a signal ended it, or it never started. */
+  readonly status: number | null;
+  /** The signal that ended it; `null` when it exited, or never started. */
+  readonly signal: NodeJS.Signals | null;
+  /** Why it could not be started (`ENOENT`, `E2BIG`), in the system's words; absent when it started. */
+  readonly startFailure?: string;
+}
+
+/** A one-shot call's answer, as the driver read it from the agent's ending. */
+export interface OneShotAnswer {
+  /** The model's text. */
+  readonly text: string;
+  /** The object the agent gave for the call's schema; absent when it gave none. */
+  readonly output?: unknown;
+  /** What the call cost, in US dollars, as the agent estimates it. */
+  readonly cost: number;
+  /** The tokens of the call's requests, summed. */
+  readonly usage: OneShotUsage;
+  /** How long the call took, in milliseconds, as the agent counts it. */
+  readonly durationMs: number;
 }
 
 /** A request the listener took from a session's agent, its token checked. */
@@ -1308,4 +1381,26 @@ export interface Driver {
    * keeps (an MCP tool's form or permission, a question with none).
    */
   askOfCall(call: OpenCall): AskOfCall | undefined;
+  /**
+   * Prepares a one-shot call: writes what it needs in the call's folder
+   * and says how to run the agent; the core runs it.
+   *
+   * @param call - What to call.
+   * @returns The command, its arguments, the agent's environment and its input.
+   * @throws `CockpitError` `invalid-options` (on `['output']`) for a schema
+   * the agent's command line cannot carry.
+   */
+  oneShotCommand(call: OneShotCall): Promise<OneShotCommand>;
+  /**
+   * Reads how the agent of a one-shot call ended. Pure.
+   *
+   * @param ending - How its process ended, as the core ran it.
+   * @param call - The call, as the driver prepared it.
+   * @returns The answer.
+   * @throws `CockpitError` `not-logged-in`, `model-unavailable` (the call's
+   * model), `invalid-output` or `api-error` for a failure of the model's
+   * answer; `agent-not-found` for an agent that could not be started, or
+   * ended with neither an answer nor an error the driver knows.
+   */
+  readOneShot(ending: ProgramEnding, call: OneShotCall): OneShotAnswer;
 }

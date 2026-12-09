@@ -11,14 +11,15 @@ descriptions and choices), the sessions followed live, a
 session's terminal in the page, access (the app's own API routes, opening
 beyond loopback, and renewing the token), the agent's asks (permissions,
 questions and plans to approve), followed and answered on a page, the
-app's channel (notices and requests between the agent and the app), and the
+app's channel (notices and requests between the agent and the app), the
+one-shot call (one headless call of the agent from the app's server), and the
 Claude Code driver: its
 options, a job's driver part, the sandbox and the agent's version. The sections after "Getting started" are
 written as the parts they describe are built; until then they only say what
 they will cover. [examples/jobs-console](../examples/jobs-console/DEMO.md) is
 a whole app that does what this guide shows;
 [examples/translate-and-access](../examples/translate-and-access/DEMO.md)
-shows access;
+shows access, and a one-shot call through a route of the app's own;
 [examples/asks-on-page](../examples/asks-on-page/DEMO.md) shows the agent's
 asks answered on a page;
 [examples/house-design](../examples/house-design/DEMO.md) shows the channel.
@@ -1117,7 +1118,84 @@ from `asks.follow`.
 
 ## The one-shot call
 
-A single call to the model, outside any session.
+Some work needs the model, not a session: a translation, a summary, a
+label for a text. `cockpit.oneShot(prompt, { model })` calls the agent
+once, headless, and gives back its answer: no session, no terminal, no
+tool, nothing listed in `sessions`, nothing kept. With `output`, a zod
+schema of an object, the model answers with an object the schema
+describes, which the cockpit checks again, and `result` is the schema's
+parse of it, typed.
+
+A call spends on the account the agent is logged in with, so it belongs
+to the app's server: the cockpit gives a page no way to make one. An app
+that offers it to a page puts its own route between them, which proves
+the page, bounds what the page may ask, and turns a failure into an
+answer the page can show. The route of the example _Translate and access_
+translates a text into Vietnamese.
+
+From [examples/translate-and-access/server.js](../examples/translate-and-access/server.js):
+
+```js
+const Translation = z.object({ translation: z.string() });
+```
+
+```js
+api.post('/translate', async (request, reply) => {
+  if (proofOf(request) === undefined) return refuse(reply);
+  const text = request.body?.text;
+  if (typeof text !== 'string' || text.length < 1 || text.length > MOST_TEXT_CHARACTERS) {
+    return reply.code(400).send({
+      error: 'bad-text',
+      message: `Give a text of 1 to ${MOST_TEXT_CHARACTERS} characters.`,
+    });
+  }
+  // The call ends when it takes too long, or when the page stops waiting for it.
+  const pageGone = new AbortController();
+  reply.raw.on('close', () => pageGone.abort());
+  try {
+    const { result, cost, duration } = await cockpit.oneShot(text, {
+      model: 'haiku',
+      system: "Translate the user's text into Vietnamese. Give only the translation.",
+      output: Translation,
+      signal: AbortSignal.any([AbortSignal.timeout(TRANSLATION_TIMEOUT_MS), pageGone.signal]),
+    });
+    return { translation: result.translation, cost, duration };
+  } catch (error) {
+    if (!isCockpitError(error)) throw error;
+    const status = error.code === 'aborted' ? 504 : 502;
+    return reply.code(status).send({
+      code: error.code,
+      ...(error.code === 'api-error' && error.status !== undefined ? { status: error.status } : {}),
+    });
+  }
+});
+```
+
+- **The signal** is the app's bound: a call has none of its own. The
+  agent's process is ended when it aborts, and the call rejects with
+  `aborted`, the signal's reason as its `cause`. Here it aborts after a
+  minute, or when the page's request closes: nobody waits for the answer
+  any longer.
+- **The cost** comes with every answer, in US dollars, as the agent
+  estimates it, with the tokens and the duration. The example shows it
+  beside the translation; an app that bills or caps its calls counts it.
+- **The failures** are `CockpitError`s: `not-logged-in`,
+  `model-unavailable`, `api-error` (with the API's `status`),
+  `invalid-output` (no object the schema takes), `aborted`, and the
+  agent's `agent-not-found` and `agent-too-old`, as a launch has. The
+  route answers each with its code, never with the error's message, which
+  is for logs.
+- **The provider** is the one the server's environment names
+  (`ANTHROPIC_BASE_URL`, a proxy, a cloud provider's variables), on the
+  agent's login. A call reads none of the person's Claude Code settings:
+  a provider set only there reaches their sessions, not a call. Set it in
+  the server's environment for both.
+
+A call runs in the state folder, with none of the project's or the
+person's instructions, hooks or MCP servers, and writes no conversation.
+`close()` ends the calls under way, which reject with an error with no
+code. The options, the result and every error are in the
+[API reference](api.md#one-shot-call).
 
 ## The terminal
 

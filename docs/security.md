@@ -8,7 +8,7 @@ agent-facing listener, the asks and what answering them allows, the
 lines that keep the agent away from the
 cockpit's own files, the app's port and the files it can name that would
 start code at the agent's next launch, the sandbox an app asks for, the variables an app hides, the state
-folder's trust, ending and removing sessions, and the terminal's clipboard. Each limit is stated where it applies, and the last
+folder's trust, ending and removing sessions, the one-shot call, and the terminal's clipboard. Each limit is stated where it applies, and the last
 section gathers them.
 
 ## Whom the cockpit defends against
@@ -559,7 +559,9 @@ never as "not in the allow list": the person's own allow rules merge in.
 The state folder holds the app's token, the sessions' tokens and settings,
 the units of work's records (each key's conversations, folder, launch
 settings and history of runs and opens, with their arguments), the lock's
-id and the agent-facing port. It is the cockpit's own, and is
+id and the agent-facing port, and a folder of each one-shot call under
+way (its system prompt, the agent's temporary files), removed before the
+call settles. It is the cockpit's own, and is
 kept private, so that no other user can read the token or plant one they
 know, nor write a session's settings whose hooks would run commands as the
 person.
@@ -645,6 +647,35 @@ threw or rejected (the request was refused), and the agent-facing
 listener's (it answered 500). While the app has no handler, they go to
 `console.error`.
 
+## The one-shot call
+
+`cockpit.oneShot` calls the model on the account the agent is logged in
+with: each call costs. It is the server's alone. The handler has no route
+for it and the client no method: no page, not even one holding the
+token, makes a call. An app that offers one to a page writes its own
+route, and that route is the guard: it proves the page (`verify`, or the
+app's sign-in), refuses other origins, bounds what a page may send, and
+sets a `signal` that ends a call nobody waits for. A route that skips
+these spends the person's money for any page that reaches it.
+
+A call's agent runs headless, with no tool: the model's answer cannot run
+a command, read a file or reach the network through it. It loads none of
+the person's or the project's settings, `CLAUDE.md`, hooks, MCP servers or
+slash commands, so a call starts no code of theirs, and the folder it runs
+in (the state folder) carries no instructions to it. It gets the server's
+environment less `hiddenEnv` and Claude Code's own variables, as a
+launch does, and its temporary files stay in a folder of the call's own in
+the state folder, readable by the app's user alone, removed before the
+call settles; one left by a server that died mid-call is removed at the
+next start, once the app's lock is taken. The prompt reaches the agent on
+its standard input, never on its command line, where any process of the
+machine could read it.
+
+A prompt is the app's text: what a page put in it reaches the model as
+the user's message, and the model may follow it. The schema bounds the
+shape of the answer, not its truth: the app treats it as text a page
+wrote.
+
 ## The clipboard
 
 A mounted terminal lets what runs in the session write the person's
@@ -691,6 +722,7 @@ must do itself:
 - what a page draws of an ask: its content is the agent's, and a page that
   draws it as HTML runs what the agent wrote (above);
 - what the app's own routes serve: the cockpit checks only the requests it
-  is given, and `verify` only when the app calls it;
+  is given, and `verify` only when the app calls it; a route that makes a
+  one-shot call for a page spends on the person's account (above);
 - TLS, accounts and sign-in, when the app opens the cockpit beyond
   loopback.

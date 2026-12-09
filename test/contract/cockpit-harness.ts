@@ -11,6 +11,7 @@ import type {
   DriverEvent,
   HookRequest,
   LaunchCommand,
+  ProgramEnding,
 } from '../../src/server/driver.ts';
 import {
   type Cockpit,
@@ -25,7 +26,7 @@ import { terminalPath } from '../../src/shared/wire.ts';
 import { type AgentSession, sessionOf } from '../support/agent-session.ts';
 import type { HOUSE } from '../support/channel-client.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
-import { type FakeApi, startFakeApi } from '../support/fake-api/index.ts';
+import { type FakeApi, type FakeApiOptions, startFakeApi } from '../support/fake-api/index.ts';
 import { recordHookPayload } from '../support/hooks/payload-recording.ts';
 import { startNodeHttpApp } from '../support/node-http-app.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
@@ -108,6 +109,8 @@ export interface ContractCockpit {
   holdRecordReading(before: number): () => void;
   /** Every command the driver gave the cockpit to launch. */
   readonly launches: readonly LaunchCommand[];
+  /** How each one-shot call's agent ended, as the driver was given it to read, in order. */
+  readonly oneShotEndings: readonly ProgramEnding[];
   /** Every conversation the cockpit had the driver follow, in order. */
   readonly conversationsFollowed: readonly Conversation[];
   /** Every conversation the cockpit asked the driver whether it can resume, in order. */
@@ -313,6 +316,12 @@ export interface ContractCockpitOptions {
   readonly elicitations?: 'terminal' | 'app';
   /** The app's channel: none by default; the tests declare {@link HOUSE}. */
   readonly channel?: typeof HOUSE;
+  /**
+   * How the API's double tells side requests: by default a request that
+   * offers no tools, which a one-shot call's text request is too; its rows
+   * count every request as the call's own.
+   */
+  readonly api?: Pick<FakeApiOptions, 'isSideRequest'>;
 }
 
 /**
@@ -344,7 +353,7 @@ export async function startContractCockpit(
   const closers: (() => Promise<void>)[] = [];
   const finalChecks: (() => void)[] = [];
   onTestFinished(() => runAll([...closers.reverse(), ...finalChecks]));
-  const api = await startFakeApi();
+  const api = await startFakeApi(options.api);
   closers.push(() => api.close());
   finalChecks.push(
     () => api.assertNothingUnexpected(),
@@ -475,6 +484,7 @@ export async function startContractCockpit(
     appPort: app.port,
     hooksRead,
     launches,
+    oneShotEndings: shim.oneShotEndings,
     conversationsFollowed,
     askedToResume,
     timeline,

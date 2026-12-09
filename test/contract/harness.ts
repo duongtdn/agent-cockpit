@@ -1,6 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises';
 import { expect, onTestFinished, type RunnerTestCase, type TaskMeta, TestRunner } from 'vitest';
 import { type InputBoxView, readInputBoxView } from '../../src/claude-code/screen-reading.ts';
+import type { ProgramEnding } from '../../src/server/driver.ts';
 import { eventually } from '../support/eventually.ts';
 import { type FakeApi, type LoggedRequest, startFakeApi } from '../support/fake-api/index.ts';
 import {
@@ -11,6 +12,7 @@ import {
 import { PATIENCE } from '../support/patience.ts';
 import {
   type AgentSession,
+  type HeadlessRun,
   type LaunchOptions,
   type RealAgentRunner,
   type RealAgentRunnerOptions,
@@ -43,6 +45,8 @@ export interface ContractAgent {
   startNew(options?: LaunchOptions): Promise<AgentSession>;
   /** Launches the agent on a conversation it already has. */
   resume(sessionId: string, options?: LaunchOptions): Promise<AgentSession>;
+  /** Runs the agent headless, as a one-shot call does: see {@link RealAgentRunner.runHeadless}. */
+  runHeadless(run: HeadlessRun): Promise<ProgramEnding>;
   /**
    * Waits for the next hook of an event that no earlier call was given.
    *
@@ -176,6 +180,7 @@ export async function startContractAgent(
   return {
     api,
     root: runner.root,
+    runHeadless: (run) => runner.runHeadless(run),
     ...drivenAgent({ api, hooks, launcher: runner, meta, patienceMs }),
   };
 }
@@ -187,7 +192,7 @@ function runningTestMeta(): TaskMeta {
 }
 
 /** An agent's sessions as a test drives them, whatever the agent talks to. */
-export type DrivenAgent = Omit<ContractAgent, 'api' | 'root'>;
+export type DrivenAgent = Omit<ContractAgent, 'api' | 'root' | 'runHeadless'>;
 
 /** What launches an agent's sessions in one work folder: the real agent's runner, or a fake agent's. */
 export type Launcher = Pick<RealAgentRunner, 'workFolder' | 'startNew' | 'resume'>;

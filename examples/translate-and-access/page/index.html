@@ -46,6 +46,18 @@
           <button type="submit">Sign in</button>
         </form>
       </section>
+      <section aria-labelledby="translate-heading">
+        <h2 id="translate-heading">Translate</h2>
+        <form id="translate-form">
+          <label
+            >Text to translate
+            <textarea name="text" required maxlength="2000" rows="3" placeholder="good morning"></textarea>
+          </label>
+          <button type="submit">Translate</button>
+        </form>
+        <p id="translation" lang="vi"></p>
+        <p id="translation-cost" role="status"></p>
+      </section>
       <section aria-labelledby="sessions-heading">
         <h2 id="sessions-heading">Sessions</h2>
         <form id="run-form">

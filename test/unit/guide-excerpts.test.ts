@@ -2,23 +2,40 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /**
- * The guide teaches the channel from `examples/house-design`: each snippet
- * of its section "The channel" is an excerpt of the example's code, which
- * the end-to-end test runs, so that the guide shows code that works.
+ * The guide teaches some of its sections from an example: the channel from
+ * `examples/house-design`, the one-shot call from
+ * `examples/translate-and-access`. Each snippet of such a section is an
+ * excerpt of the example's code, which the end-to-end tests run, so that
+ * the guide shows code that works.
  */
 
 const repository = new URL('../../', import.meta.url);
-const EXAMPLE = 'examples/house-design/';
 
-/** The line that introduces an excerpt, the file its one group. */
-const EXCERPT_LINE =
-  /^From \[examples\/house-design\/([^\]]+)\]\(\.\.\/examples\/house-design\/\1\):$/;
+/** Each section taught from an example: its example, and the files it has an excerpt of, at least. */
+const TAUGHT: readonly {
+  readonly section: string;
+  readonly example: string;
+  readonly excerpted: readonly string[];
+}[] = [
+  {
+    section: 'The channel',
+    example: 'house-design',
+    // The declaration, the job, the rules, the server, the page.
+    excerpted: ['channel.js', 'jobs.js', 'house-rules.js', 'server.js', 'page/'],
+  },
+  // The app's route that calls it.
+  { section: 'The one-shot call', example: 'translate-and-access', excerpted: ['server.js'] },
+];
+
+/** The line that introduces an excerpt of an example, the file its one group. */
+function excerptLine(example: string): RegExp {
+  return new RegExp(
+    `^From \\[examples/${example}/([^\\]]+)\\]\\(\\.\\./examples/${example}/\\1\\):$`,
+  );
+}
 
 /** A line of an excerpt that stands for lines of the file left out. */
 const LEFT_OUT = /^\s*(\/\/|<!--) …/;
-
-/** The files the section has an excerpt of, at least: the declaration, the job, the rules, the server, the page. */
-const EXCERPTED = ['channel.js', 'jobs.js', 'house-rules.js', 'server.js'];
 
 function sectionOf(markdown: string, heading: string): string {
   const start = markdown.indexOf(`\n## ${heading}\n`);
@@ -33,15 +50,16 @@ interface Excerpt {
 }
 
 /** The excerpts of a section: each fenced block right after a line naming its file. */
-function excerptsOf(section: string): Excerpt[] {
+function excerptsOf(section: string, example: string): Excerpt[] {
   const lines = section.split('\n');
   const excerpts: Excerpt[] = [];
-  lines.forEach((line, index) => {
-    const file = EXCERPT_LINE.exec(line)?.[1];
+  const line = excerptLine(example);
+  lines.forEach((text, index) => {
+    const file = line.exec(text)?.[1];
     if (file === undefined) return;
     let open = index + 1;
     while (lines[open] === '') open++;
-    if (!lines[open]?.startsWith('```')) throw new Error(`No code block after: ${line}`);
+    if (!lines[open]?.startsWith('```')) throw new Error(`No code block after: ${text}`);
     const close = lines.findIndex((each, at) => at > open && each.startsWith('```'));
     excerpts.push({ file, lines: lines.slice(open + 1, close) });
   });
@@ -76,39 +94,42 @@ function findRun(fileLines: readonly string[], run: readonly string[], from: num
   return -1;
 }
 
-const section = sectionOf(
-  readFileSync(new URL('docs/guide.md', repository), 'utf8'),
-  'The channel',
-);
-const excerpts = excerptsOf(section);
+const guide = readFileSync(new URL('docs/guide.md', repository), 'utf8');
 
-describe('the guide’s section "The channel"', () => {
-  it.each([...EXCERPTED, 'page/'])('has an excerpt of examples/house-design/%s', (file) => {
-    const found = excerpts.some((excerpt) =>
-      file.endsWith('/') ? excerpt.file.startsWith(file) : excerpt.file === file,
-    );
+describe.each(TAUGHT)(
+  'the guide’s section "$section"',
+  ({ section: heading, example, excerpted }) => {
+    const section = sectionOf(guide, heading);
+    const excerpts = excerptsOf(section, example);
+    const folder = `examples/${example}/`;
 
-    expect(found, `no excerpt of ${EXAMPLE}${file} in "The channel"`).toBe(true);
-  });
+    it.each(excerpted)(`has an excerpt of ${folder}%s`, (file) => {
+      const found = excerpts.some((excerpt) =>
+        file.endsWith('/') ? excerpt.file.startsWith(file) : excerpt.file === file,
+      );
 
-  it('shows each excerpt as the example’s file holds it, its runs in order', () => {
-    for (const excerpt of excerpts) {
-      const fileLines = readFileSync(
-        new URL(`${EXAMPLE}${excerpt.file}`, repository),
-        'utf8',
-      ).split('\n');
-      let from = 0;
-      for (const run of runsOf(excerpt.lines)) {
-        from = findRun(fileLines, run, from);
-        expect(
-          from,
-          `${EXAMPLE}${excerpt.file} does not hold, in order:\n${run.join('\n')}`,
-        ).not.toBe(-1);
+      expect(found, `no excerpt of ${folder}${file} in "${heading}"`).toBe(true);
+    });
+
+    it('shows each excerpt as the example’s file holds it, its runs in order', () => {
+      for (const excerpt of excerpts) {
+        const fileLines = readFileSync(
+          new URL(`${folder}${excerpt.file}`, repository),
+          'utf8',
+        ).split('\n');
+        let from = 0;
+        for (const run of runsOf(excerpt.lines)) {
+          from = findRun(fileLines, run, from);
+          expect(
+            from,
+            `${folder}${excerpt.file} does not hold, in order:\n${run.join('\n')}`,
+          ).not.toBe(-1);
+        }
       }
-    }
-  });
+    });
 
-  it('says none of its snippets is illustrative', () => {
-    expect(section).not.toContain('illustrative');
-  });
-});
+    it('says none of its snippets is illustrative', () => {
+      expect(section).not.toContain('illustrative');
+    });
+  },
+);

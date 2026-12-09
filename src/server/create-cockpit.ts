@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { z } from 'zod';
 import type {
   ActivityHistoryOptions,
   ActivityPage,
@@ -49,7 +50,9 @@ import { carriesAppToken, type RequestHeaders } from './http/request-token.js';
 import { describeJob } from './job-descriptions.js';
 import { choicesOf } from './job-options.js';
 import { type Job, jobOf } from './jobs.js';
+import { makeOneShot, type OneShotOptions, type OneShotResult } from './one-shot.js';
 import { PACKAGE_VERSION } from './package-version.js';
+import { runProgram } from './program-run.js';
 import type { SessionHost } from './session-host/session-host.js';
 import { SessionHostError } from './session-host/session-host-error.js';
 import { createTmuxSessionHost } from './session-host/tmux-session-host.js';
@@ -489,6 +492,39 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
    */
   status(): CockpitStatus;
   /**
+   * Calls the agent once, from the server, with no session, no terminal
+   * and no tool: a prompt in, the model's text out, or, with `output`, an
+   * object the schema checked. The agent runs headless in the state folder,
+   * with none of the person's or the project's settings, instructions, MCP
+   * servers or hooks, on the login and the API the agent has. A call is
+   * the app's own: nothing of it reaches `sessions`, `activity` or `asks`,
+   * and the cockpit keeps nothing of it.
+   *
+   * @param prompt - The user's message, sent as it is.
+   * @param options - `model` (required), `system`, `output`, `signal`.
+   * @returns The text, its cost in US dollars, its tokens and its duration.
+   * @throws `CockpitError` `invalid-options` for arguments that do not fit
+   * (each issue at its path); `agent-not-found` or `agent-too-old` as a
+   * launch; `not-logged-in`; `model-unavailable`; `api-error`; `aborted`
+   * when the signal ended it. An `Error` with no code once the cockpit is
+   * closed, before or during the call.
+   */
+  oneShot(prompt: string, options: OneShotOptions): Promise<OneShotResult<string>>;
+  /**
+   * Calls the agent once, as above, for an object the schema describes.
+   *
+   * @param prompt - The user's message, sent as it is.
+   * @param options - `model` (required) and `output`, a zod schema of an
+   * object; `system`, `signal`.
+   * @returns The schema's parse of the model's object, its cost, tokens and duration.
+   * @throws As above, and `CockpitError` `invalid-output` when the model gave
+   * no object the schema takes, with each issue and the object as it came.
+   */
+  oneShot<S extends z.ZodType>(
+    prompt: string,
+    options: OneShotOptions<S> & { readonly output: S },
+  ): Promise<OneShotResult<z.output<S>>>;
+  /**
    * Renews the app's token: a new one is written to the state folder and
    * put in force, and the one before is refused at once (`no-token`). Every
    * browser-facing WebSocket is closed, the asks' followers and the
@@ -522,7 +558,9 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
    * record from then on; `asks.answer` rejects with an error with no code,
    * and no asks' handler is called again), answers 503 to each request
    * whose admission is still pending (an `authorize` still out among them),
-   * settles every run still pending (it rejects), closes every WebSocket
+   * settles every run still pending (it rejects), ends every one-shot call
+   * under way (it rejects with an error with no code, its agent ended and
+   * its folder removed before the lock is released), closes every WebSocket
    * and detaches every terminal, waits for the records being written, stops
    * the agent-facing listener, dropping every hook it held for a pending
    * ask (settled by nobody: the agent keeps its dialog in the terminal),
@@ -590,6 +628,8 @@ async function openCockpit(
   // What a later step's failure closes, in reverse.
   const opened: { listener?: AgentListener; sessions?: Sessions } = {};
   try {
+    // Only now: until the lock was taken, another cockpit's calls could be under way in it.
+    await folder.oneShots.removeLeftovers();
     const appToken = await openAppToken(folder.path);
     const failures = createFailureReport();
     const agentStatus = createAgentStatus(checked.driver.testedRange);
@@ -765,6 +805,15 @@ async function openCockpit(
       reportFailure: failures.report,
     });
     let closing: Promise<void> | undefined;
+    const oneShots = makeOneShot({
+      driver: checked.driver,
+      environment,
+      agentStatus,
+      stateFolder: folder.path,
+      folders: folder.oneShots,
+      closing: () => closing !== undefined,
+      run: runProgram,
+    });
     let renewing: Promise<void> = Promise.resolve();
     const renewToken = async (): Promise<void> => {
       // Once closed the lock is another process's to take, and the token's file with it.
@@ -790,6 +839,8 @@ async function openCockpit(
       verify: (request) => carriesAppToken(request, appToken.matches),
       on: eventsOf(failures, agentStatus),
       status: () => agentStatus.current(),
+      // The overloads type the result; the core's call checks what it is given.
+      oneShot: oneShots.oneShot as Cockpit['oneShot'],
       renewToken() {
         const renewal = renewToken();
         renewing = Promise.all([renewing, renewal.catch(() => undefined)]).then(() => undefined);
@@ -802,6 +853,7 @@ async function openCockpit(
         closing ??= (async () => {
           // Before any wait: nothing asked from now on begins while the rest closes.
           const unitsClosed = units.close();
+          const callsClosed = oneShots.closeCalls();
           asks.close();
           channels?.close();
           activity.close();
@@ -811,6 +863,8 @@ async function openCockpit(
           sessions.close();
           // So does a record under way: once the lock is released, the folder may be another process's.
           await unitsClosed;
+          // A call's agent runs in the state folder, and its folder is in it.
+          await callsClosed;
           await listener.close();
           await lock.release();
         })();

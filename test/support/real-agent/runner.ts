@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import type { ProgramEnding } from '../../../src/server/driver.ts';
+import { runProgram } from '../../../src/server/program-run.ts';
 import { createTmuxSessionHost } from '../../../src/server/session-host/tmux-session-host.ts';
 import { type AgentSession, sessionOf } from '../agent-session.ts';
 import { pinnedAgentBinary } from './binary.ts';
@@ -57,6 +59,14 @@ export interface LaunchOptions {
   readonly options?: readonly string[];
 }
 
+/** What a test gives a headless run of the agent. */
+export interface HeadlessRun {
+  /** Every argument, each of which the launch rules must let pass. */
+  readonly args: readonly string[];
+  /** What the agent reads on its standard input: the prompt. */
+  readonly input: string;
+}
+
 /** Runs the pinned agent for one test, in folders and on a tmux socket of its own. */
 export interface RealAgentRunner {
   /** The temporary folder the run owns: everything a session writes is in it. */
@@ -79,6 +89,15 @@ export interface RealAgentRunner {
    * @throws Error as {@link RealAgentRunner.startNew}.
    */
   resume(sessionId: string, options?: LaunchOptions): Promise<AgentSession>;
+  /**
+   * Runs the agent headless, as a one-shot call does: no terminal, its
+   * arguments as given, the input on its standard input, in the work
+   * folder, with exactly the recipe's variables.
+   *
+   * @returns How its process ended.
+   * @throws Error as {@link RealAgentRunner.startNew}.
+   */
+  runHeadless(options: HeadlessRun): Promise<ProgramEnding>;
   /**
    * Lists what the sessions left outside the root: the folders the agent
    * keeps, a working folder each, in the machine's temporary folder when it
@@ -170,6 +189,17 @@ export async function startRealAgentRunner(
     leftOutsideRoot: () => agentFoldersOutside(folders.root),
     startNew: (launchOptions = {}) => launch(['--session-id', randomUUID()], launchOptions),
     resume: (sessionId, launchOptions = {}) => launch(['--resume', sessionId], launchOptions),
+    async runHeadless({ args, input }) {
+      assertStaysLocal({ environment, args, workFolder: folders.workFolder, root: folders.root });
+      const { ending } = await runProgram({
+        command: pinnedAgentBinary(),
+        args,
+        environment,
+        directory: folders.workFolder,
+        input,
+      });
+      return ending;
+    },
     close: () => {
       closed ??= tearDownRun({
         endSessions: () => host.shutDown(),

@@ -625,6 +625,22 @@ Nothing is published yet.
   read again for up to 2 s before the session is rebuilt.
 - The tmux server dying under live sessions ends each `lost`, its asks and
   requests settled as at any end; the next launch starts a new server.
+- `cockpit.oneShot(prompt, { model, system?, output?, signal? })`, with the
+  types `OneShotOptions`, `OneShotResult` and `OneShotUsage`: one headless
+  call of the agent from the app's server, with no session, no terminal and
+  no tool, none of the person's or the project's settings, instructions,
+  hooks or MCP servers, its prompt on standard input at any length. It
+  resolves with the text, or with `output` (a zod schema of an object) the
+  schema's parse of the model's object, checked again, typed; with its
+  cost, tokens and duration. It rejects with `invalid-options`,
+  `agent-not-found`, `agent-too-old`, `not-logged-in`,
+  `model-unavailable`, `api-error`, `invalid-output`, and the new code
+  `aborted` when the app's `signal` ends it (its agent's process ended).
+  `close()` ends the calls under way. Each call has a folder of its own in
+  the state folder, `one-shot/`, removed before it settles. A driver now
+  needs `oneShotCommand` and `readOneShot` (`invalid-options` otherwise).
+  `examples/translate-and-access` translates through a route of the app's
+  own.
 
 ### Not yet: refused or missing in this version
 
@@ -635,5 +651,8 @@ Nothing is published yet.
   `id`, `title`, `description`, `args`, `key`, `prompt`, `driver`,
   `options`, `directory` and `fresh`, with `invalid-options`.
 - `createCockpit` checks the platform and tmux, not Node's version.
+- A one-shot call reads none of the person's Claude Code settings: a
+  provider, gateway or proxy set only in their `env` reaches their
+  sessions, not a call, which uses the server's environment.
 - A denial of the channel held in server-managed settings or an operating
   system's policy is not reported: no file the driver reads holds them.

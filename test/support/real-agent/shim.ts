@@ -2,7 +2,7 @@ import { accessSync, chmodSync, constants, statSync, writeFileSync } from 'node:
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { shellWord } from '../../../src/claude-code/launching.ts';
-import type { Driver, Launch, LaunchCommand } from '../../../src/server/driver.ts';
+import type { Driver, LaunchCommand, ProgramEnding } from '../../../src/server/driver.ts';
 import { pinnedAgentBinary } from './binary.ts';
 import {
   type AgentFolders,
@@ -63,6 +63,12 @@ export interface RealAgentShim extends AgentFolders {
    * @returns The driver, checked.
    */
   guarded(driver: Driver): Driver;
+  /**
+   * How each one-shot call of a guarded driver ended, as its
+   * `readOneShot` was given it, in order: what the contract suite records
+   * of the agent's endings (`one-shot-endings.ts`).
+   */
+  readonly oneShotEndings: readonly ProgramEnding[];
 }
 
 /** What a shim is made with, beside the API's address. */
@@ -90,7 +96,27 @@ export interface RealAgentShimOptions {
    * default; a test of the shim's own gives one that reports what it was given.
    */
   readonly program?: string;
+  /**
+   * Leaves the API key out of the variables the agent is given, for a test
+   * of an agent with no login: it then calls no one. `false` by default.
+   */
+  readonly withoutLogin?: boolean;
 }
+
+/** What a command the guard checks runs for: a launch's or a one-shot call's folder and environment. */
+interface CommandFor {
+  /** The folder the agent works in. */
+  readonly directory: string;
+  /** The environment the core gave the driver, which the command's is compared with. */
+  readonly environment: Readonly<Record<string, string>>;
+}
+
+/**
+ * The variables a one-shot call's command sets that win over the recipe's:
+ * its `TMPDIR`, the call's own folder, so that what the agent leaves there
+ * goes with the call.
+ */
+const CALL_OWN_VARIABLES: readonly string[] = ['TMPDIR'];
 
 /**
  * Makes the run's temporary root, with the agent's folders, a state folder
@@ -111,14 +137,28 @@ export async function startRealAgentShim(
   const { leftOutOfRecipe = [], variables = {}, passedOn = [], mcpServers } = options;
   const program = options.program ?? pinnedAgentBinary();
   const folders = await createAgentFolders(leftOutOfRecipe, mcpServers);
-  const environment = { ...agentEnvironment(folders, apiOrigin), ...variables };
+  const recipe = agentEnvironment(folders, apiOrigin);
+  if (options.withoutLogin === true) delete (recipe as Partial<typeof recipe>).ANTHROPIC_API_KEY;
+  const environment = { ...recipe, ...variables };
   const shimFolder = join(folders.root, 'bin');
   const stateFolder = join(folders.root, 'state');
   await mkdir(shimFolder);
   const shim = writeRealAgentShim(shimFolder, environment, program, passedOn);
 
-  function checkLaunch(command: LaunchCommand, launch: Launch): string[] {
-    const workFolder = launch.directory;
+  const oneShotEndings: ProgramEnding[] = [];
+
+  /**
+   * Checks a command before the cockpit runs it, and gives the names of the
+   * variables it adds that the shim passes on: those it sets over the
+   * environment it was given, but a name the recipe gives, unless named in
+   * `winning`.
+   */
+  function checkCommand(
+    command: Pick<LaunchCommand, 'command' | 'args' | 'environment'>,
+    given: CommandFor,
+    winning: readonly string[] = [],
+  ): string[] {
+    const workFolder = given.directory;
     const resolved = onPath(command.command, command.environment.PATH, workFolder);
     if (resolved !== shim) {
       throw new Error(
@@ -132,8 +172,8 @@ export async function startRealAgentShim(
         return value === undefined ? [] : [[name, value]];
       }),
     );
-    const added = addedNames(command.environment, launch.environment).filter(
-      (name) => !(name in environment) && !passedOn.includes(name),
+    const added = addedNames(command.environment, given.environment).filter(
+      (name) => (winning.includes(name) || !(name in environment)) && !passedOn.includes(name),
     );
     const addedVariables = Object.fromEntries(
       added.map((name) => [name, command.environment[name] as string]),
@@ -159,13 +199,26 @@ export async function startRealAgentShim(
       ...driver,
       async launch(launch) {
         const command = await driver.launch(launch);
-        const added = checkLaunch(command, launch);
+        const added = checkCommand(command, launch);
         return {
           ...command,
           environment: { ...command.environment, [ADDED_VARIABLES]: added.join(' ') },
         };
       },
+      async oneShotCommand(call) {
+        const command = await driver.oneShotCommand(call);
+        const added = checkCommand(command, call, CALL_OWN_VARIABLES);
+        return {
+          ...command,
+          environment: { ...command.environment, [ADDED_VARIABLES]: added.join(' ') },
+        };
+      },
+      readOneShot(ending, call) {
+        oneShotEndings.push(ending);
+        return driver.readOneShot(ending, call);
+      },
     }),
+    oneShotEndings,
   };
 }
 

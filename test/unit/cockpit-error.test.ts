@@ -43,6 +43,7 @@ const everyField: { [C in CockpitErrorCode]: Required<CockpitErrorFields[C]> } =
   'no-token': {},
   unreachable: {},
   'internal-failure': { where: 'authorize' },
+  aborted: {},
 };
 
 /** The fields, of any code, named like a property that makes the error's identity. */

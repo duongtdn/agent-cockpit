@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import type { ProgramEnding } from '../server/driver.js';
+import { cutText, runProgram } from '../server/program-run.js';
 
 /** The most of what a program printed a run keeps: enough for an error's first lines. */
 const MOST_OUTPUT_CHARACTERS = 4096;
@@ -27,51 +28,28 @@ export interface BoundedRun {
  * @param timeoutMs - How long it may take.
  * @returns What it printed, and why it failed when it did; it never rejects.
  */
-export function runBounded(
+export async function runBounded(
   program: string,
   args: readonly string[],
   environment: Readonly<Record<string, string>>,
   timeoutMs: number,
 ): Promise<BoundedRun> {
-  return new Promise((resolve) => {
-    let output = '';
-    const settle = (failure?: string) => {
-      clearTimeout(timer);
-      resolve({ output: cut(output), ...(failure === undefined ? {} : { failure }) });
-    };
-    const child = spawn(program, args, {
-      env: environment,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const timer = setTimeout(() => {
-      endGroup(child.pid);
-      settle(`did not answer within ${timeoutMs / 1000} s`);
-    }, timeoutMs);
-    const read = (chunk: Buffer) => {
-      if (output.length <= MOST_OUTPUT_CHARACTERS) output += chunk.toString('utf8');
-    };
-    child.stdout.on('data', read);
-    child.stderr.on('data', read);
-    child.on('error', (error) => settle(`could not be started: ${error.message}`));
-    child.on('close', (status, signal) => {
-      if (status === 0) settle();
-      else settle(status === null ? `ended by ${signal}` : `exited with status ${status}`);
-    });
+  const { ending, ended } = await runProgram({
+    command: program,
+    args,
+    environment,
+    signal: AbortSignal.timeout(timeoutMs),
   });
+  const output = cutText(`${ending.output}${ending.errors}`, MOST_OUTPUT_CHARACTERS);
+  const failure = failureOf(ending, ended, timeoutMs);
+  return { output, ...(failure === undefined ? {} : { failure }) };
 }
 
-function endGroup(pid: number | undefined): void {
-  if (pid === undefined) return;
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch {
-    // Gone already.
-  }
-}
-
-function cut(output: string): string {
-  return output.length <= MOST_OUTPUT_CHARACTERS
-    ? output
-    : `${output.slice(0, MOST_OUTPUT_CHARACTERS)}…`;
+function failureOf(ending: ProgramEnding, ended: boolean, timeoutMs: number): string | undefined {
+  if (ending.startFailure !== undefined) return `could not be started: ${ending.startFailure}`;
+  if (ended) return `did not answer within ${timeoutMs / 1000} s`;
+  if (ending.status === 0) return undefined;
+  return ending.status === null
+    ? `ended by ${ending.signal}`
+    : `exited with status ${ending.status}`;
 }

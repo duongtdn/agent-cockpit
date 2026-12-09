@@ -1,8 +1,9 @@
-import { rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { isSessionKey } from '../../shared/session.js';
 import { appFileName } from '../app-name.js';
+import type { OneShotFolders } from '../one-shot.js';
 import type { SessionFolders } from '../sessions/sessions.js';
 import { readLaunchFile, writeLaunchFile } from './launch-files.js';
 import { openOwnFolder, type UntrustedStateError } from './own-files.js';
@@ -14,12 +15,27 @@ const COCKPIT_FOLDER = 'agent-cockpit';
 /** The folder of the state folder that holds a folder per session. */
 const SESSIONS_FOLDER = 'sessions';
 
+/** The folder of the state folder that holds a folder per one-shot call under way. */
+const ONE_SHOTS_FOLDER = 'one-shot';
+
+/** The one-shot calls' folders of a state folder. */
+export interface OneShotCallFolders extends OneShotFolders {
+  /**
+   * Removes what calls of a process that died mid-call left. Only the
+   * holder of the app's lock may: another cockpit's calls are under way in
+   * the folder until then.
+   */
+  removeLeftovers(): Promise<void>;
+}
+
 /** The app's state folder, open. */
 export interface StateFolder {
   /** Its absolute path. */
   readonly path: string;
   /** The sessions' folders in it. */
   readonly sessions: SessionFolders;
+  /** The one-shot calls' folders in it. */
+  readonly oneShots: OneShotCallFolders;
 }
 
 /**
@@ -66,7 +82,7 @@ function stateRoot(environment: Readonly<Record<string, string | undefined>>): s
  * Opens an app's state folder, the cockpit's own: creates it readable by
  * the app's user alone; one that exists must be a folder of the user's —
  * never a symbolic link — and is narrowed to the user alone, as are its
- * sessions' folders. Another user able to write in it could plant the files
+ * sessions' and its one-shot calls' folders. Another user able to write in it could plant the files
  * the cockpit reads, the app's token among them. The folders above it are
  * opened first, as {@link openParentFolders} says: checked, then the
  * missing ones created.
@@ -87,8 +103,23 @@ export async function openStateFolder(
   await openOwnFolder(path);
   const sessions = join(path, SESSIONS_FOLDER);
   await openOwnFolder(sessions);
+  const oneShots = join(path, ONE_SHOTS_FOLDER);
+  await openOwnFolder(oneShots);
   return {
     path,
+    oneShots: {
+      // A random name: calls run side by side; `mkdtemp` makes it for its user alone.
+      prepare: () => mkdtemp(join(oneShots, 'call-')),
+      async remove(folder) {
+        await rm(folder, { recursive: true, force: true });
+      },
+      async removeLeftovers() {
+        const left = await readdir(oneShots);
+        await Promise.all(
+          left.map((name) => rm(join(oneShots, name), { recursive: true, force: true })),
+        );
+      },
+    },
     sessions: {
       async prepare(key) {
         const folder = sessionFolderOf(sessions, key);

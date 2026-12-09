@@ -416,6 +416,40 @@ describe('openStateFolder', () => {
     });
   });
 
+  describe('the one-shot calls’ folders', () => {
+    it('prepares a private folder of its own for each call under one-shot/, and removes it with what it holds', async () => {
+      const folder = await openStateFolder(join(root, 'my-app'));
+
+      const first = await folder.oneShots.prepare();
+      const second = await folder.oneShots.prepare();
+
+      expect(first).not.toBe(second);
+      for (const path of [first, second]) {
+        expect(resolve(path, '..')).toBe(join(root, 'my-app/one-shot'));
+        expect(modeOf(path)).toBe(0o700);
+      }
+      writeFileSync(join(first, 'system-prompt.txt'), 'Translate.');
+      mkdirSync(join(first, 'claude-1000'));
+      await folder.oneShots.remove(first);
+      expect(existsSync(first)).toBe(false);
+      expect(existsSync(second)).toBe(true);
+    });
+
+    it('removes what a process that died mid-call left in one-shot/, and nothing else of the state folder', async () => {
+      const path = join(root, 'my-app');
+      const before = await openStateFolder(path);
+      const left = await before.oneShots.prepare();
+      writeFileSync(join(left, 'system-prompt.txt'), 'Translate.');
+      const session = await before.sessions.prepare('explain-a-file');
+
+      const folder = await openStateFolder(path);
+      await folder.oneShots.removeLeftovers();
+
+      expect(readdirSync(join(path, 'one-shot'))).toEqual([]);
+      expect(existsSync(session)).toBe(true);
+    });
+  });
+
   describe('the sessions’ folders', () => {
     it('prepares a session’s folder, private, under the state folder', async () => {
       const folder = await openStateFolder(join(root, 'my-app'));

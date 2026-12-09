@@ -230,15 +230,26 @@ const DRIVER_FUNCTIONS: readonly string[] = [
   'networkOf',
   'modeAfterPlan',
   'readScreen',
+  'oneShotCommand',
+  'readOneShot',
 ];
 
-const schemaLike = z.custom<z.ZodType>(
-  (value) =>
+/**
+ * Tells a zod schema from anything else an app in JavaScript may give: an
+ * object with `safeParse`, all the cockpit calls on it.
+ *
+ * @param value - What the app gave.
+ * @returns Whether it is one.
+ */
+export function isZodSchema(value: unknown): value is z.ZodType {
+  return (
     typeof value === 'object' &&
     value !== null &&
-    isFunction((value as { safeParse?: unknown }).safeParse),
-  'Expected a zod schema.',
-);
+    isFunction((value as { safeParse?: unknown }).safeParse)
+  );
+}
+
+const schemaLike = z.custom<z.ZodType>(isZodSchema, 'Expected a zod schema.');
 
 const job = z.object({
   id: z.string().min(1),

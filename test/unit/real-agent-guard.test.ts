@@ -272,11 +272,11 @@ describe('the guard of the real agent', () => {
     );
   });
 
-  it('refuses a key that is not the fake one', () => {
+  it('refuses a key that is not the fake one; lets a launch give none, for an agent with no login', () => {
     expect(withVariables({ ANTHROPIC_API_KEY: 'sk-ant-api03-a-real-key' })).toThrow(
       /ANTHROPIC_API_KEY/,
     );
-    expect(withVariables({ ANTHROPIC_API_KEY: undefined })).toThrow(/ANTHROPIC_API_KEY/);
+    expect(withVariables({ ANTHROPIC_API_KEY: undefined })).not.toThrow();
   });
 
   it.each([
@@ -574,6 +574,40 @@ describe("the guard of the real agent's arguments", () => {
     );
   });
 
+  it("lets a one-shot call's arguments pass: its flags, no tools, JSON out, a system prompt from a file of the run's, a schema as text", () => {
+    const systemPrompt = join(root, 'system-prompt.txt');
+    writeFileSync(systemPrompt, 'You translate.');
+    made.push(systemPrompt);
+    const call = [
+      '-p',
+      '--output-format',
+      'json',
+      '--tools',
+      '',
+      '--strict-mcp-config',
+      '--no-session-persistence',
+      '--setting-sources',
+      '',
+      '--disable-slash-commands',
+      '--model',
+      'haiku',
+      '--system-prompt-file',
+      systemPrompt,
+      '--json-schema',
+      '{"type":"object"}',
+    ];
+
+    expect(check({ args: call })).not.toThrow();
+    expect(check({ args: ['--tools', 'Bash'] })).toThrow(/--tools is not ""/);
+    expect(check({ args: ['--output-format', 'stream-json'] })).toThrow(/--output-format is not/);
+    expect(check({ args: ['--system-prompt-file', join(elsewhere, 'x.txt')] })).toThrow(
+      /--system-prompt-file is not a regular file inside/,
+    );
+    expect(check({ args: ['--system-prompt-file', join(root, 'missing.txt')] })).toThrow(
+      /--system-prompt-file is not a regular file inside/,
+    );
+  });
+
   describe('--plugin-dir', () => {
     const plugin = join(root, 'plugin');
     const withPlugin = (folder = plugin) => check({ args: [...SESSION, '--plugin-dir', folder] });
@@ -728,7 +762,7 @@ describe("the guard of the real agent's arguments", () => {
     for (const argument of [
       '--dangerously-skip-permissions',
       '--settings={}',
-      '-p',
+      '--print',
       'a word',
       'constructor',
       '__proto__',

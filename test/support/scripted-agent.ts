@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { Driver } from '../../src/server/driver.ts';
 import {
+  apiError,
   type FallbackRule,
   type LoggedRequest,
   messageText,
@@ -24,6 +25,19 @@ import { houseDesignAnswer } from './scripted-house.ts';
 /** What the fake API answers to every question, at once, except one that asks for a thorough answer. */
 export const SCRIPTED_ANSWER =
   'This is the scripted answer of the fake API: no model ran. Start the example with --real to ask your own agent.';
+
+/** What the fake API gives as the translation a one-shot call's schema asks for. */
+export const SCRIPTED_TRANSLATION = 'Scripted translation of the fake API: no model ran.';
+
+/**
+ * What a text says to have the fake API refuse it, with a status 403 the
+ * agent takes as final: a one-shot call's API error, for an example's page
+ * to show.
+ */
+export const SCRIPTED_API_FAILURE = 'SCRIPTED_API_FAILURE';
+
+/** The tool the agent offers the model for a one-shot call's output schema. */
+const STRUCTURED_OUTPUT_TOOL = 'StructuredOutput';
 
 /** What a prompt says to be answered with {@link THOROUGH_ANSWER}. */
 const ASKS_FOR_A_THOROUGH_ANSWER = 'thoroughly';
@@ -102,7 +116,10 @@ const DESCRIBE_HOUSE_TOOL = 'mcp__plugin_forms_house__describe_house';
  * `/etc/shells` (outside the work folder: each asks the person) and asks
  * the two questions, all in one reply; and one that asks for a background
  * task, which starts a subagent in the background whose `touch` asks the
- * person, and says the task is running. A house's design, through the
+ * person, and says the task is running; a one-shot call whose schema
+ * offers `StructuredOutput` gets {@link SCRIPTED_TRANSLATION} through it,
+ * and one whose text holds {@link SCRIPTED_API_FAILURE} an API error 403.
+ * A house's design, through the
  * channel of `examples/house-design`, is `scripted-house.ts`'s.
  */
 export interface ScriptedAgent {
@@ -220,6 +237,10 @@ const scriptedAnswerTo: FallbackRule = (request) => {
   const messages = request.body?.messages ?? [];
   const last = messages.findLast(({ role }) => role === 'user');
   const prompt = messageText(last);
+  if (prompt.includes(SCRIPTED_API_FAILURE)) return apiError(403);
+  if (offersTool(request, STRUCTURED_OUTPUT_TOOL)) {
+    return turn(toolUse(STRUCTURED_OUTPUT_TOOL, { translation: SCRIPTED_TRANSLATION }));
+  }
   if (prompt.includes(ASKS_TO_READ_AND_ASK)) {
     return turn(
       ...FILES_READ.map((file) => toolUse('Read', { file_path: file })),
@@ -248,6 +269,11 @@ const scriptedAnswerTo: FallbackRule = (request) => {
     ? pacedTurn(turn(THOROUGH_ANSWER), THOROUGH_PACE)
     : turn(SCRIPTED_ANSWER);
 };
+
+/** Whether a request offers the model a tool of that name. */
+function offersTool(request: LoggedRequest, name: string): boolean {
+  return (request.body?.tools ?? []).some((tool) => tool.name === name);
+}
 
 /** What the fake API answers once the calls of one reply were each answered. */
 const EVERY_CALL_ANSWERED =

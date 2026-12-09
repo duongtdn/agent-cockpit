@@ -1,10 +1,11 @@
 import type { Driver } from '../../src/server/driver.ts';
+import { CockpitError } from '../../src/shared/cockpit-error.ts';
 
 /**
  * The parts of a driver that a test double's tests do not exercise: no
  * agent found, every part and environment fitting, a confined network (a plan approved into any mode among it), a screen that tells
  * nothing and no sign on it, nothing told outside the hooks, no input box (nothing typed or cleared), every first prompt
- * fitting the launch, the same settings for every part, SIGTERM to end, Esc to interrupt (a held ask by a reply that names it), each answer replied as it is, every channel name fitting, no call's id read, no record kept and no ask described from a call. A double spreads them, then gives what its tests rest on.
+ * fitting the launch, the same settings for every part, SIGTERM to end, Esc to interrupt (a held ask by a reply that names it), each answer replied as it is, every channel name fitting, no call's id read, no record kept and no ask described from a call, no one-shot call run (its command refused, every ending read as no agent). A double spreads them, then gives what its tests rest on.
  */
 export const DRIVER_DEFAULTS: Pick<
   Driver,
@@ -31,6 +32,8 @@ export const DRIVER_DEFAULTS: Pick<
   | 'readRecord'
   | 'readStanding'
   | 'askOfCall'
+  | 'oneShotCommand'
+  | 'readOneShot'
 > = {
   testedRange: { oldest: '0.0.0', newest: '0.0.0' },
   agentVersion: async () => ({ found: false, command: 'claude' }),
@@ -64,4 +67,12 @@ export const DRIVER_DEFAULTS: Pick<
   readRecord: async () => undefined,
   readStanding: async () => ({ offset: 0, tasks: [], standing: { kind: 'nothing' } }),
   askOfCall: () => undefined,
+  oneShotCommand: async () => {
+    throw new Error('This double runs no one-shot call: give it its own oneShotCommand.');
+  },
+  readOneShot: () => {
+    throw new CockpitError('agent-not-found', 'This double reads no one-shot ending.', {
+      command: 'claude',
+    });
+  },
 };

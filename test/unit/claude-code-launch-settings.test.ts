@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
-import { MAX_LAUNCH_PROMPT_BYTES } from '../../src/claude-code/launching.ts';
+import { MAX_ARGUMENT_BYTES } from '../../src/claude-code/launching.ts';
 
 describe("a Claude Code session's launch settings", () => {
   it('are the same for the same options and part, and read back from JSON unchanged', () => {
@@ -57,8 +57,8 @@ describe('a first prompt on the command line', () => {
   const driver = claudeCode();
 
   it('fits up to the bound, in UTF-8 bytes', () => {
-    expect(driver.promptFitsLaunch('a'.repeat(MAX_LAUNCH_PROMPT_BYTES))).toBe(true);
-    expect(driver.promptFitsLaunch('a'.repeat(MAX_LAUNCH_PROMPT_BYTES + 1))).toBe(false);
+    expect(driver.promptFitsLaunch('a'.repeat(MAX_ARGUMENT_BYTES))).toBe(true);
+    expect(driver.promptFitsLaunch('a'.repeat(MAX_ARGUMENT_BYTES + 1))).toBe(false);
   });
 
   it('fits 100,000 ASCII characters, and not 100,000 Vietnamese ones', () => {
@@ -67,7 +67,7 @@ describe('a first prompt on the command line', () => {
   });
 
   it('keeps a margin below what one argument may hold on Linux, 128 KiB with its NUL', () => {
-    expect(MAX_LAUNCH_PROMPT_BYTES).toBeLessThan(128 * 1024 - 1);
+    expect(MAX_ARGUMENT_BYTES).toBeLessThan(128 * 1024 - 1);
   });
 });
 

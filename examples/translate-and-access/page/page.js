@@ -1,6 +1,7 @@
 // The page of "Translate and access": it shows how the page proves itself —
-// to the cockpit, and to the app's own API — runs the job, follows the
-// sessions and mounts a session's terminal. Plain browser JavaScript: the
+// to the cockpit, and to the app's own API — translates through the app's
+// own route, runs the job, follows the sessions and mounts a session's
+// terminal. Plain browser JavaScript: the
 // package's modules come through the page's import map.
 
 import { cockpitHeaders, createCockpitClient } from '@duongtdn/agent-cockpit/client';
@@ -21,6 +22,9 @@ const whoami = document.getElementById('whoami');
 const accessResult = document.getElementById('access-result');
 const signInForm = document.getElementById('sign-in');
 const signOut = document.getElementById('sign-out');
+const translateForm = document.getElementById('translate-form');
+const translation = document.getElementById('translation');
+const translationCost = document.getElementById('translation-cost');
 const runForm = document.getElementById('run-form');
 const runResult = document.getElementById('run-result');
 const sessionsTable = document.getElementById('sessions');
@@ -73,6 +77,28 @@ signInForm.addEventListener('submit', async (event) => {
     error === 'not-open'
       ? 'The app was started without --open: it serves no page of the network.'
       : 'That is not the password the app printed.';
+});
+
+// The app's own route makes the call: the page never reaches the agent.
+translateForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  translation.textContent = '';
+  translationCost.textContent = 'Translating…';
+  const answer = await fetch('/api/translate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...cockpitHeaders() },
+    body: JSON.stringify({ text: new FormData(translateForm).get('text') }),
+  });
+  const body = await answer.json().catch(() => ({}));
+  if (!answer.ok) {
+    const what = [body.code ?? body.error ?? answer.status, body.status]
+      .filter(Boolean)
+      .join(' · ');
+    translationCost.textContent = `The translation failed (${what}).`;
+    return;
+  }
+  translation.textContent = body.translation;
+  translationCost.textContent = `Cost $${body.cost} · ${body.duration} ms`;
 });
 
 runForm.addEventListener('submit', async (event) => {

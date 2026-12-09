@@ -8,12 +8,13 @@ import type { PermissionMode, SettingSource } from './options.js';
 export const AGENT_COMMAND = 'claude';
 
 /**
- * The most UTF-8 bytes of a first prompt passed on the command line. Linux
- * refuses one argument of 128 KiB or more, with its NUL; the margin below
- * it keeps the bound clear of the system's. A longer prompt is typed once
- * the agent is ready.
+ * The most UTF-8 bytes of one argument of the agent's command line: a
+ * launch's first prompt, a one-shot call's output schema. Linux refuses
+ * one argument of 128 KiB or more, with its NUL; the margin below it keeps
+ * the bound clear of the system's. A longer first prompt is typed once the
+ * agent is ready; a longer schema is refused.
  */
-export const MAX_LAUNCH_PROMPT_BYTES = 120_000;
+export const MAX_ARGUMENT_BYTES = 120_000;
 
 /** What a launch's arguments are made of. */
 export interface ArgumentParts {

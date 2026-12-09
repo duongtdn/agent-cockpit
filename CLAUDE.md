@@ -34,7 +34,8 @@ test/
                 scripted-agent.ts (the examples' default agent, below)
                 and scripted-house.ts, its design of a house
   fixtures/     screens/ and input-box/ (the real agent's screens), hooks/
-                (its recorded hook payloads), transcripts/
+                (its recorded hook payloads), one-shot/ (its recorded
+                one-shot endings), transcripts/
 examples/       example apps: the demos and the end-to-end fixtures
 docs/           guide.md, api.md, security.md, machines.md
 ```
@@ -138,9 +139,14 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   files the guard never checked). `enabledPlugins` passes as an object of
   `true` and `false`. Among them:
   `CLAUDE_CODE_MAX_RETRIES` (three digits at most, for a failed turn's
-  test); `disableAllHooks` only as `true`; `--setting-sources` naming only
-  `user`, `project` and `local`; `--strict-mcp-config`, the one flag (an
-  option with no value) in `FLAG_RULES`; `--plugin-dir` only for a plugin
+  test); `ANTHROPIC_API_KEY` only as the fake key, or absent (an agent with
+  no login calls no one: row 221); `disableAllHooks` only as `true`;
+  `--setting-sources` naming only `user`, `project` and `local`; the flags
+  (options with no value) of `FLAG_RULES`, `--strict-mcp-config` and a
+  one-shot call's `-p`, `--no-session-persistence` and
+  `--disable-slash-commands`; a one-shot call's options, `--tools` only
+  `''`, `--output-format` only `json`, `--system-prompt-file` a regular
+  file inside the run's root (no link), `--json-schema` any text; `--plugin-dir` only for a plugin
   of commands and MCP servers, the run's own (a real folder inside the
   run's root holding `.claude-plugin/plugin.json`, which says only `name`,
   `description` and `version`, `commands/*.md`, and a `.mcp.json` whose
@@ -173,7 +179,20 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   which then reach the agent and are checked as the launch's: what the
   driver strips is seen stripped at the agent (row 74). The shim's maker
   takes the program it runs (the pinned binary by default), so that its
-  own test runs one that reports its environment. `startContractCockpit({ driver, shim,
+  own test runs one that reports its environment. A one-shot call passes
+  the same guard: the shim's driver checks `oneShotCommand`'s command
+  (the call's own `TMPDIR` winning over the recipe's) and keeps each
+  ending `readOneShot` is given (`oneShotEndings`), which the contract
+  rows of the call (`one-shot`, 215–225) record by kind with
+  `RECORD_ONE_SHOT_ENDINGS=1 pnpm test:contract test/contract/one-shot.test.ts`
+  into `test/fixtures/one-shot/claude-code.json`, which the unit tests of
+  the driver's reading read (`test/support/one-shot-endings.ts`), never an
+  ending written by hand; a unit test fails while the file is not of the
+  pinned version. The shim's `withoutLogin` leaves the fake key out, and
+  `startContractCockpit({ api })` takes the API's `isSideRequest` (a call
+  offers no tools, which the API would take for a side request);
+  `startContractAgent()`'s `runHeadless({ args, input })` runs the agent
+  headless, checked as a launch. `startContractCockpit({ driver, shim,
   personsSettings, directory, appAddress, jobs, elicitations })` takes the driver's options
   (or a function of the run's folders, for a plugin's), the shim's
   `leftOutOfRecipe` (`onboarding`, `folder-trust`, `key-approval`: each a

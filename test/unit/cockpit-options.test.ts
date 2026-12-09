@@ -265,6 +265,17 @@ describe("createCockpit's options", () => {
     ).toEqual([['driver']]);
   });
 
+  it('refuse a driver that cannot run a one-shot call, or read how one ended', async () => {
+    const { oneShotCommand: _command, ...withoutCommand } = claudeCode();
+    const { readOneShot: _reading, ...withoutReading } = claudeCode();
+
+    for (const driver of [withoutCommand, withoutReading]) {
+      expect((await optionIssues({ ...valid(), driver })).map(({ path }) => path)).toEqual([
+        ['driver'],
+      ]);
+    }
+  });
+
   it('refuse a job that does not fit, each issue with its path', async () => {
     const issues = await optionIssues({
       ...valid(),
