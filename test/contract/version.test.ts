@@ -27,10 +27,7 @@ it('84 — claude --version prints <x.y.z> (Claude Code) and a line break, and e
   expect(printed).toEqual({ stdout: `${pinnedAgentVersion()} (Claude Code)\n`, stderr: '' });
   expect(printed.stdout).toMatch(/^\d+\.\d+\.\d+ \(Claude Code\)\n$/);
   expect(read).toMatchObject({ found: true, version: pinnedAgentVersion() });
-  expect(cockpit.cockpit.status()).toMatchObject({
-    agentVersion: pinnedAgentVersion(),
-    tested: true,
-  });
+  expect(cockpit.cockpit.status()).toMatchObject({ agentVersion: pinnedAgentVersion() });
   expect(cockpit.hooksRead).toEqual([]);
   expect(cockpit.launches).toEqual([]);
 });

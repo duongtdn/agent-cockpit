@@ -66,6 +66,12 @@ export interface ContractResults {
   /** The behaviors tested, by number. */
   readonly behaviors: readonly BehaviorResult[];
   /**
+   * The tests that failed and name no behavior, by title: a check of the
+   * suite's own premises (the hook events the agent has, say), which a new
+   * version of the agent can break as surely as a behavior.
+   */
+  readonly otherFailures: readonly string[];
+  /**
    * Every Enter the agent lost in the run, in any test, behavior or not: a
    * lost Enter fails no test, since the driver absorbs it, but shows here.
    */
@@ -249,6 +255,9 @@ export function contractResults(
     agentVersion,
     date: endedAt.toISOString(),
     behaviors: behaviorResults(tests),
+    otherFailures: tests
+      .filter((test) => test.state === 'failed' && behaviorClauses(test.name).length === 0)
+      .map(({ name }) => name),
     lostEnters: tests.flatMap((test) =>
       (test.lostEnters ?? []).map((lost) => ({ test: test.name, ...lost })),
     ),

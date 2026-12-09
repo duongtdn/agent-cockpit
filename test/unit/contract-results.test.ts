@@ -92,10 +92,35 @@ describe("the contract suite's results", () => {
       behaviors: [
         { number: 5, title: 'A submitted prompt fires UserPromptSubmit', result: 'pass' },
       ],
+      otherFailures: [],
       lostEnters: [],
       sandbox: { available: true },
       networkByMode: [],
     });
+  });
+
+  it('list the failed tests that name no behavior, by title, and no other test', () => {
+    const results = contractResults(
+      '2.1.332',
+      AT,
+      [
+        {
+          name: 'the hook receiver registers every hook event the pinned agent has',
+          state: 'failed',
+        },
+        { name: 'refuses to launch', state: 'passed' },
+        { name: '7 — A normal turn end fires Stop', state: 'failed' },
+        { name: 'a test that did not run', state: 'skipped' },
+      ],
+      AVAILABLE,
+    );
+
+    expect(results.otherFailures).toEqual([
+      'the hook receiver registers every hook event the pinned agent has',
+    ]);
+    expect(results.behaviors).toEqual([
+      { number: 7, title: 'A normal turn end fires Stop', result: 'fail' },
+    ]);
   });
 
   it('list every Enter the agent lost, in any test, whatever its outcome', () => {
