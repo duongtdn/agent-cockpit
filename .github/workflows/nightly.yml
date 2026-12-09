@@ -1,0 +1,137 @@
+# The contract suite, every night, on the agent's newest release beside the pinned one: what a new
+# release of Claude Code changed in the behaviors the driver relies on, known within a day.
+#
+# The newest release is the version npm's `latest` tag names, installed over the pin for the run
+# only: nothing of the run is committed or pushed, and its token can read the code and write
+# issues, nothing more. Both runs take every contract row, the `slow` ones too, on the same commit.
+#
+# A green run keeps each agent's results as an artifact named with its version
+# (`contract-newest-claude-code-<version>`): a release reads its tested range from the latest
+# green run. A run with a row failed, or one that left no results, opens an issue named with the
+# newest version (or comments on the one open already), each failed row under what the pinned
+# run says of it: changed with the newest release, failing on the pinned agent too, or failing on
+# the pinned agent alone.
+name: Nightly
+
+on:
+  schedule:
+    # Every night, hours after the agent's releases usually come out.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  versions:
+    runs-on: ubuntu-26.04
+    outputs:
+      pinned: ${{ steps.read.outputs.pinned }}
+      newest: ${{ steps.read.outputs.newest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: read
+        name: Read the pinned agent and the newest release
+        run: |
+          pinned="$(node -p "require('./package.json').devDependencies['@anthropic-ai/claude-code']")"
+          newest="$(npm view @anthropic-ai/claude-code@latest version)"
+          echo "pinned $pinned, newest $newest"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+
+  contract:
+    needs: versions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    # The tests' bounds are measured on a fast machine; this runner is slower, as on CI.
+    env:
+      COCKPIT_TEST_SLOWNESS: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [pinned, newest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The agent's behavior does not depend on Node: one Node, CI's contract Node.
+      - uses: ./.github/actions/prepare-machine
+        with:
+          node-version: 24
+      - name: Install the newest release over the pin, for this run only
+        if: matrix.agent == 'newest'
+        env:
+          NEWEST: ${{ needs.versions.outputs.newest }}
+        run: pnpm add --save-dev --save-exact "@anthropic-ai/claude-code@$NEWEST"
+      - name: Check the agent the run will drive
+        env:
+          EXPECTED: ${{ matrix.agent == 'newest' && needs.versions.outputs.newest || needs.versions.outputs.pinned }}
+        run: |
+          printed="$(node_modules/.bin/claude --version)"
+          echo "$printed"
+          test "$printed" = "$EXPECTED (Claude Code)"
+      - run: pnpm test:contract
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: contract-${{ matrix.agent }}-claude-code-${{ matrix.agent == 'newest' && needs.versions.outputs.newest || needs.versions.outputs.pinned }}
+          path: test-results/contract.json
+          if-no-files-found: ignore
+          retention-days: 90
+      # What a failed test saw: its screens, keys and hooks, in time.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: timelines-${{ matrix.agent }}
+          path: test-results/timelines/
+          if-no-files-found: ignore
+
+  report:
+    needs: [versions, contract]
+    if: always() && needs.versions.result == 'success'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: contract-*
+          path: results
+      - name: Tell what the run found, in the run's summary and, when a row failed, in an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ needs.versions.outputs.pinned }}
+          NEWEST: ${{ needs.versions.outputs.newest }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node ci/nightly-report.ts \
+            --pinned "$PINNED" "results/contract-pinned-claude-code-$PINNED/contract.json" \
+            --newest "$NEWEST" "results/contract-newest-claude-code-$NEWEST/contract.json" \
+            --ref "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --run "$RUN_URL" \
+            --summary "$GITHUB_STEP_SUMMARY" --issue issue.md
+          if [ ! -e issue.md ]; then
+            echo "Every row passed on both agents: no issue."
+            exit 0
+          fi
+          title="$(head -n 1 issue.md)"
+          tail -n +3 issue.md > body.md
+          open="$(gh issue list --state open --limit 200 --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file body.md
+          else
+            gh issue create --title "$title" --body-file body.md
+          fi

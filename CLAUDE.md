@@ -115,6 +115,27 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   `test/support/` with the guard it is built on, never copied into an
   example.
 - `pnpm build`, `pnpm typecheck`, `pnpm lint` (Biome, which also formats).
+- The workflows of `.github/` are read by actionlint, at one version, with
+  shellcheck over each `run:`: CI's `workflows` job runs it on every push;
+  here, `docker run --rm --volume "$PWD:/repository" --workdir /repository
+  rhysd/actionlint:1.7.12 -color`. `.github/actionlint.yaml` names CI's
+  runner label, newer than the linter's list. CI's machine preparation
+  (tmux, the sandbox's user namespaces, Node, pnpm, the install) is one
+  composite action, `.github/actions/prepare-machine`, which CI and the
+  nightly run both use.
+- The nightly run (`.github/workflows/nightly.yml`, every night at 04:23 UTC
+  on `main`, or by hand: `gh workflow run nightly.yml --ref <branch>`) runs
+  the contract suite, every row, on the pinned agent and, beside it, on the
+  version npm's `latest` tag names, installed over the pin for the run
+  only: it never commits or pushes. Each run keeps its `contract.json` as
+  an artifact `contract-<pinned|newest>-claude-code-<version>`, 90 days.
+  `ci/nightly-report.ts` writes the run's summary and, when a row failed or
+  a run left no results, the issue it opens, titled with the newest
+  version (a later failing night comments on the open one): each failed
+  row, and each failed test that names no behavior (`otherFailures` in
+  `contract.json`), under "changed with" the release, failing on the
+  pinned agent "too", or on the pinned agent "alone". A run on another
+  branch than `main` titles its issue with the branch.
 
 ## The contract suite
 
@@ -527,7 +548,9 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   refused.
 - Each run writes `test-results/contract.json` (git-ignored; CI keeps it as
   an artifact): the agent's version, the date, each behavior's number, title
-  and outcome, every Enter the agent lost in a submit (`lostEnters`: the
+  and outcome, the title of each failed test that names no behavior
+  (`otherFailures`: a check of the suite's own premises, such as the hook
+  events the agent has), every Enter the agent lost in a submit (`lostEnters`: the
   test, the text, how many), which fails no test, whether the sandbox ran
   (`sandbox`: when not, why), and what a sandboxed
   command reached in each mode measured (`networkByMode`).
@@ -666,4 +689,16 @@ compare the documented exports and error codes with the code.
 - `CHANGELOG.md` keeps an "Unreleased" section current.
 - A release is the maintainer's act: they push a `vX.Y.Z` tag, and CI
   publishes with provenance. Never publish to npm or push a `v…` tag
-  otherwise.
+  otherwise. The maintainer's steps: set `package.json`'s version; turn
+  `CHANGELOG.md`'s "Unreleased" into `## X.Y.Z - YYYY-MM-DD`, with
+  something in it; bring `main` to that commit as above; tag it
+  `vX.Y.Z` and push the tag. `.github/workflows/release.yml`, which only
+  that tag starts, checks the tag (`ci/release-checks.ts`: the tag is `v`
+  and the version, the changelog has the version's section, the commit is
+  on `main`), runs CI's checks on it (`ci.yml`, the same file), then
+  publishes with `npm publish --provenance --access public` through npm's
+  trusted publishing: no npm token is stored. The trusted publisher is
+  set once on npmjs.com: repository `duongtdn/agent-cockpit`, workflow
+  `release.yml`, no environment. Where npm needs the package to exist
+  before a trusted publisher can be set, the maintainer publishes the
+  first version by hand.

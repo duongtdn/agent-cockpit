@@ -1,0 +1,5 @@
+# The linter's list of GitHub's runner labels is older than the runner the workflows use
+# (CI's Ubuntu, the one ci/Dockerfile copies): that label is named here so that it is known.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

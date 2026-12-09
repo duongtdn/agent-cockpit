@@ -179,6 +179,8 @@ describe('check:ci', () => {
 
 describe('the check script and CI', () => {
   const workflow = readFileSync(new URL('.github/workflows/ci.yml', root), 'utf8');
+  // CI's machine preparation, shared with the nightly run.
+  const machine = readFileSync(new URL('.github/actions/prepare-machine/action.yml', root), 'utf8');
   const scriptsOfCheck = [...manifest.scripts.check.matchAll(/pnpm ([a-z0-9:]+)/g)].map(
     ([, script]) => script,
   );
@@ -218,12 +220,16 @@ describe('the check script and CI', () => {
     expect(install).toBeLessThan(workflow.indexOf('run: pnpm test:e2e'));
   });
 
+  it('CI prepares its machine with the action it shares with the nightly run', () => {
+    expect(workflow).toContain('uses: ./.github/actions/prepare-machine');
+  });
+
   it('CI installs with the lockfile frozen', () => {
-    expect(workflow).toContain('pnpm install --frozen-lockfile');
+    expect(machine).toContain('pnpm install --frozen-lockfile');
   });
 
   it('CI installs tmux and what node-pty needs to compile', () => {
-    const [, packages = ''] = /apt-get install --yes (.+)$/m.exec(workflow) ?? [];
+    const [, packages = ''] = /apt-get install --yes (.+)$/m.exec(machine) ?? [];
 
     expect(packages.split(' ')).toEqual(
       expect.arrayContaining(['tmux', 'build-essential', 'python3']),

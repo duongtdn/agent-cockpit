@@ -1,0 +1,64 @@
+# A release: the maintainer pushes a tag `vX.Y.Z` on `main`, and this workflow publishes the
+# package to npm, with provenance, once the tag passes its checks and the commit passes CI's. Its
+# only trigger is that tag: nothing else runs it.
+#
+# Publishing is npm's trusted publishing: npm trusts this repository's workflow `release.yml`,
+# set once by the maintainer on npmjs.com, and the job's OIDC identity stands in for a token, so
+# no npm token is stored anywhere. Where npm needs the package to exist before a trusted
+# publisher can be set, the maintainer publishes the first version by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # The tag is `v` and package.json's version, CHANGELOG.md has that version's section, and the
+  # tagged commit is on main.
+  tag:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node ci/release-checks.ts "$GITHUB_REF_NAME"
+
+  # The same checks as CI's, on the tagged commit.
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [tag, checks]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: Check npm's version
+        run: |
+          version="$(npm --version)"
+          echo "npm $version"
+          test "$(printf '%s\n' 11.5.1 "$version" | sort --version-sort | head -n 1)" = 11.5.1
+      - run: npm publish --provenance --access public
