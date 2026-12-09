@@ -233,7 +233,7 @@ async function restingAfterAnEscOnADialog(): Promise<void> {
   });
 }
 
-it("204 — readStanding reads the pinned agent resting: after a turn, with the turn's last text; after an Esc on a permission dialog, with none", async () => {
+it("204 — readStanding reads the pinned agent resting: after a turn, with the turn's last text; after an Esc on a permission dialog, with none. 44 — The transcript tells a finished turn", async () => {
   await Promise.all([restingAfterATurn(), restingAfterAnEscOnADialog()]);
 });
 
@@ -297,7 +297,7 @@ async function inTurnAtAPermissionDialog(): Promise<void> {
   expect(driver.readScreen(await session.screen())).toEqual({ shows: 'unknown' });
 }
 
-it("206 — a tool running and a permission dialog no hook holds record alike: readStanding reads the turn with the Bash call open, its input; the screen tells them apart, the spinner's row over the box, or no box", async () => {
+it("206 — a tool running and a permission dialog no hook holds record alike: readStanding reads the turn with the Bash call open, its input; the screen tells them apart, the spinner's row over the box, or no box. 44 — Only the screen tells a dialog from a running tool", async () => {
   await Promise.all([inTurnWithAToolRunning(), inTurnAtAPermissionDialog()]);
 });
 

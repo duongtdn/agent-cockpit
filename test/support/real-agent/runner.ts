@@ -57,6 +57,17 @@ export interface LaunchOptions {
    * each of which the launch rules must let pass; none by default.
    */
   readonly options?: readonly string[];
+  /**
+   * The folder the session works in, a real folder inside the run's root
+   * (the guard checks it); the runner's work folder by default.
+   */
+  readonly folder?: string;
+  /**
+   * A settings file of the run's, read-only, given as `--settings` in place
+   * of the runner's settings written out: for a test of what the agent does
+   * with the file once it started. The guard checks what it holds.
+   */
+  readonly settingsFile?: string;
 }
 
 /** What a test gives a headless run of the agent. */
@@ -131,7 +142,10 @@ export async function startRealAgentRunner(
 ): Promise<RealAgentRunner> {
   const apiOrigin = loopbackOrigin(options.apiBaseUrl);
   const folders = await createAgentFolders(options.leftOutOfRecipe, options.mcpServers);
-  const environment = { ...agentEnvironment(folders, apiOrigin), ...options.variables };
+  const environment = {
+    ...agentEnvironment(folders, { kind: 'scripted', origin: apiOrigin }),
+    ...options.variables,
+  };
   const host = createTmuxSessionHost({ appName: `real-agent-${randomUUID()}` });
   const processIds: number[] = [];
   let launches = 0;
@@ -139,7 +153,13 @@ export async function startRealAgentRunner(
 
   async function launch(
     conversation: readonly [option: '--session-id' | '--resume', id: string],
-    { prompt, permissionMode = 'default', options: more = [] }: LaunchOptions,
+    {
+      prompt,
+      permissionMode = 'default',
+      options: more = [],
+      folder = folders.workFolder,
+      settingsFile,
+    }: LaunchOptions,
   ): Promise<AgentSession> {
     const changes = onlyTheseVariables(environment, process.env);
     const checked: AgentLaunch = {
@@ -148,7 +168,7 @@ export async function startRealAgentRunner(
         ...conversation,
         // Written out: the agent reads the very text that is checked, and no file that could change after it.
         '--settings',
-        JSON.stringify(options.settings),
+        settingsFile ?? JSON.stringify(options.settings),
         '--permission-mode',
         permissionMode,
         '--model',
@@ -156,7 +176,7 @@ export async function startRealAgentRunner(
         ...more,
         ...(prompt === undefined ? [] : ['--', prompt]),
       ],
-      workFolder: folders.workFolder,
+      workFolder: folder,
       root: folders.root,
     };
     assertStaysLocal(checked);

@@ -528,7 +528,7 @@ async function listenerOn(port: number): Promise<HookPayload[]> {
   return received;
 }
 
-it('148 — The cockpit closed under a held ask: the agent keeps its dialog; a Yes in the terminal then reaches a new listener at the same address as the call’s PostToolUse, and the call runs', async () => {
+it('148 — The cockpit closed under a held ask: the agent keeps its dialog; a Yes in the terminal then reaches a new listener at the same address as the call’s PostToolUse, and the call runs. 42 — With the hook server gone, a held permission stays as the dialog, and a later answer reaches the restarted server as PostToolUse', async () => {
   const asking = await askingCockpit();
   const { cockpit, seen } = asking;
   cockpit.api.script(turn(bash('touch after.txt')), turn('Done.'));

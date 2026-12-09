@@ -331,6 +331,67 @@ it('47 — In dontAsk mode, a question fires no PermissionRequest: its PreToolUs
   expect(toolResults(agent.api)).toEqual([{ text: expect.any(String), isError: true }]);
 });
 
+it.each([
+  ['answered with no decision', (pre: ReceivedHook) => pre.answer({})],
+  ['its connection dropped', (pre: ReceivedHook) => pre.drop()],
+  ['its server gone', (_pre: ReceivedHook, agent: ContractAgent) => agent.hooks.close()],
+])(
+  '12 — In default mode, no question shows while its PreToolUse waits; with the hook %s, the question shows',
+  async (how, letGo) => {
+    const agent = await askingAgent();
+    agent.hooks.hold('PreToolUse');
+    agent.hooks.hold('PermissionRequest');
+    const session = await startedSession(agent);
+    agent.api.script(turn(toolUse('AskUserQuestion', ONE_QUESTION)));
+    await submitPrompt(agent, session, 'ask me');
+
+    const pre = await nextOf(agent, 'PreToolUse', 'AskUserQuestion');
+    const shownWhileHeld =
+      how === 'answered with no decision' &&
+      (await cameTrue(
+        async () => (await session.screen()).includes(QUESTION_DIALOG),
+        PATIENCE.heldAskNotification,
+      ));
+    const asked = how === 'answered with no decision' && agent.hook('PermissionRequest');
+    await letGo(pre, agent);
+    await untilShown(agent, session, QUESTION_DIALOG);
+
+    expect(shownWhileHeld).toBe(false);
+    if (asked) expect((await asked).payload).toMatchObject({ tool_name: 'AskUserQuestion' });
+  },
+);
+
+it("13 — In dontAsk mode, a question's PreToolUse allowed with updatedInput's answers answers it: PostToolUse and the model given the answer, and the terminal prints it", async () => {
+  const agent = await askingAgent();
+  agent.hooks.hold('PreToolUse');
+  const session = await startedSession(agent, { permissionMode: 'dontAsk' });
+  agent.api.script(turn(toolUse('AskUserQuestion', ONE_QUESTION)), turn('Answered.'));
+  await submitPrompt(agent, session, 'ask me');
+
+  const pre = await nextOf(agent, 'PreToolUse', 'AskUserQuestion');
+  const answers = { [FRUIT.question]: 'Kiwi' };
+  pre.answer({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'allow',
+      updatedInput: { ...ONE_QUESTION, answers },
+    },
+  });
+  const ran = await nextOf(agent, 'PostToolUse', 'AskUserQuestion');
+  await agent.hook('Stop');
+  const screen = await agent.eventually(async () => {
+    const shown = await session.screen();
+    expect(shown).toMatch(/→ \S+/u);
+    return shown;
+  });
+
+  expect(ran.payload).toMatchObject({ tool_input: { answers } });
+  expect(toolResults(agent.api)).toEqual([
+    { text: expect.stringContaining('Kiwi'), isError: false },
+  ]);
+  expect(screen).toContain(`${FRUIT.question} → Kiwi`);
+});
+
 it("47 — In dontAsk mode, a question's PreToolUse held: the terminal shows the hook running and no question; held past the agent's notice no Notification comes; answered with permissionDecision allow and updatedInput (the input and answers), PostToolUse carries the answers", async () => {
   const agent = await askingAgent();
   agent.hooks.hold('PreToolUse');
@@ -379,7 +440,7 @@ it("47 — In dontAsk mode, Esc while a question's PreToolUse is held closes the
 });
 
 it(
-  "149 — In plan mode, with the plan file written, ExitPlanMode's PreToolUse and PermissionRequest carry {plan, planFilePath}, plan the file's text, no tool_use_id; a bare allow changes nothing (the dialog stays, Notification permission_prompt); allow with updatedInput, the request's tool_input, approves it: PostToolUse with tool_input {}, the next call in default",
+  "149 — In plan mode, with the plan file written, ExitPlanMode's PreToolUse and PermissionRequest carry {plan, planFilePath}, plan the file's text, no tool_use_id; a bare allow changes nothing (the dialog stays, Notification permission_prompt); allow with updatedInput, the request's tool_input, approves it: PostToolUse with tool_input {}, the next call in default. 48 — ExitPlanMode is approved only by allow with updatedInput",
   async () => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
@@ -410,7 +471,7 @@ it(
 );
 
 it(
-  "149 — In plan mode, with no plan file, ExitPlanMode's PermissionRequest carries {} whatever the model gave, the terminal asking only to exit plan mode; the hook's deny with a message is the call's error, the turn going on, the next call still in plan",
+  "149 — In plan mode, with no plan file, ExitPlanMode's PermissionRequest carries {} whatever the model gave, the terminal asking only to exit plan mode; the hook's deny with a message is the call's error, the turn going on, the next call still in plan. 48 — A deny with a message is the model's to act on",
   async () => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
@@ -446,7 +507,7 @@ it.each([
   ['bypassPermissions', 'default'],
   ['plan', 'default'],
 ])(
-  "149 — A plan approved by the hook's allow with updatedInput and setMode %s for the session: the next call is in %s",
+  "149 — A plan approved by the hook's allow with updatedInput and setMode %s for the session: the next call is in %s. 49 — The next PreToolUse carries the mode at the call",
   async (asked, went) => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');

@@ -3,8 +3,10 @@
  * These rows run the pinned agent alone, no code of the cockpit's: its
  * behavior, checked when the pin moves and before a push, not by CI's gate.
  */
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { turn } from '../support/fake-api/index.ts';
+import { toolUse, turn } from '../support/fake-api/index.ts';
 import { conversationTexts, startContractAgent, userTexts } from './harness.ts';
 
 it('1 — SessionStart arrives as a command hook, not as an HTTP hook', async () => {
@@ -68,4 +70,33 @@ it('3 — --resume <uuid> keeps the session id and the conversation', async () =
   await agent.eventually(() =>
     expect(userTexts(resumed)).toEqual(['the earlier prompt', 'the later prompt']),
   );
+});
+
+it('38 — --resume finds a conversation from another folder, and the agent then works in the folder it was launched in', async () => {
+  const agent = await startContractAgent();
+  agent.api.script(
+    turn('The earlier answer.'),
+    turn(toolUse('Bash', { command: 'pwd > where.txt', description: 'Say where it runs' })),
+    turn('Done.'),
+  );
+  const session = await agent.startNew({ prompt: 'the earlier prompt' });
+  await agent.hook('SessionStart');
+  await agent.hook('UserPromptSubmit');
+  await agent.hook('Stop');
+  await agent.end(session, 'SIGTERM');
+  const elsewhere = join(agent.workFolder, 'elsewhere');
+  mkdirSync(elsewhere);
+
+  await agent.resume(session.id, { prompt: 'say where you run', folder: elsewhere });
+  const start = await agent.hook('SessionStart');
+  const submitted = await agent.hook('UserPromptSubmit');
+  await agent.hook('Stop');
+  const texts = conversationTexts(
+    await agent.waitFor('the second conversation request', agent.api.conversationRequest(2)),
+  );
+
+  expect(start.payload).toMatchObject({ source: 'resume', session_id: session.id, cwd: elsewhere });
+  expect(submitted.payload).toMatchObject({ session_id: session.id, cwd: elsewhere });
+  expect(texts).toContain('the earlier prompt');
+  expect(readFileSync(join(elsewhere, 'where.txt'), 'utf8')).toBe(`${elsewhere}\n`);
 });

@@ -1,12 +1,17 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { notice } from '../../src/channel/index.ts';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import { checkCockpitOptions, unitsOfWorkLimits } from '../../src/server/cockpit-options.ts';
-import { checkPlatform, createCockpit, linkTo } from '../../src/server/create-cockpit.ts';
+import {
+  checkNode,
+  checkPlatform,
+  createCockpit,
+  linkTo,
+} from '../../src/server/create-cockpit.ts';
 import type { Job } from '../../src/server/jobs.ts';
 import { type Issue, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import { HOUSE } from '../support/channel-client.ts';
@@ -543,6 +548,90 @@ describe('the machine', () => {
         required: 'linux',
       }),
     );
+  });
+
+  it.each(['22.0.0', '24.11.0', '23.0.0-nightly20261201abcdef'])('runs on Node %s', (version) => {
+    expect(() => checkNode(version)).not.toThrow();
+  });
+
+  it.each(['20.18.0', '21.99.99', '18.12.1', '', 'node', '22abc.0.0'])(
+    'refuses Node %j: unsupported-machine, what node',
+    (version) => {
+      expect(() => checkNode(version)).toThrow(
+        expect.objectContaining({
+          code: 'unsupported-machine',
+          what: 'node',
+          found: version,
+          required: '22 or later',
+        }),
+      );
+    },
+  );
+
+  it('says what the machine lacks, as it says of tmux', () => {
+    expect(() => checkNode('20.18.0')).toThrow(
+      'The cockpit needs Node 22 or later; this machine has 20.18.0.',
+    );
+  });
+});
+
+describe("the machine's checks in createCockpit", () => {
+  const replaced: [object, string, PropertyDescriptor][] = [];
+
+  /** Gives a property of the process another value until the test ends. */
+  function pretend(owner: object, name: string, value: unknown): void {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    if (descriptor === undefined) throw new Error(`No property ${name} to replace.`);
+    replaced.push([owner, name, descriptor]);
+    Object.defineProperty(owner, name, { ...descriptor, value });
+  }
+
+  afterEach(() => {
+    for (const [owner, name, descriptor] of replaced.splice(0).reverse()) {
+      Object.defineProperty(owner, name, descriptor);
+    }
+    vi.unstubAllEnvs();
+  });
+
+  /** What createCockpit rejects with; a cockpit it wrongly gave is closed first. */
+  async function refusal(options: object): Promise<unknown> {
+    const outcome = await createCockpit(options as Parameters<typeof createCockpit>[0]).then(
+      async (cockpit) => {
+        await cockpit.close();
+        return undefined;
+      },
+      (error: unknown) => error,
+    );
+    if (outcome === undefined) throw new Error('createCockpit resolved: a cockpit was opened.');
+    return outcome;
+  }
+
+  it("refuses a Node older than the package's, before any tmux or state folder", async () => {
+    const stateDirectory = join(folder, 'state-of-an-old-node');
+    pretend(process.versions, 'node', '20.18.0');
+
+    expect(await refusal({ ...valid(), stateDirectory })).toMatchObject({
+      code: 'unsupported-machine',
+      what: 'node',
+      found: '20.18.0',
+      required: '22 or later',
+    });
+    expect(existsSync(stateDirectory)).toBe(false);
+  });
+
+  it('checks the options, then the platform, then Node, then tmux', async () => {
+    pretend(process.versions, 'node', '20.18.0');
+    expect(await refusal({ ...valid(), name: '' })).toMatchObject({ code: 'invalid-options' });
+
+    const noTmux = mkdtempSync(join(folder, 'no-tmux-'));
+    vi.stubEnv('PATH', noTmux);
+    expect(await refusal(valid())).toMatchObject({ code: 'unsupported-machine', what: 'node' });
+
+    pretend(process, 'platform', 'darwin');
+    expect(await refusal(valid())).toMatchObject({
+      code: 'unsupported-machine',
+      what: 'platform',
+    });
   });
 });
 

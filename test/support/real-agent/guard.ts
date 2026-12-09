@@ -15,6 +15,7 @@ import {
   ruleIn,
   settingsInFileProblem,
   VARIABLE_RULES,
+  type VariableRule,
 } from './launch-rules.ts';
 import {
   configurationFilesOf,
@@ -93,12 +94,18 @@ const MANAGED_SETTINGS_FOLDERS = ['/etc/claude-code', '/mnt/c/Program Files/Clau
  * files checked are the launch's folders'); an MCP server that is no
  * program, or any of the machine's managed ones; a plugin or a marketplace
  * its rules refuse.
+ * @param rules - The variables' table: the contract suite's by default; the
+ * live suite's (`liveVariableRules`) for an agent of that suite alone.
  */
-export function assertStaysLocal(launch: AgentLaunch, machine: Machine = thisMachine()): void {
+export function assertStaysLocal(
+  launch: AgentLaunch,
+  machine: Machine = thisMachine(),
+  rules: Readonly<Record<string, VariableRule>> = VARIABLE_RULES,
+): void {
   const problem =
     rootProblem(launch.root, machine) ??
     workFolderProblem(launch) ??
-    environmentProblem(launch.environment, launch.root) ??
+    environmentProblem(launch.environment, launch.root, rules) ??
     argumentsProblem(launch.args, launch.root) ??
     settingsFilesProblem(launch, machine) ??
     mcpServerFilesProblem(launch, machine) ??
@@ -218,20 +225,22 @@ function settingsFoldersOf(launch: AgentLaunch, machine: Machine): SettingsFolde
 function environmentProblem(
   environment: Readonly<Record<string, string>>,
   root: string,
+  rules: Readonly<Record<string, VariableRule>>,
 ): string | undefined {
-  for (const [name, rule] of Object.entries(VARIABLE_RULES)) {
-    if (rule.given === 'required' && environment[name] === undefined) return `${name} is not set`;
-  }
+  // A variable of no rule first: it says which table a launch was made for.
   for (const [name, value] of Object.entries(environment)) {
-    const rule = ruleIn(VARIABLE_RULES, name);
+    const rule = ruleIn(rules, name);
     if (rule === undefined) {
-      return `${name} is no variable an agent is given: it has no rule in VARIABLE_RULES (${RULES_FILE})`;
+      return `${name} is no variable an agent is given: it has no rule in its table of variables (${RULES_FILE})`;
     }
     if (rule.given === 'by the terminal')
       return `${name} is the terminal's to give, not a launch's`;
     const reason = rule.check(value, root);
     // The key's value stays out of a failure message, fake or not.
     if (reason !== undefined) return `${name} is ${reason}`;
+  }
+  for (const [name, rule] of Object.entries(rules)) {
+    if (rule.given === 'required' && environment[name] === undefined) return `${name} is not set`;
   }
   return undefined;
 }

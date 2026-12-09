@@ -253,7 +253,7 @@ it('210 — an interrupt of a busy session the restarted cockpit found: interrup
   expect(listed(cockpit)).toMatchObject({ state: 'idle' });
 });
 
-it('211 — a question held when the cockpit closes is taken back from the record with its questions, answerable in the terminal only; an option chosen in the terminal settles it `terminal`, then idle', async () => {
+it('211 — a question held when the cockpit closes is taken back from the record with its questions, answerable in the terminal only; an option chosen in the terminal settles it `terminal`, then idle. 42 — With the hook server gone, a held question shows in the terminal', async () => {
   const asking = await askingCockpit();
   const { cockpit } = asking;
   cockpit.api.script(turn(toolUse('AskUserQuestion', ONE_QUESTION)), turn('Picked.'));

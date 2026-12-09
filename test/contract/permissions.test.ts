@@ -6,14 +6,24 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
+import { INTERRUPT_REPLY } from '../../src/claude-code/ask-replies.ts';
+import { HOOK_TIMEOUTS } from '../../src/claude-code/hook-payloads.ts';
 import type { AgentSession } from '../support/agent-session.ts';
+import { cameTrue } from '../support/eventually.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
-import type { ReceivedHook } from '../support/hooks/hook-receiver.ts';
+import { closedWithin, type ReceivedHook, staysOpen } from '../support/hooks/hook-receiver.ts';
 import { DENIED_BY_HOOK, escaped, REFUSED_CALL } from '../support/hooks/payload-recording.ts';
+import { PATIENCE, POLL } from '../support/patience.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
 import { toolResults } from './confinement-probes.ts';
 import { answerYes, pressOnDialog, selectOnDialog } from './dialog-keys.ts';
-import { type ContractAgent, startContractAgent, submitPrompt } from './harness.ts';
+import {
+  type ContractAgent,
+  INTERRUPTED_FOR_TOOL_USE,
+  startContractAgent,
+  submitPrompt,
+  userTexts,
+} from './harness.ts';
 
 /**
  * A tool call the agent asks about, met by the agent alone: what each hook
@@ -30,9 +40,51 @@ const ALLOW = {
   hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } },
 };
 
-/** Starts the agent with no rule of the person's, so that every call that may ask, asks. */
-function askingAgent(): Promise<ContractAgent> {
-  return startContractAgent({ permissions: {} });
+/** The hook's deny with no message. */
+const BARE_DENY = {
+  hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny' } },
+};
+
+/** The hooks that tell of a call once it ran, failed or was refused, and the turn's end. */
+const AFTER_THE_CALL = [
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PostToolBatch',
+  'PermissionDenied',
+  'Stop',
+];
+
+/**
+ * Starts the agent with no rule of the person's, so that every call that may ask, asks.
+ *
+ * @param hookTimeouts - How long the hooks of an event wait, by event, in seconds.
+ */
+function askingAgent(hookTimeouts?: Readonly<Record<string, number>>): Promise<ContractAgent> {
+  return startContractAgent({ permissions: {}, ...(hookTimeouts && { hookTimeouts }) });
+}
+
+/** A Bash call that makes a file, with its description. */
+function touch(file: string) {
+  return toolUse('Bash', { command: `touch ${file}`, description: `Create ${file}` });
+}
+
+/** Waits until the session shows its permission dialog. */
+function untilDialog(agent: ContractAgent, session: AgentSession): Promise<void> {
+  return agent.eventually(async () => expect(await session.screen()).toContain(PERMISSION_DIALOG));
+}
+
+/** Tells whether the permission dialog is gone from the session's screen within a bound. */
+function dialogGoneWithin(session: AgentSession, ms: number): Promise<boolean> {
+  return cameTrue(
+    async () => !(await session.screen()).includes(PERMISSION_DIALOG),
+    ms,
+    POLL.screen,
+  );
+}
+
+/** The events of the hooks the receiver got since a count of them. */
+function eventsSince(agent: ContractAgent, count: number): string[] {
+  return agent.hooks.received.slice(count).map((hook) => hook.event);
 }
 
 async function startedSession(
@@ -84,7 +136,156 @@ function notification(agent: ContractAgent, type: string): Promise<ReceivedHook>
   return nextWhere(agent, 'Notification', (payload) => payload.notification_type === type);
 }
 
-it("137 — A Bash call with a description asks only once its PreToolUse is answered: PermissionRequest carries the turn's prompt_id, the mode, the call's input with its description and the agent's suggestions (the work folder for the session, acceptEdits), no tool_use_id; the hook's allow runs the call, PostToolUse naming the PreToolUse's tool_use_id", async () => {
+it("9 — The terminal shows its permission dialog while a PermissionRequest hook waits; the hook's allow closes it and the call runs, the hook's deny closes it and the call does not", async () => {
+  const agent = await askingAgent();
+  agent.api.script(
+    turn(touch('allowed.txt')),
+    turn('Done.'),
+    turn(touch('denied.txt')),
+    turn('Understood.'),
+  );
+  agent.hooks.hold('PermissionRequest');
+  const session = await startedSession(agent);
+
+  await submitPrompt(agent, session, 'make the first file');
+  const allowed = await agent.hook('PermissionRequest');
+  await untilDialog(agent, session);
+  allowed.answer(ALLOW);
+  const allowedGone = await dialogGoneWithin(session, PATIENCE.dialogAnswered);
+  const ran = await agent.hook('PostToolUse');
+  await agent.hook('Stop');
+
+  await submitPrompt(agent, session, 'make the second file');
+  const denied = await agent.hook('PermissionRequest');
+  await untilDialog(agent, session);
+  denied.answer(BARE_DENY);
+  const deniedGone = await dialogGoneWithin(session, PATIENCE.dialogAnswered);
+  await agent.hook('Stop');
+
+  expect(allowedGone).toBe(true);
+  expect(ran.payload).toMatchObject({ tool_input: { command: 'touch allowed.txt' } });
+  expect(existsSync(join(agent.workFolder, 'allowed.txt'))).toBe(true);
+  expect(deniedGone).toBe(true);
+  expect(received(agent, 'PostToolUse')).toHaveLength(1);
+  expect(existsSync(join(agent.workFolder, 'denied.txt'))).toBe(false);
+});
+
+it("10 — A Yes in the terminal while the PermissionRequest hook waits: PostToolUse with the PreToolUse's tool_use_id; the hook's connection left open, and a later answer on it runs nothing and fires no hook", async () => {
+  const agent = await askingAgent();
+  const input = { command: 'echo once >> once.txt', description: 'Write once' };
+  agent.api.script(turn(toolUse('Bash', input)), turn('Done.'));
+  agent.hooks.hold('PermissionRequest');
+  const session = await startedSession(agent);
+  await submitPrompt(agent, session, 'write it once');
+
+  const pre = await agent.hook('PreToolUse');
+  const ask = await agent.hook('PermissionRequest');
+  await untilDialog(agent, session);
+  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  const ran = await agent.hook('PostToolUse');
+  await agent.hook('Stop');
+  // Asserted before the late answer, which only an open connection can take.
+  expect(await staysOpen(ask, PATIENCE.heldAskNotification)).toBe(true);
+  const before = agent.hooks.received.length;
+  ask.answer(ALLOW);
+  const hookAfterAnswer = await cameTrue(
+    () => agent.hooks.received.length > before,
+    PATIENCE.keyWithoutEffect,
+  );
+
+  expect(ran.payload).toMatchObject({ tool_use_id: pre.payload.tool_use_id });
+  expect(hookAfterAnswer).toBe(false);
+  expect(received(agent, 'PostToolUse')).toHaveLength(1);
+  expect(readFileSync(join(agent.workFolder, 'once.txt'), 'utf8')).toBe('once\n');
+});
+
+it.each([
+  [
+    'a plain "No"',
+    async (session: AgentSession) => {
+      await selectOnDialog(session, /❯ 4\. No$/mu, 'Down', 4);
+      await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    },
+  ],
+  [
+    'Esc',
+    (session: AgentSession) =>
+      pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG)),
+  ],
+])(
+  "11 — %s in the terminal closes the waiting PermissionRequest hook's connection and fires no hook",
+  async (_how, refuse) => {
+    const agent = await askingAgent();
+    agent.api.script(turn(touch('refused.txt')));
+    agent.hooks.hold('PermissionRequest');
+    const session = await startedSession(agent);
+    await submitPrompt(agent, session, 'make the file');
+
+    const ask = await agent.hook('PermissionRequest');
+    await untilDialog(agent, session);
+    const before = agent.hooks.received.length;
+    await refuse(session);
+    const closed = await closedWithin(ask, PATIENCE.agentStep);
+    const hooked = await cameTrue(
+      () => eventsSince(agent, before).some((event) => AFTER_THE_CALL.includes(event)),
+      PATIENCE.keyWithoutEffect,
+    );
+
+    expect(closed).toBe(true);
+    expect(hooked, eventsSince(agent, before).join(', ')).toBe(false);
+    expect(existsSync(join(agent.workFolder, 'refused.txt'))).toBe(false);
+  },
+);
+
+it('26 — A PermissionRequest answered deny with interrupt: true interrupts the turn as Esc does: the marker for tool use, no Stop, the call not run', async () => {
+  const agent = await askingAgent();
+  agent.api.script(turn(touch('interrupted.txt')));
+  agent.hooks.hold('PermissionRequest');
+  const session = await startedSession(agent);
+  await submitPrompt(agent, session, 'make the file');
+
+  const ask = await agent.hook('PermissionRequest');
+  const before = agent.hooks.received.length;
+  ask.answer(INTERRUPT_REPLY);
+  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+  const hooked = await cameTrue(
+    () => eventsSince(agent, before).some((event) => ['Stop', 'PostToolUse'].includes(event)),
+    PATIENCE.keyWithoutEffect,
+  );
+
+  expect(hooked, eventsSince(agent, before).join(', ')).toBe(false);
+  expect(existsSync(join(agent.workFolder, 'interrupted.txt'))).toBe(false);
+});
+
+/** A hook timeout, in seconds, that runs out well within a step of the agent's. */
+const SHORT_HOOK_TIMEOUT = 2;
+
+it('45 — A PermissionRequest hook that times out is one with no decision: the agent closes its connection and the dialog stays; a 30-day timeout is accepted, the hook held open', async () => {
+  const short = await askingAgent({ PermissionRequest: SHORT_HOOK_TIMEOUT });
+  short.api.script(turn(touch('short.txt')));
+  short.hooks.hold('PermissionRequest');
+  const shortSession = await startedSession(short);
+  await submitPrompt(short, shortSession, 'make the file');
+  const shortAsk = await short.hook('PermissionRequest');
+  const timedOut = await closedWithin(shortAsk, PATIENCE.agentStep);
+  const stillShown = (await shortSession.screen()).includes(PERMISSION_DIALOG);
+
+  // The driver's own timeout for the hook: 30 days.
+  const long = await askingAgent({ PermissionRequest: HOOK_TIMEOUTS.PermissionRequest as number });
+  long.api.script(turn(touch('long.txt')));
+  long.hooks.hold('PermissionRequest');
+  const longSession = await startedSession(long);
+  await submitPrompt(long, longSession, 'make the file');
+  const longAsk = await long.hook('PermissionRequest');
+  const heldOpen = await staysOpen(longAsk, PATIENCE.agentStep);
+
+  expect(timedOut).toBe(true);
+  expect(stillShown).toBe(true);
+  expect(heldOpen).toBe(true);
+  expect(await longSession.screen()).toContain(PERMISSION_DIALOG);
+});
+
+it("137 — A Bash call with a description asks only once its PreToolUse is answered: PermissionRequest carries the turn's prompt_id, the mode, the call's input with its description and the agent's suggestions (the work folder for the session, acceptEdits), no tool_use_id; the hook's allow runs the call, PostToolUse naming the PreToolUse's tool_use_id. 49 — PermissionRequest carries the mode at the call", async () => {
   const agent = await askingAgent();
   const input = { command: 'touch asked.txt', description: 'Create asked.txt' };
   agent.api.script(turn(toolUse('Bash', input)), turn('Done.'));

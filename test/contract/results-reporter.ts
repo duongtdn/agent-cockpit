@@ -4,13 +4,15 @@ import { fileURLToPath } from 'node:url';
 import type { Reporter, TestModule } from 'vitest/node';
 import { pinnedAgentVersion } from '../support/real-agent/binary.ts';
 import { sandboxStatus } from '../support/real-agent/sandbox.ts';
-import { contractResults } from './results.ts';
+import { resultsOfRun } from './results.ts';
 
-/** Where a run's results go: a folder git ignores, which CI keeps as an artifact. */
-const RESULTS_FILE = fileURLToPath(new URL('../../test-results/contract.json', import.meta.url));
+/** The package's folder, from which a run's results file is named: `test-results/`, which git ignores. */
+const PACKAGE_FOLDER = new URL('../../', import.meta.url);
 
 /**
- * A vitest reporter that writes what a run of the contract suite found: the
+ * A vitest reporter that writes what a run of the contract suite, or of
+ * the live suite, found, each project in its file (`contract.json`,
+ * `live.json`). The contract suite's: the
  * agent's version, read once from the pinned binary, and each behavior's
  * number, title and outcome, the Enters the agent lost, whether the
  * agent's sandbox could run, and what a sandboxed command reached in each
@@ -21,19 +23,31 @@ const RESULTS_FILE = fileURLToPath(new URL('../../test-results/contract.json', i
  */
 export default class ContractResultsReporter implements Reporter {
   onTestRunEnd(modules: readonly TestModule[]): void {
-    const tests = modules.flatMap((module) =>
-      Array.from(module.children.allTests(), (test) => {
-        const { lostEnters, networkReach } = test.meta();
-        return {
-          name: test.name,
-          state: test.result().state,
-          lostEnters: lostEnters ?? [],
-          ...(networkReach === undefined ? {} : { networkReach }),
-        };
-      }),
-    );
-    const results = contractResults(pinnedAgentVersion(), new Date(), tests, sandboxStatus());
-    mkdirSync(dirname(RESULTS_FILE), { recursive: true });
-    writeFileSync(RESULTS_FILE, `${JSON.stringify(results, null, 2)}\n`);
+    const projects = new Set(modules.map((module) => module.project.name));
+    for (const project of projects) {
+      const tests = modules
+        .filter((module) => module.project.name === project)
+        .flatMap((module) =>
+          Array.from(module.children.allTests(), (test) => {
+            const { lostEnters, networkReach } = test.meta();
+            return {
+              name: test.name,
+              state: test.result().state,
+              lostEnters: lostEnters ?? [],
+              ...(networkReach === undefined ? {} : { networkReach }),
+            };
+          }),
+        );
+      const { file, results } = resultsOfRun(
+        project,
+        pinnedAgentVersion(),
+        new Date(),
+        tests,
+        sandboxStatus(),
+      );
+      const path = fileURLToPath(new URL(file, PACKAGE_FOLDER));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `${JSON.stringify(results, null, 2)}\n`);
+    }
   }
 }

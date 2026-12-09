@@ -90,14 +90,45 @@ export interface FinishedTest {
 }
 
 /** A behavior's test is titled with its number, a dash, and the behavior. */
-const BEHAVIOR_TITLE = /^(\d+) — (.+)$/;
+const BEHAVIOR_TITLE = /^\d+ — /;
+
+/** Where a title's next clause begins: a full stop, then another behavior's number and its dash. */
+const NEXT_CLAUSE = /\. (?=\d+ — )/;
+
+/** A live check's test is titled with its id, `L` and a number, a dash, and the check. */
+const LIVE_TITLE = /^(L\d+) — (.+)$/;
 
 const OUTCOMES: Readonly<Record<string, BehaviorOutcome>> = { passed: 'pass', failed: 'fail' };
+
+/** One behavior a test's title names: a clause `N — text` of it. */
+export interface BehaviorClause {
+  readonly number: number;
+  readonly title: string;
+}
+
+/**
+ * Reads the behaviors a test's title names. A title begins with its own
+ * behavior's number, a dash and the behavior; it may name more, each as a
+ * clause after a full stop (`215 — A call. 19 — No tools`): a behavior an
+ * existing test already shows. A number inside a clause with no dash after
+ * it is text, and a title that does not begin with a number names none.
+ *
+ * @param title - The test's title.
+ * @returns Its clauses, in the title's order.
+ */
+export function behaviorClauses(title: string): BehaviorClause[] {
+  if (!BEHAVIOR_TITLE.test(title)) return [];
+  return title.split(NEXT_CLAUSE).map((clause) => {
+    const at = clause.indexOf(' — ');
+    return { number: Number(clause.slice(0, at)), title: clause.slice(at + ' — '.length) };
+  });
+}
 
 /**
  * Reads the behaviors' results off the tests of a run. A test whose title
  * does not begin with a behavior's number is not a behavior's, and a test
- * that did not run says nothing about its behavior: both are left out.
+ * that did not run says nothing about its behavior: both are left out. A
+ * test whose title names several behaviors gives each its outcome.
  *
  * @param tests - The tests of the run, in any order.
  * @returns The results, by number.
@@ -105,12 +136,97 @@ const OUTCOMES: Readonly<Record<string, BehaviorOutcome>> = { passed: 'pass', fa
 export function behaviorResults(tests: readonly FinishedTest[]): BehaviorResult[] {
   return tests
     .flatMap((test) => {
-      const [, number, title] = BEHAVIOR_TITLE.exec(test.name) ?? [];
       const result = OUTCOMES[test.state];
-      if (number === undefined || title === undefined || result === undefined) return [];
-      return [{ number: Number(number), title, result }];
+      if (result === undefined) return [];
+      return behaviorClauses(test.name).map((clause) => ({ ...clause, result }));
     })
     .sort((one, other) => one.number - other.number);
+}
+
+/** One check of the live suite, as one run found it. */
+export interface LiveCheckResult {
+  /** The check's id in the driver document's list of live checks: `L1`, `L2`, … */
+  readonly id: string;
+  /** The check, as its test states it. */
+  readonly title: string;
+  readonly result: BehaviorOutcome;
+}
+
+/** What a run of the live suite found, for one version of the agent. */
+export interface LiveResults {
+  readonly agent: 'claude-code';
+  /** The version the pinned binary gave for itself. */
+  readonly agentVersion: string;
+  /** When the run ended, as an ISO 8601 date and time. */
+  readonly date: string;
+  /** The checks run, by id. */
+  readonly checks: readonly LiveCheckResult[];
+}
+
+/**
+ * Reads the live checks' results off the tests of a run: a test titled
+ * with a check's id (`L1 — …`) is that check's; any other, and a test that
+ * did not run, is left out.
+ *
+ * @param tests - The tests of the run, in any order.
+ * @returns The results, by id.
+ */
+export function liveResults(tests: readonly FinishedTest[]): LiveCheckResult[] {
+  return tests
+    .flatMap((test) => {
+      const [, id, title] = LIVE_TITLE.exec(test.name) ?? [];
+      const result = OUTCOMES[test.state];
+      if (id === undefined || title === undefined || result === undefined) return [];
+      return [{ id, title, result }];
+    })
+    .sort((one, other) => Number(one.id.slice(1)) - Number(other.id.slice(1)));
+}
+
+/** What a run leaves, and where: a file of `test-results/`, by the project the run ran. */
+export interface ResultsOfRun {
+  /** The file, from the package's folder. */
+  readonly file: string;
+  readonly results: ContractResults | LiveResults;
+}
+
+/**
+ * Gives what a run of the contract suite or of the live suite leaves, each
+ * in a file of its own: the contract suite's in `test-results/contract.json`,
+ * the live suite's in `test-results/live.json`.
+ *
+ * @param project - The vitest project the run ran: `contract` or `live`.
+ * @param agentVersion - The agent's version, as its binary gave it.
+ * @param endedAt - When the run ended.
+ * @param tests - The tests of the run.
+ * @param sandbox - Whether the agent's sandbox could run.
+ * @returns The file and what it holds.
+ * @throws Error naming the project, for any other: no results are written for it.
+ */
+export function resultsOfRun(
+  project: string,
+  agentVersion: string,
+  endedAt: Date,
+  tests: readonly FinishedTest[],
+  sandbox: SandboxStatus,
+): ResultsOfRun {
+  if (project === 'contract') {
+    return {
+      file: 'test-results/contract.json',
+      results: contractResults(agentVersion, endedAt, tests, sandbox),
+    };
+  }
+  if (project === 'live') {
+    return {
+      file: 'test-results/live.json',
+      results: {
+        agent: 'claude-code',
+        agentVersion,
+        date: endedAt.toISOString(),
+        checks: liveResults(tests),
+      },
+    };
+  }
+  throw new Error(`No results are kept for a run of the project ${JSON.stringify(project)}.`);
 }
 
 /**

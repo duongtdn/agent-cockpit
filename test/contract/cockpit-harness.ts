@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import { type ClaudeCodeOptions, claudeCode } from '../../src/claude-code/index.ts';
-import type {
-  Conversation,
-  Driver,
-  DriverEvent,
-  HookRequest,
-  LaunchCommand,
-  ProgramEnding,
+import {
+  type Conversation,
+  type Driver,
+  type DriverEvent,
+  HOOKS_PATH,
+  type HookRequest,
+  type LaunchCommand,
+  type ProgramEnding,
 } from '../../src/server/driver.ts';
 import {
   type Cockpit,
@@ -27,6 +28,7 @@ import { type AgentSession, sessionOf } from '../support/agent-session.ts';
 import type { HOUSE } from '../support/channel-client.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type FakeApi, type FakeApiOptions, startFakeApi } from '../support/fake-api/index.ts';
+import { recordHooksReceived } from '../support/hooks/hooks-received.ts';
 import { recordHookPayload } from '../support/hooks/payload-recording.ts';
 import { startNodeHttpApp } from '../support/node-http-app.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
@@ -95,6 +97,14 @@ export interface ContractCockpit {
    * session's token in its `Authorization` header.
    */
   readonly hooksRead: readonly HookRequest[];
+  /**
+   * The body of every hook request the cockpit's listener received, in
+   * order of arrival, before the core read it: what the agent sent. The
+   * core reads a hook only while its session is listened, so a hook that
+   * arrives once the session ended (a command hook's report outrun by
+   * `SessionEnd`) is here and not in {@link hooksRead}.
+   */
+  readonly hooksReceived: readonly unknown[];
   /**
    * Every write the cockpit made into its sessions' terminals so far, in
    * order: the arguments of each tmux `send-keys` it ran, keys, text and
@@ -338,6 +348,30 @@ export const PERSONS_SANDBOX = { sandbox: { enabled: true, failIfUnavailable: tr
 export const BYPASS_ACCEPTED = { skipDangerousModePermissionPrompt: true };
 
 /**
+ * The API the harness's agents talk to: the scripted double, as every
+ * contract row has it, or Anthropic's own, logged in by the run's token, for
+ * the live suite alone (`test/live/`).
+ */
+export type HarnessApi =
+  | { readonly kind: 'scripted'; readonly api: FakeApi }
+  | { readonly kind: 'anthropic'; readonly token: string };
+
+/** The harness's cockpit, whichever API its agents talk to: {@link ContractCockpit} without the double. */
+export type HarnessCockpit = Omit<ContractCockpit, 'api'>;
+
+/** What the harness's waits read of the API: a request nothing scripted fails them at once. */
+interface ApiWatch {
+  assertNothingUnexpected(): void;
+  unexpectedRequest(): Promise<Error>;
+}
+
+/** The watch of Anthropic's API: every request is the model's own, none unexpected. */
+const NOTHING_UNEXPECTED: ApiWatch = {
+  assertNothingUnexpected: () => {},
+  unexpectedRequest: () => new Promise<Error>(() => {}),
+};
+
+/**
  * Starts a cockpit with the Claude Code driver for the running test, and
  * ends it when the test finishes, passed or failed: the cockpit, its tmux
  * server, the agents' processes, the temporary root, the server's
@@ -350,16 +384,43 @@ export const BYPASS_ACCEPTED = { skipDangerousModePermissionPrompt: true };
 export async function startContractCockpit(
   options: ContractCockpitOptions = {},
 ): Promise<ContractCockpit> {
+  const api = await startFakeApi(options.api);
+  const cockpit = await startHarnessCockpit({ kind: 'scripted', api }, options);
+  // The same object, its getters kept: the double added beside them.
+  return Object.assign(cockpit, { api });
+}
+
+/**
+ * Starts the harness's cockpit on an API, as {@link startContractCockpit}
+ * says; the scripted double's own checks run only on it. The live suite
+ * starts it on Anthropic's API (`test/live/live-harness.ts`).
+ *
+ * @param source - The API the agents talk to.
+ * @param options - See {@link ContractCockpitOptions}; its `api` is the double's own.
+ */
+export async function startHarnessCockpit(
+  source: HarnessApi,
+  options: Omit<ContractCockpitOptions, 'api'> = {},
+): Promise<HarnessCockpit> {
   const closers: (() => Promise<void>)[] = [];
   const finalChecks: (() => void)[] = [];
   onTestFinished(() => runAll([...closers.reverse(), ...finalChecks]));
-  const api = await startFakeApi(options.api);
-  closers.push(() => api.close());
-  finalChecks.push(
-    () => api.assertNothingUnexpected(),
-    () => assertNoUnexpectedPath(api),
+  let api: ApiWatch = NOTHING_UNEXPECTED;
+  if (source.kind === 'scripted') {
+    const double = source.api;
+    api = double;
+    closers.push(() => double.close());
+    finalChecks.push(
+      () => double.assertNothingUnexpected(),
+      () => assertNoUnexpectedPath(double),
+    );
+  }
+  const shim = await startRealAgentShim(
+    source.kind === 'scripted'
+      ? { kind: 'scripted', origin: source.api.baseUrl }
+      : { kind: 'anthropic', token: source.token },
+    options.shim,
   );
-  const shim = await startRealAgentShim(api.baseUrl, options.shim);
   // Last of all, and also when the cockpit never started (its options refused): no root is left behind.
   closers.push(() => rm(shim.root, { recursive: true, force: true, maxRetries: 5 }));
   finalChecks.push(() => {
@@ -378,6 +439,9 @@ export async function startContractCockpit(
   }
 
   const hooksRead: HookRequest[] = [];
+  const listenerPorts = new Set<number>();
+  const received = recordHooksReceived(HOOKS_PATH, (port) => listenerPorts.has(port));
+  closers.push(async () => received.stop());
   const launches: LaunchCommand[] = [];
   const launchedKeys: string[] = [];
   const conversationsFollowed: Conversation[] = [];
@@ -402,6 +466,7 @@ export async function startContractCockpit(
     directory,
     driver: recorded(shim.guarded(claudeCode(driverOptions)), {
       hooksRead,
+      listenerPorts,
       launches,
       launchedKeys,
       conversationsFollowed,
@@ -459,7 +524,6 @@ export async function startContractCockpit(
     sessionOf(host, { name: key, id: conversationId, configFolder: shim.configFolder });
 
   return {
-    api,
     get cockpit() {
       return cockpit;
     },
@@ -483,6 +547,7 @@ export async function startContractCockpit(
     home: shim.home,
     appPort: app.port,
     hooksRead,
+    hooksReceived: received.bodies,
     launches,
     oneShotEndings: shim.oneShotEndings,
     conversationsFollowed,
@@ -622,6 +687,8 @@ function serveFrom(shim: RealAgentShim, keyLog: KeyLog): void {
 /** What a recorded driver keeps. */
 interface DriverRecord {
   readonly hooksRead: HookRequest[];
+  /** The port of each listener the launches' hooks were given: the ports whose hooks are received. */
+  readonly listenerPorts: Set<number>;
   readonly launches: LaunchCommand[];
   /** The key of each launch, in the order of {@link launches}. */
   readonly launchedKeys: string[];
@@ -653,6 +720,7 @@ function recorded(driver: Driver, record: DriverRecord): Driver {
     async launch(launch) {
       const command = await driver.launch(launch);
       record.launches.push(command);
+      record.listenerPorts.add(Number(new URL(launch.hooks.url).port));
       record.launchedKeys.push(launch.key);
       record.conversations.set(launch.key, launch.conversationId);
       return command;
@@ -697,7 +765,7 @@ interface TerminalSubmit {
   readonly hooksRead: readonly HookRequest[];
   readonly text: string;
   readonly confirmation: string;
-  readonly api: FakeApi;
+  readonly api: ApiWatch;
 }
 
 /** Submits what a session's input box holds, as {@link ContractCockpit.submitInTerminal} says. */
@@ -750,7 +818,7 @@ interface Following {
  * the timeline: across a restart, the new cockpit's from where the old
  * one's left off.
  */
-function followed(api: FakeApi, timeline: Moment[]): Following {
+function followed(api: ApiWatch, timeline: Moment[]): Following {
   const seen = new Map<string, Session[]>();
   const waiters = new Set<() => void>();
   let stop = () => {};

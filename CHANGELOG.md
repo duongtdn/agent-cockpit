@@ -641,6 +641,10 @@ Nothing is published yet.
   needs `oneShotCommand` and `readOneShot` (`invalid-options` otherwise).
   `examples/translate-and-access` translates through a route of the app's
   own.
+- `createCockpit` checks the machine's Node, after the platform and before
+  tmux: an older one than 22, the package's `engines`, is rejected with
+  `unsupported-machine` (`what: 'node'`, `found` its version, `required:
+  '22 or later'`), before any session host or state folder is made.
 
 ### Not yet: refused or missing in this version
 
@@ -650,7 +654,6 @@ Nothing is published yet.
   `elicitations` and `channel`, and every job field but
   `id`, `title`, `description`, `args`, `key`, `prompt`, `driver`,
   `options`, `directory` and `fresh`, with `invalid-options`.
-- `createCockpit` checks the platform and tmux, not Node's version.
 - A one-shot call reads none of the person's Claude Code settings: a
   provider, gateway or proxy set only in their `env` reaches their
   sessions, not a call, which uses the server's environment.

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { LaunchCommand } from '../../src/server/driver.ts';
+import { eventually } from '../support/eventually.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
 import { type HookPayload, SAID_KEY, startContractCockpit } from './cockpit-harness.ts';
 import { itInTheSandbox } from './confinement-probes.ts';
@@ -64,7 +65,12 @@ itInTheSandbox(
 
     const run = await cockpit.say('run the probe');
     const ended = await cockpit.sessionIn(SAID_KEY, 'ended');
-    const hooks = cockpit.hooksRead.map((request) => request.body as HookPayload);
+    // What the agent sent, as it arrived: the core drops a SessionStart report outrun by SessionEnd.
+    const hooks = await eventually(() => {
+      const sent = cockpit.hooksReceived as HookPayload[];
+      if (sent.length < 2) throw new Error(`The agent's hooks so far: ${sent.length}.`);
+      return sent;
+    });
     // Now the server's PATH lacks it too: the shim first, then the same programs.
     const [shimFolder] = cockpit.serverPath.split(':');
     vi.stubEnv('PATH', `${shimFolder}:${noBwrap}`);

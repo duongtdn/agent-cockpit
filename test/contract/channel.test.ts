@@ -11,8 +11,10 @@ import { type AgentChannel, channelOnReceiver } from '../support/channel-agent.t
 import { cameTrue } from '../support/eventually.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
 import type { ReceivedHook } from '../support/hooks/hook-receiver.ts';
+import { createMcpDouble, type McpDouble } from '../support/mcp-double.ts';
 import { PATIENCE } from '../support/patience.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
+import { BYPASS_ACCEPTED } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
 import {
   type ContractAgent,
@@ -103,6 +105,148 @@ const allowOnce = {
   hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } },
 };
 
+/** The tool of the server of the test's own, as the agent names it. */
+const PING = 'mcp__probe__ping';
+
+/**
+ * Starts the agent with a server of the test's own, its tools as given,
+ * the session's permissions as given, the person's settings as given.
+ */
+async function probeAgent(
+  permissions: object,
+  tools: Parameters<typeof createMcpDouble>[0]['tools'],
+  persons?: object,
+): Promise<{ agent: ContractAgent; probe: McpDouble; launch: LaunchOptions }> {
+  const agent = await startContractAgent({ permissions });
+  if (persons !== undefined) personsSettings(agent, 'user', persons);
+  const probe = createMcpDouble({ tools });
+  agent.hooks.serveChannel(probe.handle);
+  return {
+    agent,
+    probe,
+    launch: { options: probe.launchOptions(agent.root, agent.hooks.address) },
+  };
+}
+
+/** Launches a session in a mode, once the agent listed the server's tools. */
+async function probing(
+  agent: ContractAgent,
+  probe: McpDouble,
+  launch: LaunchOptions,
+  permissionMode: string,
+): Promise<AgentSession> {
+  const session = await agent.startNew({ ...launch, permissionMode });
+  await agent.hook('SessionStart');
+  await agent.eventually(() => expect(probe.methods).toContain('tools/list'));
+  return session;
+}
+
+/** How a call of the server's went: run with no ask, asked through its hook, or asked in the terminal alone. */
+type CallOutcome = 'ran' | 'asked' | 'asked in the terminal alone';
+
+/** Has the model call the server's tool, and tells how the call went. */
+async function pingRuns(
+  agent: ContractAgent,
+  probe: McpDouble,
+  session: AgentSession,
+): Promise<CallOutcome> {
+  agent.api.script(turn(toolUse(PING)), turn('Pinged.'));
+  await submitPrompt(agent, session, 'ping it');
+  const outcome = await agent.waitFor(
+    'the call or its ask',
+    Promise.race([
+      probe.nextCall().then((call) => {
+        call.answer('pong');
+        return 'ran' as const;
+      }),
+      agent.hooks.next('PermissionRequest').then(() => 'asked' as const),
+      agent.hooks.next('Notification').then(() => 'asked in the terminal alone' as const),
+    ]),
+  );
+  if (outcome === 'ran') await agent.hook('Stop');
+  return outcome;
+}
+
+it.each([
+  ['default', 'ran'],
+  ['acceptEdits', 'ran'],
+  ['auto', 'ran'],
+  ['dontAsk', 'ran'],
+  ['bypassPermissions', 'ran'],
+  ['plan', 'asked'],
+] as const)(
+  '56 — An allow rule mcp__<server> in --settings lets a tool with no annotations run with no ask in %s: %s',
+  async (mode, expected) => {
+    const { agent, probe, launch } = await probeAgent(
+      { allow: ['mcp__probe'] },
+      [{ name: 'ping' }],
+      BYPASS_ACCEPTED,
+    );
+    const session = await probing(agent, probe, launch, mode);
+
+    expect(await pingRuns(agent, probe, session)).toBe(expected);
+  },
+);
+
+it.each([
+  ['plan, with the allow rule', 'ran', { allow: ['mcp__probe'] }, 'plan'],
+  ['plan, the annotation alone', 'asked in the terminal alone', {}, 'plan'],
+  ['default, the annotation alone', 'asked', {}, 'default'],
+] as const)(
+  "57 — A tool annotated readOnlyHint: true, in %s: %s (in plan, the annotation alone sends the call to auto mode's server-side check, which the scripted API does not pass through, so the terminal asks with no PermissionRequest)",
+  async (_title, expected, permissions, mode) => {
+    const { agent, probe, launch } = await probeAgent(permissions, [
+      { name: 'ping', annotations: { readOnlyHint: true } },
+    ]);
+    const session = await probing(agent, probe, launch, mode);
+
+    expect(await pingRuns(agent, probe, session)).toBe(expected);
+    if (expected === 'asked in the terminal alone') {
+      expect(agent.hooks.received.map((hook) => hook.event)).not.toContain('PermissionRequest');
+      await agent.eventually(async () =>
+        expect(await session.screen()).toContain("Auto mode can't check actions in this session"),
+      );
+    }
+  },
+);
+
+it.each([
+  ['the server', 'mcp__probe', []],
+  ['one of its tools', PING, ['pong']],
+  ['every server', 'mcp__*', []],
+] as const)(
+  "58 — A person's deny rule on %s removes the tools it names from the agent's list, the --settings allow notwithstanding; a call of one fires no hook",
+  async (_title, rule, listed) => {
+    const { agent, probe, launch } = await probeAgent(
+      { allow: ['mcp__probe'] },
+      [{ name: 'ping' }, { name: 'pong' }],
+      { permissions: { deny: [rule] } },
+    );
+    const session = await probing(agent, probe, launch, 'default');
+    agent.api.script(turn('Hello.'));
+    await submitPrompt(agent, session, 'hi');
+    await agent.hook('Stop');
+    agent.api.script(turn(toolUse(PING)), turn('Tried.'));
+    await submitPrompt(agent, session, 'ping it');
+    await agent.hook('Stop');
+
+    // The agent tells the model its MCP tools by name, as deferred ones, in the turn after it listed them.
+    const told = JSON.stringify(
+      (await agent.waitFor("the ping prompt's request", agent.api.conversationRequest(2))).body,
+    ).match(/mcp__probe__\w+/g);
+    expect([...new Set(told)].sort()).toEqual(listed.map((tool) => `mcp__probe__${tool}`));
+    expect(toolResults(agent.api)[0]?.text).toContain(NO_SUCH_TOOL);
+    expect(
+      agent.hooks.received.filter(
+        (hook) =>
+          ['PreToolUse', 'PermissionRequest'].includes(hook.event) &&
+          hook.payload.tool_name === PING,
+      ),
+    ).toEqual([]);
+    expect(probe.calls).toEqual([]);
+  },
+);
+
 it(
   "167 — SIGTERM while a channel call blocks: the agent closes the call's connection with no notifications/cancelled, sends the same call once more on a new connection (the same claudecode/toolUseId), and exits within the bound; resumed, the model is given an is_error tool result for that call",
   async () => {
@@ -134,7 +278,7 @@ it(
 );
 
 it(
-  "168 — Esc while a channel call blocks: notifications/cancelled names the call's id, the transcript records the interruption for tool use, and the agent leaves the call's connection open",
+  "168 — Esc while a channel call blocks: notifications/cancelled names the call's id, the transcript records the interruption for tool use, and the agent leaves the call's connection open. 27 — Esc on a blocked MCP call sends notifications/cancelled and leaves its connection open",
   async () => {
     const { agent, channel } = await channelAgent();
     const session = await started(agent, channel);

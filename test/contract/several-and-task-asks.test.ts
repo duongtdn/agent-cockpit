@@ -18,7 +18,7 @@ import {
 } from '../support/elicitations.ts';
 import { cameTrue } from '../support/eventually.ts';
 import { heldTurn, type ScriptedAnswer, toolUse, turn } from '../support/fake-api/index.ts';
-import type { ReceivedHook } from '../support/hooks/hook-receiver.ts';
+import { closedWithin, type ReceivedHook, staysOpen } from '../support/hooks/hook-receiver.ts';
 import { DENIED_BY_HOOK } from '../support/hooks/payload-recording.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 import { FRUIT, ONE_QUESTION } from '../support/questions-and-plans.ts';
@@ -202,24 +202,6 @@ function untilShown(agent: ContractAgent, session: AgentSession, text: string | 
   });
 }
 
-/** Tells whether a hook's connection stays open through a bound: an absence has no sign to wait for. */
-async function staysOpen(hook: ReceivedHook, ms: number): Promise<boolean> {
-  let closed = false;
-  void hook.closedBySender.then(() => {
-    closed = true;
-  });
-  return !(await cameTrue(() => closed || !hook.isOpen(), ms));
-}
-
-/** Tells whether the agent closed a hook's connection within a bound. */
-async function closedWithin(hook: ReceivedHook, ms: number): Promise<boolean> {
-  let closed = false;
-  void hook.closedBySender.then(() => {
-    closed = true;
-  });
-  return cameTrue(() => closed, ms);
-}
-
 /** Two files outside the work folder, which a Read asks about. */
 function outsideFiles(agent: ContractAgent): [string, string] {
   const outside = join(dirname(agent.workFolder), 'outside');
@@ -271,7 +253,7 @@ async function taskBesideOwnTurn(agent: ContractAgent, own: OwnTurn) {
 }
 
 it(
-  "157 — The session's own calls of mixed kinds in one reply (a Read outside the folder, a question, a Read): their three PermissionRequests come held at once, in the calls' order; answered out of order — the question's hook, then the second Read's — and the first Read by the person's Yes in the terminal, each settles its own call (PostToolUse of its tool_use_id), in one PostToolBatch",
+  "157 — The session's own calls of mixed kinds in one reply (a Read outside the folder, a question, a Read): their three PermissionRequests come held at once, in the calls' order; answered out of order — the question's hook, then the second Read's — and the first Read by the person's Yes in the terminal, each settles its own call (PostToolUse of its tool_use_id), in one PostToolBatch. 61 — Concurrent calls hold their asks at once, each answer settling its own call",
   async () => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
@@ -336,8 +318,33 @@ it(
   PATIENCE.longContractTest,
 );
 
+it('61 — Three concurrent Reads hold their PermissionRequests at once; one Esc on the dialog closes all three connections, the marker for tool use, no call run', async () => {
+  const agent = await askingAgent();
+  agent.hooks.hold('PermissionRequest');
+  const [first, second] = outsideFiles(agent);
+  const third = join(dirname(first), 'third.txt');
+  writeFileSync(third, 'read me\n');
+  agent.api.script(
+    turn(...[first, second, third].map((file) => toolUse('Read', { file_path: file }))),
+  );
+  const session = await startedSession(agent);
+  await submitPrompt(agent, session, 'read the three files');
+
+  const asks = await arrival(agent, 'three PermissionRequests', () => {
+    const held = received(agent, 'PermissionRequest', 'own');
+    return held.length === 3 ? held : undefined;
+  });
+  await untilShown(agent, session, PERMISSION_DIALOG);
+  await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  const closed = await Promise.all(asks.map((ask) => closedWithin(ask, PATIENCE.agentStep)));
+
+  expect(closed).toEqual([true, true, true]);
+  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+  expect(received(agent, 'PostToolUse', 'own')).toEqual([]);
+});
+
 it(
-  "158 — A background task's PermissionRequest held: no dialog and no Notification past the agent's notice, the main view waiting for the task; answered {} then, its dialog shows over the main input box naming the task's type, then a Notification permission_prompt with no agent_id; the person's Yes runs the call: the task's PostToolUse with its agent_id and tool_use_id",
+  "158 — A background task's PermissionRequest held: no dialog and no Notification past the agent's notice, the main view waiting for the task; answered {} then, its dialog shows over the main input box naming the task's type, then a Notification permission_prompt with no agent_id; the person's Yes runs the call: the task's PostToolUse with its agent_id and tool_use_id. 63 — A task's held PermissionRequest is not shown, and shows on no decision",
   async () => {
     const agent = await askingAgent();
     const { session, ask, turnEnd } = await taskAsking(agent);
@@ -449,7 +456,7 @@ it(
 );
 
 it(
-  "158 — A background task's held hook whose connection is closed with no answer: its dialog shows in the terminal, as one let go",
+  "158 — A background task's held hook whose connection is closed with no answer: its dialog shows in the terminal, as one let go. 63 — A task's hook closed with no answer shows its dialog",
   async () => {
     const agent = await askingAgent();
     const { session, ask } = await taskAsking(agent);

@@ -17,7 +17,13 @@ import {
   sessionAfter,
   startContractCockpit,
 } from './cockpit-harness.ts';
-import { boxOf, typeDraft } from './harness.ts';
+import {
+  boxOf,
+  type ContractAgent,
+  startContractAgent,
+  submitInputBox,
+  typeDraft,
+} from './harness.ts';
 import { typingTerminal } from './typing-terminal.ts';
 
 /**
@@ -313,4 +319,113 @@ it('112 — A prompt the agent never takes (every Enter lost) is cleared from th
   expect(lost.outcome).toBe('not-taken');
   expect(lost.prompts).toEqual([]);
   expect(draft).toBe('my draft\nline two');
+});
+
+/** The agent alone, a session at its empty input box: for the rows of how its box takes keys. */
+async function agentAtItsBox(): Promise<{ agent: ContractAgent; session: AgentSession }> {
+  const agent = await startContractAgent();
+  const session = await agent.startNew({});
+  await agent.hook('SessionStart');
+  await eventually(async () => expect((await boxOf(session))?.text).toBe(''));
+  return { agent, session };
+}
+
+/** The agent's wrapping of a paste in the prompt it submits. */
+const PASTED_CONTENT =
+  /^\s*<pasted_content id="[^"]+">\n([\s\S]*)\n<\/pasted_content id="[^"]+">\s*$/u;
+
+/** A paste the agent holds as such: its box shows a placeholder for it. */
+const PASTE_PLACEHOLDER = /^\[Pasted text #\d+\]$/u;
+
+/** A write's length well past the agent's paste threshold, some 800 characters on 2.1.332. */
+const OVER_A_PASTE = 1_000;
+
+it.each([
+  [
+    'a burst of 1,000 characters in one write',
+    'wrapped',
+    (session: AgentSession) => session.typeInOneWrite('x'.repeat(OVER_A_PASTE)),
+    'x'.repeat(OVER_A_PASTE),
+  ],
+  [
+    'a bracketed paste of 1,000 characters',
+    'wrapped',
+    (session: AgentSession) =>
+      session.typeInOneWrite(`\x1b[200~${'y'.repeat(OVER_A_PASTE)}\x1b[201~`),
+    'y'.repeat(OVER_A_PASTE),
+  ],
+  [
+    'a short bracketed paste',
+    'plain',
+    (session: AgentSession) => session.typeInOneWrite('\x1b[200~hello paste\x1b[201~'),
+    'hello paste',
+  ],
+  ['a typed tab', 'plain', (session: AgentSession) => session.type('a\tb'), 'ab'],
+] as const)(
+  '65 — Into an empty box, %s: the prompt arrives %s (a write over some 800 characters, burst or bracketed, is taken as a paste and wrapped in <pasted_content>; a smaller one arrives plain; a typed tab is dropped)',
+  { tags: ['agent'] },
+  async (_title, kind, write, text) => {
+    const { agent, session } = await agentAtItsBox();
+    agent.api.script(turn('Taken.'));
+
+    await write(session);
+    await eventually(async () => expect((await boxOf(session))?.text).not.toBe(''));
+    const shown = (await boxOf(session))?.text ?? '';
+    const { hook } = await submitInputBox(agent, session, (box) => box.trim() !== '');
+    const prompt = String(hook.payload.prompt);
+
+    if (kind === 'wrapped') {
+      expect(shown).toMatch(PASTE_PLACEHOLDER);
+      expect(PASTED_CONTENT.exec(prompt)?.[1]).toBe(text);
+    } else {
+      expect(prompt).toBe(text);
+    }
+  },
+);
+
+it.each([
+  ['!', 'shell mode', { sign: '!', text: '' }],
+  [' !ls', 'not shell mode', { sign: '❯', text: ' !ls' }],
+  ['/help', 'the command menu', { sign: '❯', text: '/help' }],
+] as const)(
+  '66 — Into an empty box, %j turns it to %s: a leading ! is shell mode, a leading space prevents it, a leading / is a command',
+  { tags: ['agent'] },
+  async (typed, _title, box) => {
+    const { session } = await agentAtItsBox();
+
+    await session.type(typed);
+
+    await eventually(async () => expect(await boxOf(session)).toMatchObject(box));
+    if (typed === '/help') {
+      await eventually(async () =>
+        expect(await session.screen()).toMatch(/\/help +Show help and available commands/u),
+      );
+    }
+  },
+);
+
+it('67 — Ctrl+U kills one line, then its line break; successive kills are one kill-ring entry, which Ctrl+Y restores; Down on the last line does nothing', {
+  tags: ['agent'],
+}, async () => {
+  const { session } = await agentAtItsBox();
+  await typeDraft(session, 'one\ntwo\nthree');
+  const after = async (key: string, text: string) => {
+    await session.press(key);
+    await eventually(async () => expect((await boxOf(session))?.text).toBe(text));
+  };
+
+  await after('C-u', 'one\ntwo\n');
+  await after('C-u', 'one\ntwo');
+  await after('C-u', 'one\n');
+  await after('C-u', 'one');
+  await after('C-u', '');
+  await after('C-y', 'one\ntwo\nthree');
+  await session.press('Down');
+
+  expect(
+    await cameTrue(
+      async () => (await boxOf(session))?.text !== 'one\ntwo\nthree',
+      PATIENCE.keyWithoutEffect,
+    ),
+  ).toBe(false);
 });

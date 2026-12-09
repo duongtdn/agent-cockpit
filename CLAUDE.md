@@ -74,12 +74,35 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   lines and the branches of `src/`, one number. The agent's behavior is the
   contract suite's to test, and the code that follows it is counted there;
   no test is written at a level that does not own its criterion only to
-  raise the number. `pnpm test:coverage:gate`, CI's, is the same runs with
-  the contract rows tagged `agent` left out (`--tags-filter='!agent'`).
+  raise the number. The contract run leaves out the rows tagged `slow`
+  (`--tags-filter='!slow'`, below), which `pnpm test:contract` and
+  `pnpm check:ci`'s second run take. `pnpm test:coverage:gate`, CI's, is
+  the same runs with the contract rows tagged `agent` left out
+  (`--tags-filter='!agent'`) in place of that filter: each script carries
+  one filter expression of its own, written whole.
 - `pnpm test` (unit, quick), `pnpm test:integration` (real tmux),
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
-  `pnpm test:e2e` (both after a build). The live suite (`test/live/`: the
-  real model, by hand only) is not written yet.
+  `pnpm test:e2e` (both after a build).
+- `pnpm test:live` runs the live suite (`test/live/`): the real model, by
+  hand only, never in `pnpm check`, `check:ci` or CI. It needs a token
+  given for the run, `COCKPIT_LIVE_TOKEN=<token> pnpm test:live`, the
+  token made with `claude setup-token`; without one the run fails at once,
+  before any agent starts. Its checks are titled `L1 — …` and drive the
+  contract suite's cockpit (`startHarnessCockpit`, with Anthropic's API in
+  place of the scripted one; `startLiveCockpit()` in
+  `test/live/live-harness.ts`), model `haiku`: the agent gets no API
+  address and no key, only `CLAUDE_CODE_OAUTH_TOKEN`, every launch passing
+  the guard under the live table of variables (`liveVariableRules`: that
+  token exactly, and the two variables that bring an automatic
+  compaction early); its sessions run in the sandbox; every ask a check
+  does not expect is denied. The token is written in no file: the
+  server's environment carries `COCKPIT_LIVE_TOKEN` to each launch, the
+  shim gives it to the agent as `CLAUDE_CODE_OAUTH_TOKEN` as it runs, and
+  refuses a launch that does not carry the run's token; a check fails
+  when a file the run left (its root, the shim included, and
+  `test-results/`) holds the token. Each run writes
+  `test-results/live.json`: the agent's version, the date, each check's
+  id, title and outcome.
 - `pnpm test:e2e` runs `test/e2e/`: Playwright's Chromium through an
   example app of `examples/`, started as its `DEMO.md` says
   (`test/support/example-app.ts`), on the built package, against the
@@ -139,8 +162,12 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   files the guard never checked). `enabledPlugins` passes as an object of
   `true` and `false`. Among them:
   `CLAUDE_CODE_MAX_RETRIES` (three digits at most, for a failed turn's
-  test); `ANTHROPIC_API_KEY` only as the fake key, or absent (an agent with
-  no login calls no one: row 221); `disableAllHooks` only as `true`;
+  test); `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` a whole number (`0`, the
+  driver's, or a moment a test of the move sets); `--mcp-config` only as
+  the driver writes the channel's, one `http` server at the hooks' own
+  `/channel`, its `timeout` a number or none; `ANTHROPIC_API_KEY` only as
+  the fake key, or absent (an agent with no login calls no one: row 221);
+  `disableAllHooks` only as `true`;
   `--setting-sources` naming only `user`, `project` and `local`; the flags
   (options with no value) of `FLAG_RULES`, `--strict-mcp-config` and a
   one-shot call's `-p`, `--no-session-persistence` and
@@ -214,7 +241,12 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   and the settings files' denies run through it. `keysSent()` gives every
   write the cockpit made into its terminals (each tmux `send-keys`, logged
   by a `tmux` second on the server's `PATH`, `key-log.ts`); the test's own
-  keys go through the real one and are not among them.
+  keys go through the real one and are not among them. `hooksRead` holds
+  the hooks the driver was given to read; `hooksReceived` every hook body
+  the cockpit's listener received, as it arrived, before the core's filter
+  (`test/support/hooks/hooks-received.ts`): the core reads none once a
+  session ended, so a row about what the agent sent (90: `SessionStart`,
+  then `SessionEnd`) reads and waits on the second.
 - **The rows, by file:** `starting` (1–3), `prompts` (4, 5, 7), `ending`
   (8; 30 SIGTERM idle or with a turn held, the conversation resumed; 32
   mid-turn: the prompt kept, no partial answer, no marker; 129 at the
@@ -407,7 +439,24 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   `cancelled` with no hook; 213 an MCP form held for the app, drawn before
   the new cockpit starts: waiting in the terminal, no ask listed; 214 a channel request: waiting on the id
   the app was given, settled `lost`, an answer refused, Esc ending the
-  wait).
+  wait), `addresses` (39 a live session's hooks keep the address and token
+  it was launched with, its `--settings` file rewritten; 40 hooks to an
+  address that does not answer leave it working; 41 a stateless MCP
+  server started again at its address used with no new `initialize`),
+  `mcp-calls` (34–36 and 43 `slow`, above; 71 `MCP_TOOL_TIMEOUT` cutting
+  a call of a server with no `timeout` of its own, whatever its progress).
+  These two, and rows 56–58 of `channel` (the allow rule by mode, the
+  read-only annotation, the person's deny), meet an MCP server of the
+  test's own, `test/support/mcp-double.ts`: served on the hook receiver's
+  `/channel` path, as the channel's runtime is, each call held until the
+  test answers it, sends its headers or progress, or ends its connection.
+  Beside them, agent rows hold the rest of the behaviors: `permissions`
+  9–11, 26 and 45 (a session's allow then deny, Yes by Enter while the
+  hook is held, a plain No and Esc, the interrupt reply, a hook's own
+  timeout), `questions-and-plans` 12–13, `ending` 31 and 33, `starting`
+  38 (`--resume` from another folder) and `several-and-task-asks` 61 (one
+  Esc closing three held asks), `typing` 65–67 (the box's paste, shell
+  mode and kill ring).
 - **The rows of the pinned agent alone are tagged `agent`** (a file's
   `@module-tag agent`, or a test's `{ tags: ['agent'] }`): a row that
   starts the agent with `startContractAgent()` and runs no code of the
@@ -416,6 +465,15 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   leaves them out, and `pnpm check` and `pnpm check:ci` run them before
   every push and on the commit that moves the pin. A row that drives the
   cockpit (`startContractCockpit()`) is never tagged.
+- **An agent row that waits a minute or more on the agent's own clock,
+  which no setting shortens, is tagged `slow` too** (`{ tags: ['slow'],
+  timeout: PATIENCE.slowContractTest }`): rows 34, 35, 36 and 43 of
+  `mcp-calls`, calls with no byte, with headers alone and kept as the
+  channel's are kept, watched for minutes; a call's move to the
+  background; a server dead mid-call. `pnpm
+  check` leaves them out; `pnpm check:ci`, `pnpm test:contract` and the
+  nightly run take them. A unit test (`contract-titles.test.ts`) holds the
+  set, and holds that every behavior has a title clause.
 - **An Esc whose moment the test does not set meets the agent wherever its
   own timing put it.** Pressed as a tool call ends (once `ElicitationResult`
   came, say), it lands while the call is still open, or after its result was
@@ -440,6 +498,10 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   and a runner, and ends them with the test. Its title is the behavior's
   number, a dash between two spaces (`1 — …`), then the behavior: the results
   are read from the titles, and a test titled otherwise is left out of them.
+  A test that also holds another behavior says so in its title, a clause
+  of its own after a full stop (`168 — Esc while … open. 27 — Esc on a
+  blocked MCP call …`): the results read each clause as a behavior of the
+  test.
 - **A prompt typed into a session is submitted with `submitPrompt()`** (in
   the harness), never with a
   bare Enter: it submits as the driver does, Enter, then a few seconds for

@@ -56,16 +56,34 @@ export const TERMINAL_VARIABLES: readonly string[] = [
 ];
 
 /**
+ * The variable the person gives the live suite's token in, for the run
+ * alone. The token is never written to a file of the run: the server's
+ * environment carries it to each launch, and the shim gives it to the agent
+ * as `CLAUDE_CODE_OAUTH_TOKEN`.
+ */
+export const LIVE_TOKEN_VARIABLE = 'COCKPIT_LIVE_TOKEN';
+
+/**
+ * The API an agent talks to: the scripted double of the contract suite, at
+ * its origin, or Anthropic's own, for the live suite alone, logged in by the
+ * token the person gave the run.
+ */
+export type AgentApi =
+  | { readonly kind: 'scripted'; readonly origin: string }
+  | { readonly kind: 'anthropic'; readonly token: string };
+
+/**
  * Gives every variable a launch gives the real agent: enough to reach its
- * input prompt with no login and no dialog, and to call nothing but the API
- * named. Nothing of the calling process is in it. The agent's process has
- * these and the terminal's own ({@link TERMINAL_VARIABLES}), no other.
+ * input prompt with no dialog, and to call nothing but the API named. Nothing
+ * of the calling process is in it. The agent's process has these and the
+ * terminal's own ({@link TERMINAL_VARIABLES}), no other.
  *
  * @param folders - The run's folders.
- * @param apiOrigin - Where the API's double listens, as an origin.
+ * @param api - The API: the scripted double's origin, with the fake key and
+ * no login; or Anthropic's, with no address and no key, logged in by the token.
  * @returns The variables, by name.
  */
-export function agentEnvironment(folders: AgentFolders, apiOrigin: string): Record<string, string> {
+export function agentEnvironment(folders: AgentFolders, api: AgentApi): Record<string, string> {
   return {
     // The run's programs first: `node` alone, for an MCP server a plugin runs by that name.
     PATH: `${programsFolderOf(folders.root)}:/usr/local/bin:/usr/bin:/bin`,
@@ -74,8 +92,9 @@ export function agentEnvironment(folders: AgentFolders, apiOrigin: string): Reco
     // Without it the agent keeps a folder a session in the machine's temporary folder, and leaves it there.
     TMPDIR: folders.temporaryFolder,
     LANG: 'C.UTF-8',
-    ANTHROPIC_BASE_URL: apiOrigin,
-    ANTHROPIC_API_KEY: FAKE_API_KEY,
+    ...(api.kind === 'scripted'
+      ? { ANTHROPIC_BASE_URL: api.origin, ANTHROPIC_API_KEY: FAKE_API_KEY }
+      : { CLAUDE_CODE_OAUTH_TOKEN: api.token }),
     // Without these two the agent calls Anthropic's hosts and GitHub, whatever its base URL.
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',

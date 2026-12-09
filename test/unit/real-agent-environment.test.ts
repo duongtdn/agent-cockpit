@@ -18,7 +18,9 @@ const folders = {
 
 describe("the real agent's environment", () => {
   it('is the recipe that starts with no login and calls nothing but the fake API', () => {
-    expect(agentEnvironment(folders, 'http://127.0.0.1:4010')).toEqual({
+    expect(
+      agentEnvironment(folders, { kind: 'scripted', origin: 'http://127.0.0.1:4010' }),
+    ).toEqual({
       PATH: '/tmp/r/programs:/usr/local/bin:/usr/bin:/bin',
       HOME: '/tmp/r/home',
       CLAUDE_CONFIG_DIR: '/tmp/r/config',
@@ -29,6 +31,19 @@ describe("the real agent's environment", () => {
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
       CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
       DISABLE_AUTOUPDATER: '1',
+    });
+  });
+
+  it("is, for the live suite, the same recipe but its API and login: Anthropic's, by the run's token", () => {
+    const scripted = agentEnvironment(folders, {
+      kind: 'scripted',
+      origin: 'http://127.0.0.1:4010',
+    });
+    const { ANTHROPIC_BASE_URL: _url, ANTHROPIC_API_KEY: _key, ...rest } = scripted;
+
+    expect(agentEnvironment(folders, { kind: 'anthropic', token: 'the-token' })).toEqual({
+      ...rest,
+      CLAUDE_CODE_OAUTH_TOKEN: 'the-token',
     });
   });
 

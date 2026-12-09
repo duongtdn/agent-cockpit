@@ -3,9 +3,11 @@
  * These rows run the pinned agent alone, no code of the cockpit's: its
  * behavior, checked when the pin moves and before a push, not by CI's gate.
  */
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { readScreen } from '../../src/claude-code/screen-reading.ts';
-import { heldTurn, TEXT_WRITTEN, turn } from '../support/fake-api/index.ts';
+import { cameTrue } from '../support/eventually.ts';
+import { heldTurn, TEXT_WRITTEN, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
 import type { AgentSession } from '../support/real-agent/runner.ts';
 import {
@@ -131,6 +133,87 @@ async function terminateWhileATurnIsHeld(): Promise<void> {
 
 it('30 — SIGTERM ends Claude Code within seconds, idle or with a turn held at the API: its tmux session goes and its process exits; --resume keeps the conversation', async () => {
   await Promise.all([terminateIdle(), terminateWhileATurnIsHeld()]);
+});
+
+/**
+ * Tells whether a process has exited: it is gone, or a zombie its parent
+ * has yet to reap, which `process.kill(pid, 0)` still finds.
+ */
+function hasExited(processId: number): boolean {
+  const stat = readFileSync(`/proc/${processId}/stat`, 'utf8');
+  return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
+}
+
+/** Whether a process has exited, as {@link hasExited} tells, once its entry may be gone. */
+function exited(processId: number): boolean {
+  try {
+    return hasExited(processId);
+  } catch {
+    return true;
+  }
+}
+
+it("31 — The tmux session goes only once Claude Code's process has exited: stopped, the process keeps its session however long; killed, it has exited when its session is gone", async () => {
+  const agent = await startContractAgent();
+  const session = await agent.startNew();
+  await agent.hook('SessionStart');
+  const processId = await session.processId();
+
+  process.kill(processId, 'SIGSTOP');
+  const wentWhileStopped = await cameTrue(
+    async () => exited(processId) || !(await session.isLive()),
+    PATIENCE.keyWithoutEffect,
+  );
+  const gone = agent.exits(session);
+  let exitedWhenGone: boolean | undefined;
+  void gone.then(() => {
+    exitedWhenGone = exited(processId);
+  });
+  process.kill(processId, 'SIGKILL');
+  await gone;
+
+  expect(wentWhileStopped).toBe(false);
+  expect(exitedWhenGone).toBe(true);
+});
+
+const TASK_PROMPT = 'Write the inner file.';
+
+it('33 — A background subagent stops with the process, with no SubagentStop; the resumed conversation is told it stopped', async () => {
+  const agent = await startContractAgent();
+  agent.api.script(
+    turn(
+      toolUse('Agent', {
+        description: 'Inner file',
+        prompt: TASK_PROMPT,
+        subagent_type: 'general-purpose',
+        run_in_background: true,
+      }),
+    ),
+    turn('Started.'),
+    turn('Heron.'),
+  );
+  agent.api.scriptConversation(TASK_PROMPT, heldTurn());
+  const session = await agent.startNew();
+  await agent.hook('SessionStart');
+  await submitPrompt(agent, session, 'start a task');
+  await agent.waitFor("the task's request the API holds", agent.api.heldRequest());
+  await agent.hook('Stop');
+
+  await agent.end(session, 'SIGTERM');
+  const resumed = await agent.resume(session.id);
+  await agent.hook('SessionStart');
+  await submitPrompt(agent, resumed, ASKED_AFTER);
+  await agent.hook('Stop');
+  const asked = agent.api
+    .requests()
+    .filter((request) => conversationTexts(request).includes(ASKED_AFTER));
+
+  expect(agent.hooks.events()).not.toContain('SubagentStop');
+  expect(asked.flatMap(conversationTexts)).toContainEqual(
+    expect.stringMatching(
+      /<status>stopped<\/status>\s*<summary>Background agent "Inner file" didn't finish before the previous session ended<\/summary>/u,
+    ),
+  );
 });
 
 it('32 — SIGTERM mid-turn, the answer partly written: the transcript keeps the prompt, not the partial answer, and records no interruption marker', async () => {

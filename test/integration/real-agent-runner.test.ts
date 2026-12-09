@@ -181,7 +181,7 @@ describe("the environment of the real agent's process", () => {
       workFolder: folder,
       temporaryFolder: folder,
     };
-    const given = agentEnvironment(folders, LOOPBACK);
+    const given = agentEnvironment(folders, { kind: 'scripted', origin: LOOPBACK });
     const host = createTmuxSessionHost({ appName: `real-agent-environment-${process.pid}` });
 
     try {
@@ -220,7 +220,7 @@ describe('the shim that runs the real agent in place of the driver’s claude', 
       workFolder: folder,
       temporaryFolder: folder,
     };
-    const given = agentEnvironment(folders, LOOPBACK);
+    const given = agentEnvironment(folders, { kind: 'scripted', origin: LOOPBACK });
     const shim = writeRealAgentShim(folder, given, program);
     const host = createTmuxSessionHost({ appName: `real-agent-shim-${process.pid}` });
 
@@ -289,7 +289,10 @@ describe('the shim that runs the real agent in place of the driver’s claude', 
 
   it('checks a variable it passes on with the launch rules', async () => {
     api = await startFakeApi();
-    const shim = await startRealAgentShim(api.baseUrl, { passedOn: ['CLAUDE_CODE_MAX_RETRIES'] });
+    const shim = await startRealAgentShim(
+      { kind: 'scripted', origin: api.baseUrl },
+      { passedOn: ['CLAUDE_CODE_MAX_RETRIES'] },
+    );
     made.push(shim.root);
     const launching = (environment: Record<string, string>) =>
       shim
@@ -326,7 +329,7 @@ describe('the shim that runs the real agent in place of the driver’s claude', 
 
   it("refuses a launch whose claude is not the shim on the launch's PATH, and one that fails the guard", async () => {
     api = await startFakeApi();
-    const shim = await startRealAgentShim(api.baseUrl);
+    const shim = await startRealAgentShim({ kind: 'scripted', origin: api.baseUrl });
     made.push(shim.root);
     const launching = (environment: Record<string, string>, args: string[] = []) =>
       shim

@@ -15,8 +15,10 @@ with `unsupported-machine` (`what: 'platform'`).
 ## tmux and Node versions
 
 - tmux 3.2a or later.
-- Node 22 or later. The package's `engines` field says so; `createCockpit`
-  does not check it.
+- Node 22 or later. The package's `engines` field says so, which a package
+  manager only warns of; `createCockpit` checks it, after the platform and
+  before tmux, and rejects an older Node with `unsupported-machine`
+  (`what: 'node'`, `found` the version, `required: '22 or later'`).
 
 The tmux version is read from `tmux -V`. A release counts from 3.2a on (3.2
 itself is too old); a release candidate (`3.3-rc`) or a development build

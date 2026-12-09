@@ -6,6 +6,7 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { cameTrue } from '../eventually.ts';
 import { noteHook } from '../timeline.ts';
 import { recordHookPayload } from './payload-recording.ts';
 
@@ -43,9 +44,10 @@ export interface HookReceiver {
    * event there is ({@link HOOK_EVENTS}), `SessionStart` included, with an
    * `Authorization` header; command hooks for `SessionStart` and
    * `SessionEnd`. An agent, real or fake, is given both kinds so that a
-   * test sees which one it uses.
+   * test sees which one it uses. Each HTTP hook waits 300 seconds for its
+   * answer, but an event given its own timeout, in seconds.
    */
-  settings(): object;
+  settings(timeouts?: Readonly<Record<string, number>>): object;
   /** Holds, from now on, the hooks of an event until the test answers them; the others get `{}` at once. */
   hold(event: string): void;
   /**
@@ -123,11 +125,13 @@ const COMMAND_EVENTS = ['SessionStart', 'SessionEnd'];
 const REPORT_HOOK = fileURLToPath(new URL('./report-hook.mjs', import.meta.url));
 
 /**
- * Starts a hook receiver on a free port of the loopback interface.
+ * Starts a hook receiver on a port of the loopback interface.
  *
+ * @param port - The port: a free one by default; a closed receiver's, for
+ * a test of a listener started again at the same address.
  * @returns The receiver, listening.
  */
-export async function startHookReceiver(): Promise<HookReceiver> {
+export async function startHookReceiver(port = 0): Promise<HookReceiver> {
   const received: ReceivedHook[] = [];
   const held = new Set<string>();
   const unrecorded = new Set<string>();
@@ -152,13 +156,13 @@ export async function startHookReceiver(): Promise<HookReceiver> {
     }
     void readHook(request, response).then(deliver);
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   return {
     received,
     events: () => received.map((hook) => hook.event),
-    settings: () => settingsFor(address),
+    settings: (timeouts = {}) => settingsFor(address, timeouts),
     address,
     serveChannel(handle) {
       channel = handle;
@@ -206,7 +210,10 @@ async function readHook(request: IncomingMessage, response: ServerResponse): Pro
   };
 }
 
-function settingsFor(address: string): object {
+/** How long an HTTP hook waits for its answer, in seconds, unless a test gives its event another. */
+const HOOK_TIMEOUT = 300;
+
+function settingsFor(address: string, timeouts: Readonly<Record<string, number>>): object {
   const groups = new Map<string, object[]>();
   const add = (event: string, hook: object) =>
     groups.set(event, [...(groups.get(event) ?? []), { matcher: '*', hooks: [hook] }]);
@@ -215,7 +222,7 @@ function settingsFor(address: string): object {
       type: 'http',
       url: `${address}/http/${event}`,
       headers: { Authorization: RECEIVER_AUTHORIZATION },
-      timeout: 300,
+      timeout: timeouts[event] ?? HOOK_TIMEOUT,
     });
   }
   for (const event of COMMAND_EVENTS) {
@@ -227,4 +234,33 @@ function settingsFor(address: string): object {
 /** The command line of a hook that reports to an address, each word quoted for the shell. */
 function reportCommand(url: string): string {
   return [process.execPath, REPORT_HOOK, url].map((word) => `'${word}'`).join(' ');
+}
+
+/**
+ * Tells whether a hook's connection stays open through a bound: an absence
+ * has no sign to wait for.
+ *
+ * @param hook - A held hook.
+ * @param ms - The bound, from `PATIENCE`.
+ */
+export async function staysOpen(hook: ReceivedHook, ms: number): Promise<boolean> {
+  let closed = false;
+  void hook.closedBySender.then(() => {
+    closed = true;
+  });
+  return !(await cameTrue(() => closed || !hook.isOpen(), ms));
+}
+
+/**
+ * Tells whether the agent closed a hook's connection within a bound.
+ *
+ * @param hook - A held hook.
+ * @param ms - The bound, from `PATIENCE`.
+ */
+export async function closedWithin(hook: ReceivedHook, ms: number): Promise<boolean> {
+  let closed = false;
+  void hook.closedBySender.then(() => {
+    closed = true;
+  });
+  return cameTrue(() => closed, ms);
 }

@@ -155,7 +155,12 @@ for (const { prompt, panel } of [
       return screen;
     });
     const waiting = await cockpit.sessionIn(SAID_KEY, 'waiting');
-    const hooksWhileShown = hookEvents(cockpit);
+    // The screen can show the panel before the agent's SessionStart is read.
+    const hooksWhileShown = await eventually(() => {
+      const events = hookEvents(cockpit);
+      if (events.length === 0) throw new Error('No hook read yet.');
+      return events;
+    });
     const endsWhileShown = session
       .transcript()
       .map(entryText)

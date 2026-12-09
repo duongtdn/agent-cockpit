@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { MINIMUM_NODE_MAJOR } from '../../src/server/create-cockpit.ts';
 import { ENTRY_FOLDERS } from '../support/entries.ts';
 
 const root = new URL('../../', import.meta.url);
@@ -13,11 +14,11 @@ const manifest = readJson('package.json');
 const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
 
 describe('package.json', () => {
-  it('describes one ESM package for Node 22 or later, under MIT', () => {
+  it('describes one ESM package for the Node createCockpit takes, under MIT', () => {
     expect(manifest).toMatchObject({
       name: '@duongtdn/agent-cockpit',
       type: 'module',
-      engines: { node: '>=22' },
+      engines: { node: `>=${MINIMUM_NODE_MAJOR}` },
       license: 'MIT',
       sideEffects: false,
     });
@@ -128,7 +129,7 @@ describe('package.json', () => {
     }
     expect(contract).toContain('--reporter=./test/contract/results-reporter.ts');
     expect(manifest.scripts['test:coverage']).toBe(
-      'pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract && pnpm test:coverage:merge',
+      "pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract --tags-filter='!slow' && pnpm test:coverage:merge",
     );
     expect(manifest.scripts['test:coverage:merge']).toMatch(
       /^vitest --merge-reports=test-results\/coverage-runs --coverage( |$)/,
@@ -137,11 +138,42 @@ describe('package.json', () => {
 
   it('gates on the same runs as test:coverage, the contract rows of the pinned agent alone left out', () => {
     expect(manifest.scripts['test:coverage:gate']).toBe(
-      manifest.scripts['test:coverage']?.replace(
-        'pnpm test:coverage:contract',
-        "pnpm test:coverage:contract --tags-filter='!agent'",
-      ),
+      "pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract --tags-filter='!agent' && pnpm test:coverage:merge",
     );
+  });
+
+  it('runs every contract row in test:contract, and leaves the filter to the script that calls the coverage run', () => {
+    expect(manifest.scripts['test:contract']).toBe(
+      'vitest run --project contract --reporter=default --reporter=./test/contract/results-reporter.ts',
+    );
+    expect(manifest.scripts['test:coverage:contract']).not.toContain('--tags-filter');
+  });
+
+  it('gives no script two filters', () => {
+    const doubled = Object.entries<string>(manifest.scripts).filter(
+      ([, command]) => command.split('--tags-filter').length > 2,
+    );
+
+    expect(doubled).toEqual([]);
+  });
+
+  it('runs the live suite by its own script, and in no other', () => {
+    expect(manifest.scripts['test:live']).toBe(
+      'vitest run --project live --reporter=default --reporter=./test/contract/results-reporter.ts',
+    );
+    const others = Object.entries<string>(manifest.scripts).filter(
+      ([name, command]) => name !== 'test:live' && command.includes('--project live'),
+    );
+    expect(others).toEqual([]);
+  });
+});
+
+describe('check:ci', () => {
+  const check = readFileSync(new URL('ci/check.ts', root), 'utf8');
+
+  it('runs the whole contract suite a second time, the slow rows with it', () => {
+    expect(check).toContain('pnpm test:contract || status=$?');
+    expect(check).not.toContain('--tags-filter');
   });
 });
 
@@ -208,6 +240,12 @@ describe('the check script and CI', () => {
 
   it('CI uses no secret', () => {
     expect(workflow).not.toContain('secrets.');
+  });
+
+  it('neither check nor CI runs the live suite', () => {
+    expect(scriptsOfCheck).not.toContain('test:live');
+    expect(workflow).not.toContain('test:live');
+    expect(workflow).not.toContain('COCKPIT_LIVE_TOKEN');
   });
 });
 

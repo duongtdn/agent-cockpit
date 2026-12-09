@@ -175,10 +175,12 @@ export interface ScriptedAgent {
  */
 export async function startScriptedAgent(appName: string): Promise<ScriptedAgent> {
   const api = await startFakeApi({ fallback: scriptedAnswerTo });
-  const shim = await startRealAgentShim(api.baseUrl).catch(async (error: unknown) => {
-    await api.close();
-    throw error;
-  });
+  const shim = await startRealAgentShim({ kind: 'scripted', origin: api.baseUrl }).catch(
+    async (error: unknown) => {
+      await api.close();
+      throw error;
+    },
+  );
   const tmuxSocket = `agent-cockpit-${appName}`;
   const restoreVariables = setVariables({
     ...shim.serverVariables,

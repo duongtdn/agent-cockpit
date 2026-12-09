@@ -5,13 +5,15 @@ import { shellWord } from '../../../src/claude-code/launching.ts';
 import type { Driver, LaunchCommand, ProgramEnding } from '../../../src/server/driver.ts';
 import { pinnedAgentBinary } from './binary.ts';
 import {
+  type AgentApi,
   type AgentFolders,
   agentEnvironment,
+  LIVE_TOKEN_VARIABLE,
   type RecipePiece,
   TERMINAL_VARIABLES,
 } from './environment.ts';
 import { assertStaysLocal, loopbackOrigin } from './guard.ts';
-import { isInside } from './launch-rules.ts';
+import { isInside, liveVariableRules, VARIABLE_RULES } from './launch-rules.ts';
 import { createAgentFolders, type McpServersOf } from './run-root.ts';
 
 /** What the Claude Code driver launches, looked up on the `PATH` of the server's environment. */
@@ -26,6 +28,15 @@ const ADDED_VARIABLES = 'REAL_AGENT_SHIM_ADDED';
 
 /** The form of a variable's name the shim's shell can expand. */
 const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * A variable the shim gives the agent with the value of one the launch
+ * carries, read when the shim runs: its value is written in no file.
+ */
+export interface FromLaunch {
+  /** The launch's variable whose value it takes; the shim stops when the launch has none. */
+  readonly fromLaunch: string;
+}
 
 /**
  * The pinned agent in place of the `claude` a driver launches, for a test
@@ -71,7 +82,7 @@ export interface RealAgentShim extends AgentFolders {
   readonly oneShotEndings: readonly ProgramEnding[];
 }
 
-/** What a shim is made with, beside the API's address. */
+/** What a shim is made with, beside the API. */
 export interface RealAgentShimOptions {
   /**
    * The pieces of the configuration that starts the agent at its input
@@ -122,28 +133,42 @@ const CALL_OWN_VARIABLES: readonly string[] = ['TMPDIR'];
  * Makes the run's temporary root, with the agent's folders, a state folder
  * and the shim. Nothing runs until the cockpit launches.
  *
- * @param apiBaseUrl - Where the API's double listens: a plain HTTP address
- * of the loopback interface, with its port.
+ * @param api - The API the agent talks to: the scripted double, its address
+ * a plain HTTP address of the loopback interface, with its port; or, for
+ * the live suite alone, Anthropic's, logged in by the run's token, every
+ * launch then checked under the live suite's table of variables. The
+ * shim's own file holds the recipe but the token: the agent's
+ * `CLAUDE_CODE_OAUTH_TOKEN` is read, as the shim runs, from the
+ * `COCKPIT_LIVE_TOKEN` the launch carries from the server's environment,
+ * and a launch that does not carry the run's token there is refused. No
+ * file of the run holds the token.
  * @param options - See {@link RealAgentShimOptions}.
  * @returns The shim; the caller removes its root (`tearDownRun`).
- * @throws Error naming `ANTHROPIC_BASE_URL` when the API's address is not a
+ * @throws Error naming `ANTHROPIC_BASE_URL` when the double's address is not a
  * plain HTTP address of the loopback interface; nothing is made then.
  */
 export async function startRealAgentShim(
-  apiBaseUrl: string,
+  api: AgentApi,
   options: RealAgentShimOptions = {},
 ): Promise<RealAgentShim> {
-  const apiOrigin = loopbackOrigin(apiBaseUrl);
+  const checkedApi: AgentApi =
+    api.kind === 'scripted' ? { kind: 'scripted', origin: loopbackOrigin(api.origin) } : api;
+  const rules = api.kind === 'scripted' ? VARIABLE_RULES : liveVariableRules(api.token);
   const { leftOutOfRecipe = [], variables = {}, passedOn = [], mcpServers } = options;
   const program = options.program ?? pinnedAgentBinary();
   const folders = await createAgentFolders(leftOutOfRecipe, mcpServers);
-  const recipe = agentEnvironment(folders, apiOrigin);
+  const recipe = agentEnvironment(folders, checkedApi);
   if (options.withoutLogin === true) delete (recipe as Partial<typeof recipe>).ANTHROPIC_API_KEY;
   const environment = { ...recipe, ...variables };
   const shimFolder = join(folders.root, 'bin');
   const stateFolder = join(folders.root, 'state');
   await mkdir(shimFolder);
-  const shim = writeRealAgentShim(shimFolder, environment, program, passedOn);
+  // The token goes to the agent through the launch's environment alone, never into the shim's file.
+  const written =
+    api.kind === 'anthropic'
+      ? { ...environment, CLAUDE_CODE_OAUTH_TOKEN: { fromLaunch: LIVE_TOKEN_VARIABLE } }
+      : environment;
+  const shim = writeRealAgentShim(shimFolder, written, program, passedOn);
 
   const oneShotEndings: ProgramEnding[] = [];
 
@@ -165,6 +190,12 @@ export async function startRealAgentShim(
         `The real agent is not started: ${JSON.stringify(command.command)} on the launch's PATH is ${JSON.stringify(resolved)}, not the shim ${shim}.`,
       );
     }
+    if (api.kind === 'anthropic' && command.environment[LIVE_TOKEN_VARIABLE] !== api.token) {
+      // The value stays out of the message: the token, or another.
+      throw new Error(
+        `The real agent is not started: the launch does not carry the run's token in ${LIVE_TOKEN_VARIABLE}.`,
+      );
+    }
     makeSettingsReadOnly(command.args, folders.root);
     const passed = Object.fromEntries(
       passedOn.flatMap((name) => {
@@ -178,12 +209,16 @@ export async function startRealAgentShim(
     const addedVariables = Object.fromEntries(
       added.map((name) => [name, command.environment[name] as string]),
     );
-    assertStaysLocal({
-      environment: { ...environment, ...passed, ...addedVariables },
-      args: command.args,
-      workFolder,
-      root: folders.root,
-    });
+    assertStaysLocal(
+      {
+        environment: { ...environment, ...passed, ...addedVariables },
+        args: command.args,
+        workFolder,
+        root: folders.root,
+      },
+      undefined,
+      rules,
+    );
     return added;
   }
 
@@ -252,26 +287,38 @@ function addedNames(
  * launch carries is dropped. The arguments pass as they are.
  *
  * @param folder - An existing folder of the run's own.
- * @param environment - The variables the program is given.
+ * @param environment - The variables the program is given: each a value,
+ * written in the shim, or a variable of the launch's ({@link FromLaunch}),
+ * whose value is read as the shim runs and written nowhere.
  * @param program - The program's absolute path.
  * @param passedOn - The names of the launch's variables passed on, over the given ones; none by default.
  * @returns The shim's path.
  * @throws Error for a program whose path holds `=`, which `env` would read
- * as a variable, or a name passed on that is no variable's name.
+ * as a variable, or a name passed on or read from the launch that is no
+ * variable's name.
  */
 export function writeRealAgentShim(
   folder: string,
-  environment: Readonly<Record<string, string>>,
+  environment: Readonly<Record<string, string | FromLaunch>>,
   program: string,
   passedOn: readonly string[] = [],
 ): string {
   if (program.includes('=')) throw new Error(`The program's path holds "=": ${program}`);
-  const unnamed = passedOn.find((name) => !VARIABLE_NAME.test(name));
+  // Both names of a variable read from the launch go into the shim unquoted: each must be a name.
+  const fromLaunch = Object.entries(environment).flatMap(([name, value]) =>
+    typeof value === 'string' ? [] : [name, value.fromLaunch],
+  );
+  const unnamed = [...passedOn, ...fromLaunch].find((name) => !VARIABLE_NAME.test(name));
   if (unnamed !== undefined) throw new Error(`Not a variable's name: ${JSON.stringify(unnamed)}`);
   const shim = join(folder, AGENT_COMMAND);
   // `${NAME+"NAME=$NAME"}` is one word when the terminal or the launch set NAME, and none when not.
   const whenSet = (name: string) => `\${${name}+"${name}=$${name}"}`;
-  const given = Object.entries(environment).map(([name, value]) => shellWord(`${name}=${value}`));
+  const given = Object.entries(environment).map(([name, value]) =>
+    typeof value === 'string'
+      ? shellWord(`${name}=${value}`)
+      : // The shell stops the shim, with no value shown, when the launch does not carry it.
+        `"${name}=\${${value.fromLaunch}:?is not given}"`,
+  );
   const words = [
     '/usr/bin/env',
     '-i',

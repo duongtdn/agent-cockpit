@@ -48,7 +48,26 @@ export default defineConfig({
               description:
                 "A row that runs the pinned agent alone, no code of the cockpit's: checked when the pin moves and before a push; CI's gate leaves it out.",
             },
+            {
+              name: 'slow',
+              description:
+                "An agent row that waits a minute or more on the agent's own clock, which no setting shortens: left out of `pnpm check`, run by `pnpm check:ci` and `pnpm test:contract`.",
+            },
           ],
+        },
+      },
+      {
+        // The real model, by hand only (`pnpm test:live`): never in `pnpm check`, `check:ci` or CI.
+        // With no token given, the run fails at once, before any agent starts.
+        test: {
+          name: 'live',
+          include: ['test/live/**/*.test.ts'],
+          globalSetup: ['test/live/token-global.ts', 'test/support/tmux-sockets-global.ts'],
+          setupFiles: ['test/support/tmux-sockets-setup.ts', 'test/support/timeline-setup.ts'],
+          testTimeout: PATIENCE.liveTest,
+          hookTimeout: PATIENCE.liveTest,
+          // One check at a time: a real model's budget, spent in order.
+          maxWorkers: 1,
         },
       },
       { test: { name: 'pack', include: ['test/pack/**/*.test.ts'] } },

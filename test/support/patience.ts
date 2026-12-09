@@ -94,6 +94,29 @@ export const PATIENCE = {
   contractTest: scaled(60_000),
   /** A test of the real agent over a long prompt, or several sessions, whole. */
   longContractTest: scaled(120_000),
+  /**
+   * How long a test watches remote MCP calls the agent must keep open: past
+   * where earlier versions cut one (60 s with no byte, about 5 minutes with
+   * no progress), neither of which 2.1.332 shows within 7 minutes.
+   */
+  mcpCallWatched: scaled(360_000),
+  /**
+   * The agent's notice of a server that died mid-call, a tool error: about
+   * 1.5 to 2 minutes on 2.1.332, which no setting shortens, and a margin.
+   */
+  mcpDeadServerNoticed: scaled(300_000),
+  /**
+   * The agent's default moment to move a running MCP call to the
+   * background: 120 s of 2.1.332, and a margin. Watched through where a call
+   * must stay in its turn past it.
+   */
+  autoBackground: scaled(135_000),
+  /** A contract row that waits on one of the agent's own clocks above, whole (tagged `slow`). */
+  slowContractTest: scaled(600_000),
+  /** A real model's turn, through the live suite's cockpit. */
+  liveTurn: scaled(180_000),
+  /** A check of the live suite, whole: several real turns. */
+  liveTest: scaled(900_000),
   /** A measure of what a sandboxed command reaches in a mode, whole. */
   measureTest: scaled(90_000),
   /** A test in a real browser, whole. */

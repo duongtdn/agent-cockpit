@@ -118,6 +118,8 @@ export interface ContractAgentOptions {
    * command runs without an ask. A test of the ask itself gives its own.
    */
   readonly permissions?: object;
+  /** How long the hooks of an event wait for their answer, in seconds, by event: 300 seconds for every event by default. */
+  readonly hookTimeouts?: Readonly<Record<string, number>>;
   /** What the runner leaves out of the configuration, the person's MCP servers it writes in, and what it gives the agent beside it: see {@link RealAgentRunnerOptions}. */
   readonly runner?: Pick<RealAgentRunnerOptions, 'leftOutOfRecipe' | 'variables' | 'mcpServers'>;
 }
@@ -172,7 +174,7 @@ export async function startContractAgent(
   closers.push(() => hooks.close());
   const runner = await startRealAgentRunner({
     apiBaseUrl: api.baseUrl,
-    settings: sessionSettings(hooks, permissions),
+    settings: sessionSettings(hooks, permissions, options.hookTimeouts),
     ...options.runner,
   });
   closers.push(() => runner.close());
@@ -257,9 +259,14 @@ export function drivenAgent(parts: DrivenAgentParts): DrivenAgent {
  *
  * @param hooks - Where the hooks arrive.
  * @param permissions - The `permissions` of the settings.
+ * @param timeouts - How long the hooks of an event wait, in seconds, by event: the receiver's by default.
  */
-export function sessionSettings(hooks: HookReceiver, permissions: object): object {
-  return { ...hooks.settings(), permissions };
+export function sessionSettings(
+  hooks: HookReceiver,
+  permissions: object,
+  timeouts?: Readonly<Record<string, number>>,
+): object {
+  return { ...hooks.settings(timeouts), permissions };
 }
 
 /**

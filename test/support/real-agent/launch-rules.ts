@@ -153,14 +153,38 @@ export const VARIABLE_RULES: Readonly<Record<string, VariableRule>> = {
   DISABLE_AUTOUPDATER: required(exactly('1')),
   // How often a failed request is tried again: a test of a failed turn needs it few.
   CLAUDE_CODE_MAX_RETRIES: optional(aWholeNumber),
-  // Keeps a long channel call in the turn, as the driver's launch does: only off.
-  CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: optional(exactly('0')),
+  // When a long MCP call moves to the background: off (0) as the driver's launch has it, or a
+  // moment a test of the move sets.
+  CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: optional(atMostNineDigits),
   // The agent's limit on an MCP call, which a test makes short to show the channel's own outlives it.
   MCP_TOOL_TIMEOUT: optional(atMostNineDigits),
   PATH: optional(allowedAsIs),
   LANG: optional(allowedAsIs),
   ...Object.fromEntries(TERMINAL_VARIABLES.map((name) => [name, theTerminals])),
 };
+
+/**
+ * The variables of the live suite's agent, which talks to Anthropic's API
+ * logged in by the token the person gave the run: {@link VARIABLE_RULES}
+ * with no API address and no key (each refused when given), the token
+ * required and exactly the run's, and the two variables that make an
+ * automatic compaction come early.
+ *
+ * @param token - The token the person gave the run.
+ * @returns The table, for `assertStaysLocal`.
+ */
+export function liveVariableRules(token: string): Readonly<Record<string, VariableRule>> {
+  const { ANTHROPIC_BASE_URL: _address, ANTHROPIC_API_KEY: _key, ...rules } = VARIABLE_RULES;
+  return {
+    ...rules,
+    // Its value stays out of every message: the reason names neither token.
+    CLAUDE_CODE_OAUTH_TOKEN: required((value) =>
+      value === token ? undefined : 'not the token given for the run',
+    ),
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: optional(aWholeNumber),
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: optional(atMostNineDigits),
+  };
+}
 
 /**
  * The variables that name the folders whose files the guard checks: the
@@ -925,7 +949,7 @@ function hooksOriginOf(options: readonly string[]): string | undefined {
  * The MCP configuration of `--mcp-config` passes only as the driver writes
  * the channel's: a file nobody can write, inside the root, of one server,
  * an `http` one at the launch's own hooks' origin and its `/channel` path,
- * with a bearer token and a timeout, and nothing else: the agent calls no
+ * with a bearer token and a timeout or none, and nothing else: the agent calls no
  * one the run does not own.
  */
 function mcpConfigProblem(
@@ -981,5 +1005,8 @@ function channelServerProblem(
   if (headers.length !== 1 || name !== 'Authorization' || !/^Bearer \S+$/.test(String(value))) {
     return 'a server whose header is anything but its bearer token';
   }
-  return typeof server.timeout === 'number' ? undefined : 'a server whose timeout is no number';
+  // None is the agent's own limit, MCP_TOOL_TIMEOUT's: a test of that limit gives none.
+  return server.timeout === undefined || typeof server.timeout === 'number'
+    ? undefined
+    : 'a server whose timeout is no number';
 }

@@ -15,10 +15,12 @@ import { PLUGIN_ROOT } from '../support/elicitations.ts';
 import {
   type AgentFolders,
   agentEnvironment,
+  FAKE_API_KEY,
   ROOT_NAME_PREFIX,
   TERMINAL_VARIABLES,
 } from '../support/real-agent/environment.ts';
 import { type AgentLaunch, assertStaysLocal, loopbackOrigin } from '../support/real-agent/guard.ts';
+import { liveVariableRules } from '../support/real-agent/launch-rules.ts';
 
 const temporaryFolder = realpathSync(tmpdir());
 const root = mkdtempSync(join(temporaryFolder, ROOT_NAME_PREFIX));
@@ -31,7 +33,10 @@ const folders: AgentFolders = {
   temporaryFolder: join(root, 'tmp'),
 };
 for (const folder of Object.values(folders)) mkdirSync(folder, { recursive: true });
-const environment = agentEnvironment(folders, 'http://127.0.0.1:4010');
+const environment = agentEnvironment(folders, {
+  kind: 'scripted',
+  origin: 'http://127.0.0.1:4010',
+});
 const settings = { hooks: {}, permissions: { allow: ['Bash'] } };
 const managedSettingsFolder = join(elsewhere, 'managed');
 const machine = {
@@ -1222,6 +1227,13 @@ describe('the channel', () => {
     expect(withMcpConfig(mcpConfig({ house: given }))).toThrow(why);
   });
 
+  it('lets a server with no timeout pass, and refuses one whose timeout is no number', () => {
+    const { timeout: _timeout, ...untimed } = server;
+
+    expect(withMcpConfig(mcpConfig({ house: untimed }))).not.toThrow();
+    expect(withMcpConfig(mcpConfig({ house: { ...server, timeout: '30' } }))).toThrow(/timeout/);
+  });
+
   it('refuses two servers, and a file that can be written', () => {
     expect(withMcpConfig(mcpConfig({ house: server, other: server }))).toThrow(/one server/);
     expect(withMcpConfig(mcpConfig({ house: server }, true))).toThrow(/can be written/);
@@ -1229,7 +1241,10 @@ describe('the channel', () => {
 
   it.each([
     ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '0', true],
-    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '5000', false],
+    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '5000', true],
+    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '3000', true],
+    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '5s', false],
+    ['CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS', '-1', false],
     ['MCP_TOOL_TIMEOUT', '5000', true],
     ['MCP_TOOL_TIMEOUT', '123456789', true],
     ['MCP_TOOL_TIMEOUT', '1234567890', false],
@@ -1253,5 +1268,83 @@ describe('the channel', () => {
     const checked = check({ args: argsWith({ ...settings, [name]: list }) });
     if (passes) expect(checked).not.toThrow();
     else expect(checked).toThrow(new RegExp(name));
+  });
+});
+
+describe("the guard of the live suite's agent", () => {
+  const TOKEN = 'sk-ant-oat01-the-runs-own-token';
+  const OTHER = 'sk-ant-oat01-another-token';
+  const live = agentEnvironment(folders, { kind: 'anthropic', token: TOKEN });
+  const rules = liveVariableRules(TOKEN);
+
+  /** The guard's check of the live recipe with some variables changed, or removed when undefined. */
+  function liveWith(
+    changes: Record<string, string | undefined> = {},
+    launch: Partial<AgentLaunch> = {},
+  ): () => void {
+    const changed = Object.fromEntries(
+      Object.entries({ ...live, ...changes }).filter(([, value]) => value !== undefined),
+    ) as Record<string, string>;
+    const given = {
+      environment: changed,
+      args: argsWith(settings),
+      workFolder: folders.workFolder,
+      root,
+      ...launch,
+    };
+    return () => assertStaysLocal(given, machine, rules);
+  }
+
+  it("lets the live recipe start under the live table, and never under the contract suite's", () => {
+    expect(liveWith()).not.toThrow();
+    expect(() =>
+      assertStaysLocal(
+        { environment: live, args: argsWith(settings), workFolder: folders.workFolder, root },
+        machine,
+      ),
+    ).toThrow(/CLAUDE_CODE_OAUTH_TOKEN/);
+  });
+
+  it.each([
+    ['ANTHROPIC_BASE_URL', 'http://127.0.0.1:4010'],
+    ['ANTHROPIC_BASE_URL', 'https://api.anthropic.com'],
+    ['ANTHROPIC_API_KEY', FAKE_API_KEY],
+    ['CLAUDE_CODE_OAUTH_TOKEN', OTHER],
+    ['CLAUDE_CODE_OAUTH_TOKEN', undefined],
+  ])('refuses %s as %j: only Anthropic, and only by the token given for the run', (name, value) => {
+    expect(liveWith({ [name]: value })).toThrow(new RegExp(name));
+  });
+
+  it("names the variable of a wrong token, never either token's value", () => {
+    let message = '';
+    try {
+      liveWith({ CLAUDE_CODE_OAUTH_TOKEN: OTHER })();
+    } catch (error) {
+      message = String(error);
+    }
+
+    expect(message).toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(message).not.toContain(TOKEN);
+    expect(message).not.toContain(OTHER);
+  });
+
+  it.each(['CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'])(
+    'lets %s set a compaction early as a whole number, under the live table only',
+    (name) => {
+      expect(liveWith({ [name]: '5' })).not.toThrow();
+      expect(liveWith({ [name]: '5%' })).toThrow(new RegExp(name));
+      expect(withVariables({ [name]: '5' })).toThrow(new RegExp(name));
+    },
+  );
+
+  it("checks everything else as the contract suite's guard does", () => {
+    const offTheLoopback = {
+      hooks: { Stop: [{ hooks: [{ type: 'http', url: 'https://example.com/hook' }] }] },
+    };
+    expect(liveWith({}, { args: argsWith(offTheLoopback) })).toThrow(/off the loopback/);
+    expect(liveWith({}, { root: elsewhere })).toThrow(/root/);
+    expect(liveWith({}, { args: [...argsWith(settings), '--plugin-dir', elsewhere] })).toThrow(
+      /--plugin-dir/,
+    );
   });
 });

@@ -6,7 +6,9 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import type { Driver, Launch, LaunchCommand } from '../../src/server/driver.ts';
+import { filesHolding } from '../live/live-harness.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
+import type { AgentApi } from '../support/real-agent/environment.ts';
 import { type RealAgentShim, startRealAgentShim } from '../support/real-agent/shim.ts';
 
 const run = promisify(execFile);
@@ -22,7 +24,9 @@ afterEach(() => {
 });
 
 /** A shim whose program writes the variables it was given to a file, and that file. */
-async function reportingShim(): Promise<{ shim: RealAgentShim; report: string }> {
+async function reportingShim(
+  api: AgentApi = { kind: 'scripted', origin: LOOPBACK },
+): Promise<{ shim: RealAgentShim; report: string }> {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), 'cockpit-shim-test-'));
   made.push(folder);
   const report = join(folder, 'report.json');
@@ -32,7 +36,7 @@ async function reportingShim(): Promise<{ shim: RealAgentShim; report: string }>
     `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(report)}, JSON.stringify(process.env))\n`,
     { mode: 0o700 },
   );
-  const shim = await startRealAgentShim(LOOPBACK, { program });
+  const shim = await startRealAgentShim(api, { program });
   made.push(shim.root);
   return { shim, report };
 }
@@ -135,5 +139,39 @@ describe("the shim passes on what the driver's launch adds", () => {
     const given = await ranAsTheHostWould(command, launch.directory, report);
 
     expect(given).not.toHaveProperty('SERVER_ONLY');
+  });
+});
+
+describe("the live suite's token", () => {
+  const token = 'sk-ant-oat01-given-for-the-run';
+  const live: AgentApi = { kind: 'anthropic', token };
+
+  it('reaches the agent as CLAUDE_CODE_OAUTH_TOKEN from the launch, written in no file of the run', async () => {
+    const { shim, report } = await reportingShim(live);
+    const launch = launchOf(shim, { COCKPIT_LIVE_TOKEN: token });
+    const command = await shim.guarded(claudeCode()).launch(launch);
+    const writtenBefore = filesHolding(shim.root, token);
+
+    const given = await ranAsTheHostWould(command, launch.directory, report);
+
+    expect(writtenBefore).toEqual([]);
+    expect(filesHolding(shim.root, token)).toEqual([]);
+    expect(given.CLAUDE_CODE_OAUTH_TOKEN).toBe(token);
+    expect(given).not.toHaveProperty('COCKPIT_LIVE_TOKEN');
+    expect(given).not.toHaveProperty('ANTHROPIC_BASE_URL');
+    expect(given).not.toHaveProperty('ANTHROPIC_API_KEY');
+  });
+
+  it.each([
+    ['carries no token', {}],
+    ['carries another token', { COCKPIT_LIVE_TOKEN: 'sk-ant-oat01-another' }],
+  ])('refuses a launch that %s, the value named nowhere', async (_title, environment) => {
+    const { shim } = await reportingShim(live);
+
+    const launching = shim.guarded(claudeCode()).launch(launchOf(shim, environment));
+
+    await expect(launching).rejects.toThrow(
+      /^The real agent is not started: the launch does not carry the run's token in COCKPIT_LIVE_TOKEN\.$/,
+    );
   });
 });

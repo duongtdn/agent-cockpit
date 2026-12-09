@@ -592,15 +592,16 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
  * its agent (for Claude Code, its configuration folder, `CLAUDE_CONFIG_DIR`
  * or the home's `.claude`, or the home, `HOME`, itself, that is relative
  * or holds such a character);
- * `unsupported-machine` when the machine is not Linux, or its tmux is
- * missing or too old; `cockpit-locked` when another process of the app runs
- * a cockpit.
+ * `unsupported-machine` when the machine is not Linux, its Node is older
+ * than 22, or its tmux is missing or too old; `cockpit-locked` when
+ * another process of the app runs a cockpit.
  */
 export async function createCockpit<C extends ChannelShape | undefined = ChannelShape | undefined>(
   options: CockpitOptions<C>,
 ): Promise<Cockpit<C>> {
   const checked = await checkCockpitOptions(options);
   checkPlatform(process.platform);
+  checkNode(process.versions.node);
   const host = createTmuxSessionHost({
     appName: checked.name,
     hiddenVariables: checked.hiddenEnv,
@@ -1027,6 +1028,27 @@ export function checkPlatform(platform: NodeJS.Platform): void {
     found: platform,
     required: 'linux',
   });
+}
+
+/** The oldest Node the cockpit runs on, by its major version: the package's `engines`. */
+export const MINIMUM_NODE_MAJOR = 22;
+
+/**
+ * Checks that the machine's Node is one the cockpit runs on: 22 or later,
+ * as the package's `engines` says, which a package manager only warns of.
+ *
+ * @param version - Node's version, as `process.versions.node` gives it.
+ * @throws `CockpitError` `unsupported-machine` (`what: 'node'`) for an
+ * older one, or a version that does not begin with its major number.
+ */
+export function checkNode(version: string): void {
+  const major = /^(\d+)\./.exec(version)?.[1];
+  if (major !== undefined && Number(major) >= MINIMUM_NODE_MAJOR) return;
+  throw new CockpitError(
+    'unsupported-machine',
+    `The cockpit needs Node ${MINIMUM_NODE_MAJOR} or later; this machine has ${version}.`,
+    { what: 'node', found: version, required: `${MINIMUM_NODE_MAJOR} or later` },
+  );
 }
 
 /**

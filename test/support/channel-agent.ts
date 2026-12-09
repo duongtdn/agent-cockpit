@@ -49,7 +49,36 @@ export interface AgentChannel {
 }
 
 /** The configuration's timeout, as the driver writes it: 30 days. */
-const THIRTY_DAYS_MS = 2_592_000_000;
+export const THIRTY_DAYS_MS = 2_592_000_000;
+
+/**
+ * Writes an MCP configuration of one server as the driver writes the
+ * channel's (`http`, at a receiver's `/channel`, its bearer token, its
+ * timeout or none) in the run's root, read-only, and gives the options a
+ * launch adds: the configuration, and only its servers.
+ *
+ * @param root - The run's root.
+ * @param name - The server's name: the agent's tools are `mcp__<name>__<tool>`.
+ * @param server - The receiver's address, the token, and the timeout, `'none'` for no field.
+ */
+export function channelLaunchOptions(
+  root: string,
+  name: string,
+  server: { readonly address: string; readonly token: string; readonly timeout: number | 'none' },
+): string[] {
+  const folder = join(root, 'state');
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, `mcp-${randomUUID()}.json`);
+  const configuration = {
+    type: 'http',
+    url: `${server.address}/channel`,
+    headers: { Authorization: `Bearer ${server.token}` },
+    ...(server.timeout === 'none' ? {} : { timeout: server.timeout }),
+  };
+  writeFileSync(file, JSON.stringify({ mcpServers: { [name]: configuration } }));
+  chmodSync(file, 0o400);
+  return ['--mcp-config', file, '--strict-mcp-config'];
+}
 
 /**
  * Serves {@link HOUSE} on the receiver and writes its MCP configuration in
@@ -78,29 +107,16 @@ export function channelOnReceiver(hooks: HookReceiver, root: string, name = 'hou
   hooks.serveChannel(
     (request, response) => void logged(request, response, log, server, hooks.received.length),
   );
-  const folder = join(root, 'state');
-  mkdirSync(folder, { recursive: true });
-  const file = join(folder, `mcp-${randomUUID()}.json`);
-  writeFileSync(
-    file,
-    JSON.stringify({
-      mcpServers: {
-        [name]: {
-          type: 'http',
-          url: `${hooks.address}/channel`,
-          headers: { Authorization: `Bearer ${token}` },
-          timeout: THIRTY_DAYS_MS,
-        },
-      },
-    }),
-  );
-  chmodSync(file, 0o400);
   return {
     server,
     name,
     told,
     log,
-    launchOptions: ['--mcp-config', file, '--strict-mcp-config'],
+    launchOptions: channelLaunchOptions(root, name, {
+      address: hooks.address,
+      token,
+      timeout: THIRTY_DAYS_MS,
+    }),
     calls: () => log.filter((entry) => entry.method === 'tools/call'),
   };
 }
