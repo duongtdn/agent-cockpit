@@ -64,4 +64,18 @@ describe("the driver's tested range", () => {
     expect(standingOf(pinned, TESTED_RANGE)).toBe('tested');
     expect(claudeCode().testedRange).toEqual(TESTED_RANGE);
   });
+
+  it('is the range docs/machines.md states', () => {
+    // Every release writes the range anew; its one sentence in the document must follow.
+    const text = readFileSync(new URL('../../docs/machines.md', import.meta.url), 'utf8');
+    const stated = [
+      ...text
+        .replace(/\s+/g, ' ')
+        .matchAll(
+          /The Claude Code driver's tested range is (\d+\.\d+\.\d+\S*) to (\d+\.\d+\.\d+\S*?)\.(?:\s|$)/g,
+        ),
+    ].map(([, oldest, newest]) => ({ oldest, newest }));
+
+    expect(stated).toEqual([TESTED_RANGE]);
+  });
 });

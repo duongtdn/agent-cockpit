@@ -8,34 +8,51 @@ steers its sessions, and gives the app a framework-free client and, when the app
 wants one, a live terminal mounted in its page. It ships no web UI of its own.
 It works through drivers; Claude Code is the first.
 
-**Status:** a first path works, end to end: an app creates and mounts a
-cockpit, draws a launcher form from its jobs' descriptions and choices,
-runs, sends to, opens and starts over its units of work (each key's
-conversation resumed in every state, its record kept across restarts, the
-person's half-typed draft kept when a prompt is typed), follows the
-sessions live, and mounts a session's terminal in its page. Access is built: the cockpit serves
-the loopback by default, with a token from the app's link, and the app may
-open it beyond the machine with its own `authorize`; every session's
-settings keep the agent from the cockpit's files, the app's port and the
-files the cockpit can name that would start code at its next launch. The Claude Code driver is complete: its options
-(mode, rules, model, plugin, sources of settings, the sandbox), a job's
-own driver part, the agent's version checked before each launch, start-up
-dialogs, failed turns, background tasks and compaction. The app
-interrupts, ends and removes its units of work, and idle sessions end
-after a timeout. The agent's asks reach the app — its permissions, its
-questions, its plans to approve and its MCP servers' input requests,
-several at once and a background task's too: followed on its server or
-its page, answered there or in the terminal, the first answer winning,
-"Allow for the session" never wider than the call, a form's values
-checked against it, a task's ask held for the app until a terminal
-attaches. The app's channel reaches the agent as tools of the cockpit's
-own MCP server: notices the app is told of, requests the agent waits on
-until the app answers, settled by an interrupt or the session's end, a
-denied channel reported on the session. What each session does is told as
-events an app follows live, from its server or its page, across a dropped
-connection, and read back from the agent's own record as history. The
-app's server calls the agent once, headless, for text or an object its
-schema checks, with no session (a one-shot call).
+## What it does
+
+- **[Jobs](docs/guide.md#jobs)**: the app declares what the agent can be
+  asked to do; its page draws a launcher form from each job's description
+  and choices.
+- **[Units of work](docs/guide.md#units-of-work)**: a run, a send, an open
+  or a fresh start of a key's session, its conversation resumed in every
+  state, its record kept across restarts, the person's half-typed draft
+  kept when a prompt is typed ([run, send and open](docs/guide.md#run-send-and-open)).
+- **[Sessions and their states](docs/guide.md#sessions-and-their-five-states)**,
+  followed live from the app's server or its page; the app
+  [interrupts, ends and removes](docs/guide.md#interrupt-end-and-remove)
+  them, and idle sessions end after a timeout.
+- **[The terminal](docs/guide.md#the-terminal)**: the agent's real TUI,
+  mounted in the app's page.
+- **[Asks](docs/guide.md#asks)**: the agent's permissions, questions, plans
+  to approve and its MCP servers' input requests, several at once and a
+  background task's too, followed on the app's server or its page and
+  answered there or in the terminal, the first answer winning; "Allow for
+  the session" is never wider than the call, a form's values are checked
+  against it, and a task's ask is held for the app until a terminal
+  attaches.
+- **[The channel](docs/guide.md#the-channel)**: the app's messages reach
+  the agent as tools of the cockpit's own MCP server: notices the app is
+  told of, and requests the agent waits on until the app answers, settled
+  by an interrupt or the session's end; a denied channel is reported on
+  the session.
+- **[The activity stream](docs/guide.md#the-activity-stream)**: what each
+  session does, as events an app follows live from its server or its page,
+  across a dropped connection, and read back from the agent's own record
+  as history.
+- **[The one-shot call](docs/guide.md#the-one-shot-call)**: the app's server
+  calls the agent once, headless, for text or an object its schema checks,
+  with no session.
+- **Access and confinement**: the cockpit serves the loopback by default,
+  with a token from the app's link, and the app may open it beyond the
+  machine with its own `authorize` ([security](docs/security.md)); every
+  session's settings keep the agent from the cockpit's files, the app's
+  port and the files the cockpit can name that would start code at its
+  next launch.
+- **[The Claude Code driver](docs/guide.md#the-claude-code-driver)**: its
+  options (mode, rules, model, plugin, sources of settings, the sandbox), a
+  job's own driver part, the agent's version checked before each launch,
+  start-up dialogs, failed turns, background tasks and compaction.
+
 Nothing is published to npm so far.
 
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"
@@ -45,34 +62,169 @@ names the agent the first driver drives.
 
 - Linux (WSL2 included), with tmux 3.2a or later.
 - Node 22 or later.
+- A C/C++ toolchain, `make` and Python 3, to compile `node-pty` as it is
+  installed.
 - The coding agent, installed and logged in: Claude Code for the first
-  driver, at a version within its tested range (2.1.332 for now) or newer.
+  driver, at a version within its tested range
+  ([docs/machines.md](docs/machines.md#the-agents-tested-range)) or newer.
 - For the agent's sandbox, which the person turns on in their own settings
   or the app asks for: `bubblewrap` and `socat`, and user namespaces.
 
-[docs/machines.md](docs/machines.md) has the details.
+[docs/machines.md](docs/machines.md) has the details, and how to check each.
 
 ## Installing
 
 Not possible yet: nothing is published. Once it is:
 
 ```sh
-npm install @duongtdn/agent-cockpit zod
+npm install @duongtdn/agent-cockpit zod fastify
 ```
 
 zod 4 is a peer dependency; Fastify is an optional one, for apps that mount
-the cockpit with the Fastify adapter.
-
-On Linux, `node-pty` compiles when it is installed: the machine needs a C/C++
-toolchain, `make` and Python 3. With pnpm, allow its build script
+the cockpit with the Fastify adapter, as the page below does. npm compiles
+`node-pty` as it installs; with pnpm, allow its build script
 (`pnpm approve-builds`). [docs/machines.md](docs/machines.md#installing-on-linux)
 has the details.
 
 ## A first working page
 
-[docs/guide.md](docs/guide.md#getting-started) shows the server (Fastify, or
-a plain `node:http` server), the page and the link.
-[examples/jobs-console](examples/jobs-console/DEMO.md) is one, whole: a
+Three files in an empty folder, with the packages above installed and
+`"type": "module"` in its `package.json`: a server that mounts the cockpit
+and offers one job, a page that runs it and shows the session's state and
+its terminal.
+
+`server.js`:
+
+```js
+import { readdir, readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createCockpit } from '@duongtdn/agent-cockpit';
+import { claudeCode } from '@duongtdn/agent-cockpit/claude-code';
+import { cockpitFastify } from '@duongtdn/agent-cockpit/fastify';
+import Fastify from 'fastify';
+import { z } from 'zod';
+
+const cockpit = await createCockpit({
+  name: 'first-page',
+  directory: process.cwd(), // where the agent works
+  driver: claudeCode(),
+  jobs: [
+    {
+      id: 'hello',
+      title: 'Say hello',
+      args: z.object({}),
+      key: () => 'hello',
+      prompt: () => 'Say hello, and say in one sentence what this folder holds.',
+    },
+  ],
+});
+
+// The page's files, and the browser modules it imports, as the packages built them.
+const here = import.meta.dirname;
+const built = dirname(
+  dirname(fileURLToPath(import.meta.resolve('@duongtdn/agent-cockpit/client'))),
+);
+const fromCockpit = createRequire(import.meta.resolve('@duongtdn/agent-cockpit/terminal'));
+const packageOf = (name) => dirname(fromCockpit.resolve(`${name}/package.json`));
+const files = new Map([
+  ['/', join(here, 'index.html')],
+  ['/page.js', join(here, 'page.js')],
+  ['/modules/xterm/xterm.css', join(packageOf('@xterm/xterm'), 'css', 'xterm.css')],
+  ['/modules/xterm/xterm.mjs', join(packageOf('@xterm/xterm'), 'lib', 'xterm.mjs')],
+  ['/modules/addon-fit/addon-fit.mjs', join(packageOf('@xterm/addon-fit'), 'lib', 'addon-fit.mjs')],
+]);
+for (const folder of ['client', 'terminal', 'shared']) {
+  for (const file of await readdir(join(built, folder))) {
+    if (file.endsWith('.js'))
+      files.set(`/modules/agent-cockpit/${folder}/${file}`, join(built, folder, file));
+  }
+}
+const types = {
+  '.html': 'text/html',
+  '.css': 'text/css',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+};
+
+const app = Fastify();
+await app.register(cockpitFastify(cockpit), { prefix: '/cockpit' });
+for (const [path, file] of files) {
+  app.get(path, async (_request, reply) =>
+    reply.type(types[extname(file)]).send(await readFile(file)),
+  );
+}
+await app.listen({ host: '127.0.0.1', port: 4310 });
+console.log(`Open ${cockpit.link('http://127.0.0.1:4310/')}`);
+
+process.once('SIGINT', async () => {
+  await cockpit.close(); // first: it closes the page's WebSockets; the sessions go on in tmux
+  await app.close();
+});
+```
+
+`index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>A first page</title>
+    <link rel="stylesheet" href="/modules/xterm/xterm.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "@duongtdn/agent-cockpit/client": "/modules/agent-cockpit/client/index.js",
+          "@duongtdn/agent-cockpit/terminal": "/modules/agent-cockpit/terminal/index.js",
+          "@xterm/xterm": "/modules/xterm/xterm.mjs",
+          "@xterm/addon-fit": "/modules/addon-fit/addon-fit.mjs"
+        }
+      }
+    </script>
+    <script type="module" src="/page.js"></script>
+  </head>
+  <body>
+    <button id="run" type="button">Say hello</button>
+    <p id="state">Connecting…</p>
+    <div id="terminal" style="height: 24rem"></div>
+  </body>
+</html>
+```
+
+`page.js`:
+
+```js
+import { createCockpitClient } from '@duongtdn/agent-cockpit/client';
+import { mountTerminal } from '@duongtdn/agent-cockpit/terminal';
+
+const client = createCockpitClient({ baseUrl: '/cockpit' }); // takes the token from the link
+const state = document.getElementById('state');
+let terminal;
+
+client.on('error', (error) => {
+  state.textContent = `Not connected (${error.code}): open the link the server printed.`;
+});
+client.sessions.follow((sessions) => {
+  const session = sessions.find(({ key }) => key === 'hello');
+  state.textContent = session === undefined ? 'No session yet.' : `hello: ${session.state}`;
+});
+
+document.getElementById('run').addEventListener('click', async () => {
+  await client.run('hello', {});
+  terminal ??= mountTerminal(document.getElementById('terminal'), 'hello', { baseUrl: '/cockpit' });
+});
+```
+
+Run `node server.js` in that folder and open the link it prints. Press
+_Say hello_: the state goes from `busy` to `idle`, and the terminal shows
+the agent's own TUI with its answer; type in it as in any terminal. Stop
+the server with Ctrl+C: the session goes on in tmux.
+
+[docs/guide.md](docs/guide.md#getting-started) says what each line does,
+and shows the server on a plain `node:http` server.
+[examples/jobs-console](examples/jobs-console/DEMO.md) is a whole app: a
 Fastify app that mounts the cockpit, offers four jobs and prints its link,
 and a page in plain JavaScript that draws a launcher form for each job,
 runs, opens and starts afresh, follows the sessions and mounts a terminal.
@@ -103,14 +255,17 @@ route sends as a prompt that resumes the session.
   opening beyond loopback, the token, answering asks, what the agent is kept
   from in each
   permission mode, and what an app must do.
-- [docs/machines.md](docs/machines.md) — supported platforms and versions.
+- [docs/machines.md](docs/machines.md) — supported platforms and versions,
+  the agent's tested range, and how a release sets it.
 - [CHANGELOG.md](CHANGELOG.md) — what changed, release by release.
 
 ## Working on the cockpit
 
 ```sh
 pnpm install
-pnpm check    # typecheck, lint, tests, build, and what npm would pack
+pnpm check      # typecheck, lint, tests, build, and what npm would pack
+pnpm check:ci   # the same in containers made like CI's, on Node 22 and 24: before a push
+COCKPIT_LIVE_TOKEN=<token> pnpm test:live   # the live suite, on the real model: by hand only
 ```
 
 The tests need tmux 3.2a or later and Node 22.18 or later. Some run the real

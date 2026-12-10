@@ -689,9 +689,11 @@ compare the documented exports and error codes with the code.
 - `CHANGELOG.md` keeps an "Unreleased" section current.
 - A release is the maintainer's act: they push a `vX.Y.Z` tag, and CI
   publishes with provenance. Never publish to npm or push a `v…` tag
-  otherwise. The maintainer's steps: set `package.json`'s version; turn
-  `CHANGELOG.md`'s "Unreleased" into `## X.Y.Z - YYYY-MM-DD`, with
-  something in it; bring `main` to that commit as above; tag it
+  otherwise. The maintainer's steps: set `package.json`'s version; write
+  the agent's tested range as `docs/machines.md` says ("How a release
+  sets the range": read from the green nightly run on the commit `main` is
+  on); turn `CHANGELOG.md`'s "Unreleased" into `## X.Y.Z - YYYY-MM-DD`,
+  with something in it; bring `main` to that commit as above; tag it
   `vX.Y.Z` and push the tag. `.github/workflows/release.yml`, which only
   that tag starts, checks the tag (`ci/release-checks.ts`: the tag is `v`
   and the version, the changelog has the version's section, the commit is

@@ -4,7 +4,8 @@ Where the cockpit runs, and with which versions.
 
 **Status:** nothing is released yet. The requirements below are what this
 version checks and is tested on, the agent's tested range included; each
-release will state the platforms and versions it was tested on.
+release will state the platforms and versions it was tested on, in its
+section of [CHANGELOG.md](../CHANGELOG.md).
 
 ## Supported platforms
 
@@ -19,6 +20,14 @@ with `unsupported-machine` (`what: 'platform'`).
   manager only warns of; `createCockpit` checks it, after the platform and
   before tmux, and rejects an older Node with `unsupported-machine`
   (`what: 'node'`, `found` the version, `required: '22 or later'`).
+
+To check a machine:
+
+```sh
+uname -s          # Linux
+node --version    # v22.0.0 or later, such as v24.11.0
+tmux -V           # tmux 3.2a or later
+```
 
 The tmux version is read from `tmux -V`. A release counts from 3.2a on (3.2
 itself is too old); a release candidate (`3.3-rc`) or a development build
@@ -155,8 +164,12 @@ on these programs, on CI too.
 ## The agent's tested range
 
 The range of agent versions each driver was tested on: its contract tests
-ran on them. The Claude Code driver's is 2.1.332 to 2.1.332, the version
-its tests are pinned to; `cockpit.status().testedRange` gives it.
+ran on them. The Claude Code driver's tested range is 2.1.332 to 2.1.332.
+Its oldest end is the version the contract tests are pinned to; its newest
+is the newest release of the agent that passed them beside it, in one green
+nightly run on the release's code. A version between the two counts as
+tested, whether or not a run met it. `cockpit.status().testedRange` gives
+the range; until a first release, it holds the pinned version alone.
 
 The driver reads the version of the agent each launch would run: the first
 executable `claude` on the launch's `PATH`, asked `claude --version`
@@ -165,6 +178,78 @@ its configuration lacks). It asks once per executable, known by its real path an
 of change, so an update of the agent is read anew at the next launch.
 `createCockpit` reads it too, for `status()`; an agent missing then is no
 failure, since no session runs yet.
+
+### How a release sets the range
+
+Each release writes its range anew, from the repository's nightly run. That
+run (`.github/workflows/nightly.yml`) runs the contract suite twice, on the
+pinned agent and on the newest release on npm (`latest`), and keeps each
+one's results as an artifact, `contract-pinned-claude-code-<version>` and
+`contract-newest-claude-code-<version>`, each holding a `contract.json`.
+The run is green when both passed every row. The maintainer, cutting a
+release:
+
+1. Brings `main`, by fast-forward, to the commit of `next` the release is
+   cut from. The release's own commit follows it and changes only the
+   version, the changelog and the range; the rest of the release is
+   [CLAUDE.md](../CLAUDE.md#commits-and-releases)'s steps.
+2. Finds the green nightly run on that commit:
+
+   ```sh
+   gh run list -R duongtdn/agent-cockpit -w nightly.yml -s success \
+     -b main -c "$(git rev-parse main)" -L 1
+   ```
+
+   An empty list means no green run on that commit. If no run reached it
+   at all, run one, once, and wait for it (about 40 minutes):
+   `gh workflow run nightly.yml -R duongtdn/agent-cockpit --ref main`. A run
+   on that commit that is red is not run again: no range is written, and
+   the release waits. While npm's `latest` fails a row, no run is green, and
+   whether to follow that version before releasing, or how else to release,
+   is the maintainer's decision, not this procedure's.
+3. Downloads both results of that run:
+
+   ```sh
+   gh run download <run id> -R duongtdn/agent-cockpit -p 'contract-*' -D nightly
+   ```
+
+4. Reads them:
+
+   ```sh
+   node -e '
+   const { readdirSync, readFileSync } = require("node:fs");
+   const folder = process.argv[1];
+   for (const name of readdirSync(folder).sort()) {
+     const run = JSON.parse(readFileSync(`${folder}/${name}/contract.json`, "utf8"));
+     const failed = run.behaviors.filter((row) => row.result === "fail").map((row) => row.number);
+     const green = failed.length === 0 && run.otherFailures.length === 0;
+     console.log(`${name}: ${run.agentVersion}, ${run.behaviors.length} rows,`,
+       green ? "green" : `NOT green (failed rows: ${failed.join(", ") || "none"}; other failures: ${run.otherFailures.length})`);
+   }' nightly
+   ```
+
+   It prints one line per agent, such as
+   `contract-pinned-claude-code-2.1.332: 2.1.332, 353 rows, green`. Both
+   must say `green`; if either does not, the run is not green and the
+   release waits.
+5. Writes the range in the release's own commit:
+   `src/claude-code/tested-range.ts`'s `oldest` is the pinned agent's
+   version and its `newest` the newest agent's, each as its line printed;
+   this section's sentence, "The Claude Code driver's tested range is … to
+   …", says the same (a unit test fails while the two differ); and the
+   release's section of `CHANGELOG.md` names the range.
+6. Runs the live suite, by hand, on the real model, with a token from
+   `claude setup-token`:
+
+   ```sh
+   COCKPIT_LIVE_TOKEN=<token> pnpm test:live
+   ```
+
+   It runs the pinned agent. A failure there stops the release; it does
+   not change the range.
+
+A version outside the range is never written into it by hand: a range
+claims only versions the release's own code passed on.
 
 ## Outside the tested range
 
@@ -177,7 +262,8 @@ failure, since no session runs yet.
   `cockpit.on('untested-version', handler)` tells the app the first time a
   launch runs such a version, once per version, and `status()` says
   `tested: false`. What the driver relies on was not tested on that
-  version.
+  version. A newer version becomes tested only at a release, as
+  [How a release sets the range](#how-a-release-sets-the-range) says.
 - **An agent that cannot be run**: one that fails `claude --version`, hangs
   on it for 10 seconds, or prints no version, is refused with
   `agent-not-found` too, its message saying why and its `cause` holding
