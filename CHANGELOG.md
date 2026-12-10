@@ -6,7 +6,13 @@ may break.
 
 ## Unreleased
 
-Nothing is published yet.
+Nothing yet.
+
+## 0.1.0 - 2026-12-10
+
+The first release. The Claude Code driver's tested range is 2.1.337 to
+2.1.337: an older agent is refused (`agent-too-old`), a newer one runs
+with the `untested-version` notice.
 
 ### Added
 
