@@ -363,7 +363,6 @@ it.each([
   ['a typed tab', 'plain', (session: AgentSession) => session.type('a\tb'), 'ab'],
 ] as const)(
   '65 — Into an empty box, %s: the prompt arrives %s (a write over some 800 characters, burst or bracketed, is taken as a paste and wrapped in <pasted_content>; a smaller one arrives plain; a typed tab is dropped)',
-  { tags: ['agent'] },
   async (_title, kind, write, text) => {
     const { agent, session } = await agentAtItsBox();
     agent.api.script(turn('Taken.'));
@@ -389,7 +388,6 @@ it.each([
   ['/help', 'the command menu', { sign: '❯', text: '/help' }],
 ] as const)(
   '66 — Into an empty box, %j turns it to %s: a leading ! is shell mode, a leading space prevents it, a leading / is a command',
-  { tags: ['agent'] },
   async (typed, _title, box) => {
     const { session } = await agentAtItsBox();
 
@@ -404,9 +402,7 @@ it.each([
   },
 );
 
-it('67 — Ctrl+U kills one line, then its line break; successive kills are one kill-ring entry, which Ctrl+Y restores; Down on the last line does nothing', {
-  tags: ['agent'],
-}, async () => {
+it('67 — Ctrl+U kills one line, then its line break; successive kills are one kill-ring entry, which Ctrl+Y restores; Down on the last line does nothing', async () => {
   const { session } = await agentAtItsBox();
   await typeDraft(session, 'one\ntwo\nthree');
   const after = async (key: string, text: string) => {

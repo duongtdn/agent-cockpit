@@ -472,17 +472,22 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   `/channel` path, as the channel's runtime is, each call held until the
   test answers it, sends its headers or progress, or ends its connection.
   Beside them, agent rows hold the rest of the behaviors: `permissions`
-  9–11, 26 and 45 (a session's allow then deny, Yes by Enter while the
-  hook is held, a plain No and Esc, the interrupt reply, a hook's own
-  timeout), `questions-and-plans` 12–13, `ending` 31 and 33, `starting`
-  38 (`--resume` from another folder) and `several-and-task-asks` 61 (one
-  Esc closing three held asks), `typing` 65–67 (the box's paste, shell
-  mode and kill ring).
+  9–11 (a session's allow then deny, Yes by Enter while the hook is held,
+  a plain No and Esc), `questions-and-plans` 12–13, `ending` 31 and 33,
+  `starting` 38 (`--resume` from another folder) and
+  `several-and-task-asks` 61 (one Esc closing three held asks). Rows that
+  start the agent alone but run the cockpit's code are not tagged:
+  `permission-replies` 26 and 45 (the driver's interrupt reply, the
+  hook's timeout its settings write) and `typing` 65–67 (the box's paste,
+  shell mode and kill ring, read by the driver's reader of the box).
 - **The rows of the pinned agent alone are tagged `agent`** (a file's
   `@module-tag agent`, or a test's `{ tags: ['agent'] }`): a row that
   starts the agent with `startContractAgent()` and runs no code of the
-  cockpit's. They state what the pinned agent does, which only a change of
-  the pin can change: they prove nothing of a commit's code, so CI's gate
+  cockpit's: a row whose assertion goes through the driver's code (its
+  screen reader, a reply or a setting it writes) is not one, and an agent
+  row waits on what the agent itself shows (its screen's text, a hook).
+  They state what the pinned agent does, which only a change of the pin
+  can change: they prove nothing of a commit's code, so CI's gate
   leaves them out, and `pnpm check` and `pnpm check:ci` run them before
   every push and on the commit that moves the pin. A row that drives the
   cockpit (`startContractCockpit()`) is never tagged.

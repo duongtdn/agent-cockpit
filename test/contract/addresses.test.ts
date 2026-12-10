@@ -6,7 +6,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { readScreen } from '../../src/claude-code/screen-reading.ts';
 import type { AgentSession } from '../support/agent-session.ts';
 import { cameTrue } from '../support/eventually.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
@@ -66,11 +65,15 @@ async function anotherReceiver(port?: number): Promise<HookReceiver> {
   return receiver;
 }
 
-/** Waits until the session shows its input box, as a session whose hooks go nowhere tells nothing else. */
+/** The footer of the agent's idle, empty input box, in its default mode. */
+const IDLE_FOOTER = '? for shortcuts';
+
+/**
+ * Waits until the session shows its idle, empty box, by the agent's own
+ * footer: a session whose hooks go nowhere tells nothing else.
+ */
 function untilReady(agent: ContractAgent, session: AgentSession): Promise<void> {
-  return agent.eventually(async () =>
-    expect(readScreen(await session.screen())).toEqual({ shows: 'input-box' }),
-  );
+  return agent.eventually(async () => expect(await session.screen()).toContain(IDLE_FOOTER));
 }
 
 /**
