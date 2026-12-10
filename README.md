@@ -268,8 +268,8 @@ route sends as a prompt that resumes the session.
 
 ```sh
 pnpm install
-pnpm check      # typecheck, lint, tests, build, and what npm would pack
-pnpm check:ci   # the same in containers made like CI's, on Node 22 and 24: before a push
+pnpm check      # the whole regression: typecheck, lint, tests, build, pack; before a push
+pnpm test:smoke # CI's sanity check: the main journeys once each
 COCKPIT_LIVE_TOKEN=<token> pnpm test:live   # the live suite, on the real model: by hand only
 ```
 

@@ -1,16 +1,21 @@
-# The contract suite, every night, on the agent's newest release beside the pinned one: what a new
-# release of Claude Code changed in the behaviors the driver relies on, known within a day.
+# The contract suite on the agent's newest release beside the pinned one: what a new release of
+# Claude Code changed in the behaviors the driver relies on, known within a day of it.
 #
-# The newest release is the version npm's `latest` tag names, installed over the pin for the run
-# only: nothing of the run is committed or pushed, and its token can read the code and write
-# issues, nothing more. Both runs take every contract row, the `slow` ones too, on the same commit.
-# Beside them, the pinned agent runs the integration tests and every contract row on the machine
-# of the oldest tmux the cockpit supports (`ci/check.ts --machine minimum`: Ubuntu 22.04's tmux
-# 3.2a, in a container), which no runner gives: a release states the machines its tests ran on.
+# Every night it looks at the version npm's `latest` tag names, and runs only when no run tested
+# that version yet (no artifact `contract-newest-claude-code-<version>` is kept): a night with no
+# new release runs nothing, so the same code is not run again for nothing. Run by hand
+# (`gh workflow run nightly.yml`), it runs whatever the version: a release is cut from such a run.
+#
+# The newest release is installed over the pin for the run only: nothing of the run is committed
+# or pushed, and its token can read the code and write issues, nothing more. Both runs take every
+# contract row, the `slow` ones too, on the same commit. Beside them, the pinned agent runs the
+# integration tests and every contract row on the machine of the oldest tmux the cockpit supports
+# (`ci/check.ts --machine minimum`: Ubuntu 22.04's tmux 3.2a, in a container), which no runner
+# gives: a release states the machines its tests ran on.
 #
 # Every run, green or red, keeps each agent's results as an artifact named with its version
-# (`contract-newest-claude-code-<version>`): a release reads its tested range from the latest
-# green run's, and its machines. A run with a row failed, or one that left no results, opens an
+# (`contract-newest-claude-code-<version>`): a release reads its tested range from the green run
+# on its commit, and its machines. A run with a row failed, or one that left no results, opens an
 # issue named with the newest version (or comments on the one open already), each failed row
 # under what the pinned run says of it: changed with the newest release, failing on the pinned
 # agent too, failing on the pinned agent alone, or failing on the minimum machine alone.
@@ -35,21 +40,37 @@ jobs:
     outputs:
       pinned: ${{ steps.read.outputs.pinned }}
       newest: ${{ steps.read.outputs.newest }}
+      run: ${{ steps.read.outputs.run }}
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: read
-        name: Read the pinned agent and the newest release
+        name: Read the pinned agent and the newest release, and whether to run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           pinned="$(node -p "require('./package.json').devDependencies['@anthropic-ai/claude-code']")"
           newest="$(npm view @anthropic-ai/claude-code@latest version)"
           echo "pinned $pinned, newest $newest"
           echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
           echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            tested="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=contract-newest-claude-code-$newest" --jq "[.artifacts[] | select(.expired | not)] | length")"
+            if [ "$tested" != 0 ]; then
+              echo "$newest was tested already: nothing to run."
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   contract:
     needs: versions
+    if: needs.versions.outputs.run == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 75
     # The tests' bounds are measured on a fast machine; this runner is slower, as on CI.
@@ -97,6 +118,7 @@ jobs:
 
   minimum:
     needs: versions
+    if: needs.versions.outputs.run == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:
@@ -133,7 +155,7 @@ jobs:
 
   report:
     needs: [versions, contract, minimum]
-    if: always() && needs.versions.result == 'success'
+    if: always() && needs.versions.result == 'success' && needs.versions.outputs.run == 'true'
     runs-on: ubuntu-26.04
     permissions:
       contents: read

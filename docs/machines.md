@@ -187,7 +187,8 @@ failure, since no session runs yet.
 ### How a release sets the range
 
 Each release writes its range anew, from the repository's nightly run. That
-run (`.github/workflows/nightly.yml`) runs the contract suite on the pinned
+run (`.github/workflows/nightly.yml`; by itself only on a night npm's
+`latest` is a version not tested yet, by hand whenever asked) runs the contract suite on the pinned
 agent and on the newest release on npm (`latest`), on CI's runner, and the
 pinned agent's integration tests and contract suite on the machine of the
 oldest tmux the cockpit supports (`node ci/check.ts --machine minimum`:
@@ -210,8 +211,9 @@ release with the GitHub CLI (`gh`) logged in:
      -b main -c "$(git rev-parse main)" -L 1
    ```
 
-   An empty list means no green run on that commit. If no run reached it
-   at all, run one, once, and wait for it (about half an hour):
+   An empty list means no green run on that commit. A night runs only
+   when npm's `latest` is a version not tested yet, so a release usually
+   runs its own, once, and waits for it (about half an hour):
    `gh workflow run nightly.yml -R duongtdn/agent-cockpit --ref main`. A run
    on that commit that is red is not run again: no range is written, and
    the release waits. While npm's `latest` fails a row, no run is green, and

@@ -25,6 +25,8 @@ test/
   unit/         no process, no terminal
   integration/  real tmux; the fake agent, the test doubles' own tests
   contract/     the real agent against the scripted API (below)
+  smoke/        CI's sanity check: the main journeys once each, on the
+                contract suite's harness
   pack/         what `npm pack` would ship
   support/      fake-api/ (a scripted Messages API), fake-agent/ (a program
                 run in place of Claude Code that fires recorded hooks),
@@ -54,23 +56,30 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
 
 - `pnpm check` — typecheck, lint, unit, integration and contract tests,
   build, `npm pack --dry-run`, the end-to-end tests: the whole regression,
-  run here. Green before every commit that ends a piece of work. CI runs
-  the same steps as a gate on critical failures, lighter: the contract
-  suite on one Node only (Node 24; Node 22 runs the unit and integration
-  suites), and without the rows tagged `agent` (below).
+  run here. Green before every commit that ends a piece of work and before
+  every push.
+- CI (`.github/workflows/ci.yml`, every push) is a sanity check, not the
+  regression: typecheck, lint, the unit suite, build and pack on Node 22
+  and 24, and `pnpm test:smoke` on Node 24: `test/smoke/`, the main
+  journeys once each (a job run, sent to, ended and resumed; a permission
+  ask the app allows; a one-shot call with a schema), on the pinned agent
+  against the scripted API, one at a time. It must be fast and stable: a
+  test there waits only for what the cockpit reports and sets nothing on
+  the agent's timing. A test that fails now and then on the same code is
+  taken out of it, not run again.
 - `pnpm check:ci` — the same, then the contract suite again, in a container
   made like CI's runner (`ci/Dockerfile`: its Ubuntu and tmux, Node 22 and
   Node 24 side by side, the agent's sandbox, Playwright's Chromium), each
-  Node on 2 CPUs of its own at `COCKPIT_TEST_SLOWNESS=2`, as CI runs: this
-  machine is much faster than CI's runner and runs another tmux and one
-  Node, so green here says little about CI. Green before every push. Each
+  Node on 2 CPUs of its own at `COCKPIT_TEST_SLOWNESS=2`. Each
   run's output, contract results and failed tests' timelines are kept in
   `test-results/ci/node<major>/`. `--machine minimum` runs on the machine
   of the oldest tmux the cockpit supports in place of the runner's (Ubuntu
   22.04, tmux 3.2a; its results in `test-results/ci/minimum-node<major>/`,
   its package store a volume of its own); `--node <major>` runs one Node;
   `--command '<shell>'` runs that on the same machine instead (a row run
-  again and again); `CHECK_CI_CPUS` sets the CPUs of each run.
+  again and again); `CHECK_CI_CPUS` sets the CPUs of each run. It is a
+  tool, not a gate: for a failure seen on CI's runner or the minimum
+  machine alone.
 - `pnpm test:coverage` — the unit and integration tests in one run, then
   the contract suite alone, each keeping its coverage
   (`test-results/coverage-runs/`), then the gate on their sum: 90% of the
@@ -79,11 +88,9 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   no test is written at a level that does not own its criterion only to
   raise the number. The contract run leaves out the rows tagged `slow`
   (`--tags-filter='!slow'`, below), which `pnpm test:contract` and
-  `pnpm check:ci`'s second run take. `pnpm test:coverage:gate`, CI's, is
-  the same runs with the contract rows tagged `agent` left out
-  (`--tags-filter='!agent'`) in place of that filter: each script carries
-  one filter expression of its own, written whole.
-- `pnpm test` (unit, quick), `pnpm test:integration` (real tmux),
+  `pnpm check:ci`'s second run take.
+- `pnpm test` (unit, quick), `pnpm test:smoke` (CI's journeys),
+  `pnpm test:integration` (real tmux),
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
   `pnpm test:e2e` (both after a build).
 - `pnpm test:live` runs the live suite (`test/live/`): the real model, by
@@ -127,7 +134,9 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   composite action, `.github/actions/prepare-machine`, which CI and the
   nightly run both use.
 - The nightly run (`.github/workflows/nightly.yml`, every night at 04:23 UTC
-  on `main`, or by hand: `gh workflow run nightly.yml --ref <branch>`) runs
+  on `main` when npm's `latest` is a version no kept artifact tested yet,
+  else nothing; or by hand, whatever the version: `gh workflow run
+  nightly.yml --ref <branch>`) runs
   the contract suite, every row, on the pinned agent and, beside it, on the
   version npm's `latest` tag names, installed over the pin for the run
   only: it never commits or pushes. Beside them, the pinned agent runs the
@@ -497,9 +506,8 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   screen reader, a reply or a setting it writes) is not one, and an agent
   row waits on what the agent itself shows (its screen's text, a hook).
   They state what the pinned agent does, which only a change of the pin
-  can change: they prove nothing of a commit's code, so CI's gate
-  leaves them out, and `pnpm check` and `pnpm check:ci` run them before
-  every push and on the commit that moves the pin. A row that drives the
+  can change: they prove nothing of a commit's code; `pnpm check` runs
+  them before every push and on the commit that moves the pin. A row that drives the
   cockpit (`startContractCockpit()`) is never tagged.
 - **An agent row that waits a minute or more on the agent's own clock,
   which no setting shortens, is tagged `slow` too** (`{ tags: ['slow'],
@@ -664,7 +672,8 @@ whose assertion is made at its owning level is not written.
   its one list of commands).
 - **A test waits for the effect it needs, never for a time.** Every bound a
   test waits under comes from `test/support/patience.ts` (`PATIENCE`),
-  multiplied by `COCKPIT_TEST_SLOWNESS` (1 here, 2 in `check:ci` and on CI);
+  multiplied by `COCKPIT_TEST_SLOWNESS` (1 here, 2 in `check:ci`, on CI and
+  in the nightly run);
   no bound is a literal in a test. Where the agent drops a key (a dialog as
   it shows, an Enter now and then), the key is pressed again only once a
   whole scaled patience passed with no effect, at most three times, then the
@@ -698,7 +707,7 @@ compare the documented exports and error codes with the code.
 ## Commits and releases
 
 - Conventional commits (`feat:`, `fix:`, `test:`, `refactor:`, `docs:`,
-  `chore:`, `ci:`). Work goes on `next`, pushed after `pnpm check:ci` is
+  `chore:`, `ci:`). Work goes on `next`, pushed after `pnpm check` is
   green; CI runs on every push to it, and a red there is fixed before more
   is added. `main` moves only by fast-forward to a commit of `next` CI
   passed; a finished feature's last commit is tagged `feature/NN-<name>`

@@ -6,8 +6,8 @@
  * only how long that effect may take before the test fails, saying what it
  * saw. The values are what the person's machine (20 cores) needs with room
  * to spare; a slower machine says how much slower it is in
- * `COCKPIT_TEST_SLOWNESS` (1 by default). `pnpm check:ci` and CI run at 2,
- * on fewer CPUs than the person's machine has.
+ * `COCKPIT_TEST_SLOWNESS` (1 by default). `pnpm check:ci`, CI and the nightly
+ * run run at 2, on fewer CPUs than the person's machine has.
  *
  * How often a wait looks again is in {@link POLL}: an interval, not a
  * bound, never scaled.

@@ -46,7 +46,7 @@ export default defineConfig({
             {
               name: 'agent',
               description:
-                "A row that runs the pinned agent alone, no code of the cockpit's: checked when the pin moves and before a push; CI's gate leaves it out.",
+                "A row that runs the pinned agent alone, no code of the cockpit's: it proves nothing of a commit's code, only of the pin.",
             },
             {
               name: 'slow',
@@ -54,6 +54,19 @@ export default defineConfig({
                 "An agent row that waits a minute or more on the agent's own clock, which no setting shortens: left out of `pnpm check`, run by `pnpm check:ci` and `pnpm test:contract`.",
             },
           ],
+        },
+      },
+      {
+        // CI's sanity check: the main journeys once each, on the pinned agent
+        // against the scripted API, one at a time.
+        test: {
+          name: 'smoke',
+          include: ['test/smoke/**/*.test.ts'],
+          globalSetup: ['test/support/tmux-sockets-global.ts'],
+          setupFiles: ['test/support/tmux-sockets-setup.ts', 'test/support/timeline-setup.ts'],
+          testTimeout: PATIENCE.contractTest,
+          hookTimeout: PATIENCE.contractTest,
+          maxWorkers: 1,
         },
       },
       {

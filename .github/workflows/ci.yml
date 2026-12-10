@@ -23,12 +23,12 @@ jobs:
           persist-credentials: false
       - name: Lint the workflows
         run: docker run --rm --volume "$PWD:/repository" --workdir /repository rhysd/actionlint:1.7.12 -color
+  # A sanity check, fast and stable: what a push must not break. The behaviors in detail are the
+  # regression suites' (`pnpm check`), run before a push; the agent's new releases are the nightly
+  # run's.
   check:
-    # The Ubuntu of ci/Dockerfile, where `pnpm check:ci` runs the same checks first: the two move
-    # together, never one alone.
     runs-on: ubuntu-26.04
-    # The tests' bounds are measured on a fast machine; this runner is slower. `pnpm check:ci` runs
-    # at the same factor on fewer CPUs, so that what is red here is red there first.
+    # The tests' bounds are measured on a fast machine; this runner is slower.
     env:
       COCKPIT_TEST_SLOWNESS: 2
     strategy:
@@ -42,32 +42,14 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: pnpm typecheck
       - run: pnpm lint
-      # On one Node, the unit and integration suites, then the contract suite alone, under one
-      # coverage gate. The contract suite runs the pinned agent, in tmux, against a scripted API of
-      # the suite's own: no login, no secret. Its sandbox rows fail, saying why, where the sandbox
-      # cannot run: the step above makes it run. The gate runs the rows that drive the cockpit's
-      # code; the rows of the pinned agent alone (tagged `agent`) prove nothing of a commit's code,
-      # and run in `pnpm check` before each push and when the pin moves. Node does not change what
-      # the agent does: the other Node runs the unit and integration suites alone.
-      - if: matrix.node == 24
-        run: pnpm test:coverage:gate
-      - if: matrix.node != 24
-        run: pnpm test
-      - if: matrix.node != 24
-        run: pnpm test:integration
-      - uses: actions/upload-artifact@v7
-        if: always() && matrix.node == 24
-        with:
-          name: contract-results-node-${{ matrix.node }}
-          path: test-results/contract.json
-      # The terminal's browser tests run in Playwright's Chromium.
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:browser
+      - run: pnpm test
       - run: pnpm build
       - run: pnpm test:pack
-      # A browser through the apps of examples/, on the built package, against the scripted API.
-      - run: pnpm test:e2e
-      # What a failed test saw, whichever step failed: its screens, keys and hooks, in time.
+      # The main journeys once each, on the pinned agent against the scripted API. Node does not
+      # change what the agent does: one Node runs them.
+      - if: matrix.node == 24
+        run: pnpm test:smoke
+      # What a failed test saw: its screens, keys and hooks, in time.
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

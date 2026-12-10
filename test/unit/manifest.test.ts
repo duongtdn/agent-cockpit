@@ -136,12 +136,6 @@ describe('package.json', () => {
     );
   });
 
-  it('gates on the same runs as test:coverage, the contract rows of the pinned agent alone left out', () => {
-    expect(manifest.scripts['test:coverage:gate']).toBe(
-      "pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract --tags-filter='!agent' && pnpm test:coverage:merge",
-    );
-  });
-
   it('runs every contract row in test:contract, and leaves the filter to the script that calls the coverage run', () => {
     expect(manifest.scripts['test:contract']).toBe(
       'vitest run --project contract --reporter=default --reporter=./test/contract/results-reporter.ts',
@@ -200,24 +194,13 @@ describe('the check script and CI', () => {
     ]);
   });
 
-  it('CI runs the steps of check, in its order: the coverage gate on one Node, the unit and integration suites on the other', () => {
-    expect(scriptsOfCi).toEqual(
-      scriptsOfCheck.flatMap((script) =>
-        script === 'test:coverage' ? ['test:coverage:gate', 'test', 'test:integration'] : [script],
-      ),
-    );
+  it('CI runs a sanity check: typecheck, lint, the unit suite, build, pack, and the smoke suite, nothing of the regression suites', () => {
+    expect(scriptsOfCi).toEqual(['typecheck', 'lint', 'test', 'build', 'test:pack', 'test:smoke']);
   });
 
-  it("CI installs Playwright's Chromium before the browser tests", () => {
-    const install = workflow.indexOf('run: pnpm exec playwright install --with-deps chromium');
-    expect(install).toBeGreaterThan(-1);
-    expect(install).toBeLessThan(workflow.indexOf('run: pnpm test:browser'));
-  });
-
-  it("CI installs Playwright's Chromium before the end-to-end tests", () => {
-    const install = workflow.indexOf('run: pnpm exec playwright install --with-deps chromium');
-    expect(install).toBeGreaterThan(-1);
-    expect(install).toBeLessThan(workflow.indexOf('run: pnpm test:e2e'));
+  it('the smoke suite is in no script of the regression', () => {
+    expect(manifest.scripts['test:smoke']).toBe('vitest run --project smoke');
+    expect(manifest.scripts.check).not.toContain('smoke');
   });
 
   it('CI prepares its machine with the action it shares with the nightly run', () => {
@@ -234,14 +217,6 @@ describe('the check script and CI', () => {
     expect(packages.split(' ')).toEqual(
       expect.arrayContaining(['tmux', 'build-essential', 'python3']),
     );
-  });
-
-  it('CI keeps the contract results, whether the suite passed or not', () => {
-    const [, step = ''] =
-      /\n( {6}- uses: actions\/upload-artifact@v\d+\n(?: {8,}.*\n?)+)/.exec(workflow) ?? [];
-
-    expect(step).toContain('if: always()');
-    expect(step).toContain('path: test-results/contract.json');
   });
 
   it('CI uses no secret', () => {
