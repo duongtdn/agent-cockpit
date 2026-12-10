@@ -183,9 +183,9 @@ Open http://127.0.0.1:4310/#cockpit=…
     the page says `file-notes-2f-ideas-2e-md — removed: its record and
     history are deleted, …`. Run _Explain_ on `notes/ideas.md` again,
     _Detail_ `brief`: it starts a new conversation (`started`), with a
-    history of one run. A session still `starting` cannot be ended or
-    removed yet: the card says so in the cockpit's words, `The session …
-    is starting.`
+    history of one run. An _End_ or a _Remove_ pressed while a card is
+    still `starting` waits for the start, then acts (`ended`, `removed`):
+    the cockpit takes the calls on a key in the order they were asked.
 14. **The cap**: stop the server and start it with `--max-sessions 2`. Run
     _Explain_ on `src/greet.js`, then on `src/farewell.js`, and let both go
     `idle` with no terminal shown (press _Terminal_ on neither, or reload

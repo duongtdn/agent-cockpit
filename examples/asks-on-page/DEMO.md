@@ -126,8 +126,8 @@ Open http://127.0.0.1:4330/#cockpit=…
    the empty file hello.txt" }`), its description, when it was asked, and
    its answers. Press _Allow_: the ask moves to _Settled asks_, `settled
    by app (answered by the app)`; the session goes `idle`, its last answer
-   "Done: the command ran." The file is in the scripted agent's work
-   folder.
+   begins "Done: the command ran." The file is in the scripted agent's
+   work folder.
 3. **Deny with a message**: set _File_ to `secret.txt` and press _Create
    it_: `sent → busy`, the same session, and a new ask. Type `Not this
    file.` in its _Message_ and press _Deny_: settled by `app`, and the

@@ -125,7 +125,9 @@ Open http://127.0.0.1:4340/#cockpit=…
 8. **The terminal**: run the printed command with `cottage` while a panel
    is open (press _Design_ once more). The agent's screen shows its call of
    the channel still running ("Calling house-design…"): it waits in its
-   turn, on the app, not on a person at the terminal. Detach with Ctrl+B, then D, and _Stop_ it.
+   turn, on the app, not on a person at the terminal. Close that
+   terminal's window to leave it (the cockpit's sessions have no tmux
+   prefix key, so no key detaches): the session goes on. _Stop_ it.
 9. **Review later**: type `barn` in _House_, pick _later_, press _Design_.
    `barn — version 1` is drawn; under _Reviews_, the panel `barn — version
    1 (review later)`; the session goes `idle`, its last answer "I asked for
@@ -144,7 +146,7 @@ Open http://127.0.0.1:4340/#cockpit=…
     40 seconds, to a prompt that asks for a thorough one). While the row
     shows `busy`, press _Approve_ on the panel: under it, `wrong-state: The
     agent is busy: send it when the session is idle.`, and the panel stays:
-    the app put the review back. Detach with Ctrl+B, then D.
+    the app put the review back. Close that terminal's window to leave it.
 12. **Approve later**: once the session is `idle` again, press _Approve_ on
     `barn`'s panel. The page says `barn: review sent: sent → busy.`, then the
     session goes `idle`, "The house barn is approved at version 2.", and no
