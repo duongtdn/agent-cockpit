@@ -1,24 +1,44 @@
 /**
  * The nightly run's report: reads what the contract suite found on the
- * pinned agent and on the newest release, the same night, on the same
- * commit, and tells it in the run's summary; when a row failed, or a run
- * left no results, it also writes the issue to open, named with the newest
- * version, each failed row under what the pinned run says of it.
+ * pinned agent and on the newest release, on CI's runner, and on the
+ * pinned agent on the machine of the oldest tmux the cockpit supports, the
+ * same night, on the same commit, and tells it in the run's summary, with
+ * the machine each ran on; when a row failed, a run left no results, the
+ * minimum machine's run failed elsewhere or ran another tmux, it also
+ * writes the issue to open, named with the newest version, each failed row
+ * under what the pinned run says of it.
  *
  * Usage: `node ci/nightly-report.ts --pinned <version> <contract.json>
- * --newest <version> <contract.json> --ref <ref> --commit <sha> --run <url>
- * --summary <file> --issue <file>`. The summary is appended to; the issue
- * file is written only when there is one to open: its first line the
- * title, a blank line, then the body.
+ * --newest <version> <contract.json> --minimum <contract.json> <job result>
+ * --ref <ref> --commit <sha> --run <url> --summary <file> --issue <file>`
+ * (the job result as GitHub gives it: `success`, `failure`, …). The summary
+ * is appended to; the issue file is written only when there is one to
+ * open: its first line the title, a blank line, then the body.
  */
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { MINIMUM_TMUX_VERSION } from '../src/server/session-host/tmux-version.ts';
 import type { BehaviorResult, ContractResults } from '../test/contract/results.ts';
 
 /** One agent's run: its version, and its results, or none when it left none. */
 export interface AgentRun {
   readonly version: string;
   readonly results: ContractResults | undefined;
+}
+
+/** The pinned agent's run on the machine of the oldest tmux the cockpit supports. */
+export interface MinimumRun extends AgentRun {
+  /** The oldest tmux the cockpit supports, which the machine must have run. */
+  readonly minimumTmux: string;
+  /** Whether the run's job failed: its integration tests run there too, beside the contract rows. */
+  readonly jobFailed: boolean;
+}
+
+/** The night's three runs. */
+export interface NightlyRuns {
+  readonly pinned: AgentRun;
+  readonly newest: AgentRun;
+  readonly minimum: MinimumRun;
 }
 
 /** Where the night's run ran. */
@@ -53,6 +73,52 @@ function failures(run: AgentRun): Failure[] {
   return [...behaviors, ...others];
 }
 
+/** A run's machine, as its results name it: results of a version before they did name none. */
+function machineOf(run: AgentRun): ContractResults['machine'] | undefined {
+  return (run.results as Partial<ContractResults> | undefined)?.machine;
+}
+
+function machineLine(label: string, run: AgentRun): string {
+  const machine = machineOf(run);
+  if (machine !== undefined) {
+    return `- ${label}: ${machine.os}, tmux ${machine.tmux} (${machine.platform}, ${machine.arch})`;
+  }
+  return `- ${label}: ${run.results === undefined ? 'no results' : 'no machine recorded'}`;
+}
+
+function machines({ pinned, newest, minimum }: NightlyRuns): string[] {
+  return [
+    'Machines:',
+    '',
+    machineLine(`the pinned ${pinned.version}`, pinned),
+    machineLine(`the newest ${newest.version}`, newest),
+    machineLine(`the pinned ${minimum.version} on the minimum machine`, minimum),
+    '',
+  ];
+}
+
+/** What the minimum machine's run says beyond its failed rows: another tmux, or a failure elsewhere. */
+function minimumProblems(minimum: MinimumRun, failedRows: number): string[] {
+  if (minimum.results === undefined) return [];
+  const problems: string[] = [];
+  const tmux = machineOf(minimum)?.tmux ?? 'unknown';
+  if (tmux !== minimum.minimumTmux) {
+    problems.push(
+      `### The minimum machine ran tmux ${tmux}, not the cockpit's minimum, ` +
+        `${minimum.minimumTmux}: its rows prove nothing of ${minimum.minimumTmux}`,
+      '',
+    );
+  }
+  if (minimum.jobFailed && failedRows === 0) {
+    problems.push(
+      "### The minimum machine's run failed outside its contract rows: its integration tests " +
+        "or its set-up, in the run's log",
+      '',
+    );
+  }
+  return problems;
+}
+
 function section(heading: string, rows: readonly Failure[]): string[] {
   return rows.length === 0
     ? []
@@ -64,21 +130,31 @@ function section(heading: string, rows: readonly Failure[]): string[] {
  * and the failed tests that name none. A row failed on the newest release and passed
  * on the pinned agent changed with the release; one failed on both is not
  * the release's doing (the commit, the harness, or the runner); one failed
- * on the pinned agent alone is told too. A run that left no results is told
- * as such: its rows are unknown.
+ * on the pinned agent alone is told too. A row failed on the minimum
+ * machine and passed on the pinned agent on CI's runner is the oldest
+ * tmux's; one failed on both is told once, as the pinned agent's. A
+ * minimum machine that ran another tmux than the cockpit's minimum, or
+ * whose run failed with no row failed, is told too. A run that left no
+ * results is told as such: its rows are unknown.
  *
- * @param pinned - The pinned agent's run.
- * @param newest - The newest release's run.
+ * @param runs - The pinned agent's run, the newest release's, and the minimum machine's.
  * @param place - Where the run ran.
  * @returns The summary, and the issue when there is one to open.
  */
-export function nightlyReport(pinned: AgentRun, newest: AgentRun, place: RunPlace): NightlyReport {
+export function nightlyReport(runs: NightlyRuns, place: RunPlace): NightlyReport {
+  const { pinned, newest, minimum } = runs;
   const onPinned = new Set(failures(pinned).map(({ key }) => key));
   const onNewest = new Set(failures(newest).map(({ key }) => key));
   const changed = failures(newest).filter(({ key }) => !onPinned.has(key));
   const both = failures(newest).filter(({ key }) => onPinned.has(key));
   const pinnedOnly = failures(pinned).filter(({ key }) => !onNewest.has(key));
-  const missing = [pinned, newest].filter(({ results }) => results === undefined);
+  const minimumOnly = failures(minimum).filter(({ key }) => !onPinned.has(key));
+  const minimumMachine = minimumProblems(minimum, failures(minimum).length);
+  const missing = [
+    { label: pinned.version, run: pinned },
+    { label: newest.version, run: newest },
+    { label: `${minimum.version} on the minimum machine`, run: minimum },
+  ].filter(({ run }) => run.results === undefined);
   const where = `on \`${place.ref}\` at ${place.commit.slice(0, 12)}`;
   const intro = [
     `The contract suite ran ${where} on Claude Code ${newest.version}, npm's \`latest\`, ` +
@@ -93,24 +169,35 @@ export function nightlyReport(pinned: AgentRun, newest: AgentRun, place: RunPlac
     ),
     ...section(`Failing on the pinned ${pinned.version} too: not this release's doing`, both),
     ...section(`Failing on the pinned ${pinned.version} alone`, pinnedOnly),
+    ...section(
+      `Failing on tmux ${minimum.minimumTmux}, the cockpit's minimum, alone: ` +
+        `pass on the pinned ${pinned.version} on CI's runner`,
+      minimumOnly,
+    ),
+    ...minimumMachine,
     ...(missing.length === 0
       ? []
       : [
           '### No results',
           '',
           ...missing.map(
-            ({ version }) => `- ${version}: the run left no results; its rows are not known.`,
+            ({ label }) => `- ${label}: the run left no results; its rows are not known.`,
           ),
           '',
         ]),
+    ...machines(runs),
   ].join('\n');
-  if (changed.length + both.length + pinnedOnly.length + missing.length === 0) {
+  const found =
+    changed.length + both.length + pinnedOnly.length + minimumOnly.length + minimumMachine.length;
+  if (found + missing.length === 0) {
     const count = newest.results?.behaviors.length ?? 0;
     return {
       summary: [
         ...intro,
-        `Every row passed on both: ${count} behaviors on ${newest.version}.`,
+        `Every row passed on each run: ${count} behaviors on ${newest.version}, ` +
+          `and on tmux ${minimum.minimumTmux}, the cockpit's minimum.`,
         '',
+        ...machines(runs),
       ].join('\n'),
     };
   }
@@ -145,6 +232,16 @@ function agentRun([version, file]: string[]): AgentRun {
   };
 }
 
+function minimumRun(pinned: AgentRun, [file, jobResult]: string[]): MinimumRun {
+  if (file === undefined || jobResult === undefined)
+    throw new Error('the minimum machine takes a file and its job result');
+  return {
+    ...agentRun([pinned.version, file]),
+    minimumTmux: MINIMUM_TMUX_VERSION.text,
+    jobFailed: jobResult !== 'success',
+  };
+}
+
 function main(): void {
   const [ref = '', commit = '', url = '', summary = '', issueFile = ''] = [
     ...option('--ref'),
@@ -153,11 +250,15 @@ function main(): void {
     ...option('--summary'),
     ...option('--issue'),
   ];
-  const report = nightlyReport(agentRun(option('--pinned', 2)), agentRun(option('--newest', 2)), {
-    ref,
-    commit,
-    url,
-  });
+  const pinned = agentRun(option('--pinned', 2));
+  const report = nightlyReport(
+    {
+      pinned,
+      newest: agentRun(option('--newest', 2)),
+      minimum: minimumRun(pinned, option('--minimum', 2)),
+    },
+    { ref, commit, url },
+  );
   appendFileSync(summary, report.summary);
   if (report.issue !== undefined) {
     writeFileSync(issueFile, `${report.issue.title}\n\n${report.issue.body}`);

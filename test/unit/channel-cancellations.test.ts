@@ -389,7 +389,15 @@ describe('closing a connection, as the core does when its launch leaves', () => 
       expect.objectContaining({ id: second.id, by: 'cancelled' }),
     ]);
     expect(served.server.pending().map(({ id }) => id)).toEqual([other.id]);
-    expect(await first.events.rest()).toEqual([END]);
+    // Its stream ends with no result; progress written while it was open, every few
+    // milliseconds here, may come before the end.
+    const rest = await first.events.rest();
+    expect(rest.at(-1)).toBe(END);
+    expect(
+      rest
+        .slice(0, -1)
+        .every((event) => (event as { method?: string }).method === 'notifications/progress'),
+    ).toBe(true);
   });
 
   it('drops a call of it still arriving, its connection known, while another connection’s call opens', async () => {

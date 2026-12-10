@@ -5,14 +5,17 @@
  * than CI's runner gives and runs at a slowness factor above 1, so that a
  * race CI would meet is met here first.
  *
- * Options: `--node <major>` runs one Node only; `--rebuild` builds the image
+ * Options: `--machine minimum` runs on the machine of the oldest tmux the
+ * cockpit supports (`MACHINES`) in place of CI's runner's; `--node <major>`
+ * runs one Node only; `--rebuild` builds the image
  * again even when one of the same versions exists; `--command '<shell>'`
  * runs that in place of the checks, on the same machine (a row run again
  * and again, to see how often it fails). Environment:
  * `CHECK_CI_CPUS` (CPUs per run, 2 by default), `COCKPIT_TEST_SLOWNESS`
  * (2 by default).
  *
- * Each run's whole output is kept in `test-results/ci/node<major>/`, with
+ * Each run's whole output is kept in `test-results/ci/node<major>/` (on the
+ * minimum machine, `test-results/ci/minimum-node<major>/`), with
  * the run's own `test-results/` (the contract results, the timelines of
  * failed tests).
  */
@@ -27,7 +30,25 @@ const NODE_MAJORS = [22, 24] as const;
 /** CI's runner has 4: each run gets fewer, so that it is slower than CI, not faster. */
 const DEFAULT_CPUS = 2;
 const DEFAULT_SLOWNESS = '2';
-const STORE_VOLUME = 'agent-cockpit-ci-pnpm-store';
+
+/**
+ * The machines a check runs on, by the Ubuntu each is made from (`ci/Dockerfile`'s
+ * `UBUNTU`): CI's runner's, and the oldest tmux the cockpit supports, which no
+ * runner of CI's gives (Ubuntu 22.04's tmux is 3.2a, the cockpit's minimum).
+ */
+const MACHINES = { runner: '26.04', minimum: '22.04' } as const;
+type Machine = keyof typeof MACHINES;
+
+/**
+ * The package store kept between runs, one for each machine: a store shared
+ * with another machine hands over what was built there (node-pty's build,
+ * of another system's compiler and libraries) in place of building it here.
+ */
+function storeVolume(machine: Machine): string {
+  return machine === 'runner'
+    ? 'agent-cockpit-ci-pnpm-store'
+    : `agent-cockpit-ci-pnpm-store-${machine}`;
+}
 
 /**
  * A network of the runs' own, with IPv6: CI's runner has an address of each
@@ -82,6 +103,7 @@ interface Versions {
 }
 
 interface Run {
+  readonly machine: Machine;
   readonly major: number;
   readonly cpus: string;
 }
@@ -124,11 +146,12 @@ function docker(args: readonly string[], quiet = false): number {
 }
 
 /** The image for these versions, built when none exists yet (or when asked). */
-function image(of: Versions, rebuild: boolean): string {
+function image(of: Versions, machine: Machine, rebuild: boolean): string {
   const dockerfile = readFileSync(join(REPOSITORY, 'ci', 'Dockerfile'), 'utf8');
   const uid = process.getuid?.() ?? 1000;
   const gid = process.getgid?.() ?? 1000;
   const buildArgs = {
+    UBUNTU: MACHINES[machine],
     NODE_22: of.node[22],
     NODE_24: of.node[24],
     PNPM: of.pnpm,
@@ -143,7 +166,9 @@ function image(of: Versions, rebuild: boolean): string {
     .slice(0, 12);
   const tag = `agent-cockpit-ci:${digest}`;
   if (!rebuild && docker(['image', 'inspect', tag], true) === 0) return tag;
-  console.log(`Building ${tag} (Node ${of.node[22]} and ${of.node[24]}, pnpm ${of.pnpm})`);
+  console.log(
+    `Building ${tag} (Ubuntu ${MACHINES[machine]}, Node ${of.node[22]} and ${of.node[24]}, pnpm ${of.pnpm})`,
+  );
   const args = Object.entries(buildArgs).flatMap(([name, value]) => [
     '--build-arg',
     `${name}=${value}`,
@@ -164,18 +189,22 @@ function network(): string {
 }
 
 /** Disjoint CPUs for each run, so that the two runs do not lend each other theirs. */
-function plan(majors: readonly number[], cpusPerRun: number): Run[] {
+function plan(machine: Machine, majors: readonly number[], cpusPerRun: number): Run[] {
   if (majors.length * cpusPerRun > availableParallelism()) {
     throw new Error(`${majors.length} runs of ${cpusPerRun} CPUs need more than this machine has`);
   }
   return majors.map((major, index) => {
     const first = index * cpusPerRun;
-    return { major, cpus: `${first}-${first + cpusPerRun - 1}` };
+    return { machine, major, cpus: `${first}-${first + cpusPerRun - 1}` };
   });
 }
 
+function runName(run: Run): string {
+  return run.machine === 'runner' ? `node${run.major}` : `${run.machine}-node${run.major}`;
+}
+
 function containerName(run: Run): string {
-  return `agent-cockpit-ci-${process.pid}-node${run.major}`;
+  return `agent-cockpit-ci-${process.pid}-${runName(run)}`;
 }
 
 /** Runs one Node's check in its container; resolves with its exit status. */
@@ -186,11 +215,12 @@ function runIn(
   slowness: string,
   command: string,
 ): Promise<number> {
-  const results = join(REPOSITORY, 'test-results', 'ci', `node${run.major}`);
+  const results = join(REPOSITORY, 'test-results', 'ci', runName(run));
   rmSync(results, { recursive: true, force: true });
   mkdirSync(results, { recursive: true });
   const log = createWriteStream(join(results, 'output.log'));
-  const prefix = `[node ${run.major}] `;
+  const prefix =
+    run.machine === 'runner' ? `[node ${run.major}] ` : `[${run.machine}, node ${run.major}] `;
   const child = spawn(
     'docker',
     [
@@ -209,7 +239,7 @@ function runIn(
       '--volume',
       `${results}:/results`,
       '--volume',
-      `${STORE_VOLUME}:/home/runner/.pnpm-store`,
+      `${storeVolume(run.machine)}:/home/runner/.pnpm-store`,
       '--env',
       'CI=true',
       '--env',
@@ -245,7 +275,16 @@ function runIn(
   });
 }
 
+function machineOption(): Machine {
+  const named = option('--machine') ?? 'runner';
+  if (!Object.hasOwn(MACHINES, named)) {
+    throw new Error(`--machine takes one of ${Object.keys(MACHINES).join(', ')}`);
+  }
+  return named as Machine;
+}
+
 async function main(): Promise<void> {
+  const machine = machineOption();
   const only = option('--node');
   const majors = only === undefined ? [...NODE_MAJORS] : [Number(only)];
   if (!majors.every((major) => (NODE_MAJORS as readonly number[]).includes(major))) {
@@ -254,8 +293,8 @@ async function main(): Promise<void> {
   const cpusPerRun = Number(process.env.CHECK_CI_CPUS ?? DEFAULT_CPUS);
   const slowness = process.env.COCKPIT_TEST_SLOWNESS ?? DEFAULT_SLOWNESS;
   if (!(Number(slowness) > 1)) throw new Error('check:ci runs at a slowness factor above 1');
-  const runs = plan(majors, cpusPerRun);
-  const tag = image(await versions(), process.argv.includes('--rebuild'));
+  const runs = plan(machine, majors, cpusPerRun);
+  const tag = image(await versions(), machine, process.argv.includes('--rebuild'));
   const stop = () => {
     for (const run of runs) docker(['kill', containerName(run)], true);
     process.exit(130);

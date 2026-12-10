@@ -6,6 +6,7 @@ export interface LostEnters {
   readonly lost: number;
 }
 
+import type { MachineFacts } from '../support/machine-facts.ts';
 import type { SandboxStatus } from '../support/real-agent/sandbox.ts';
 
 /** How a sandboxed command's reach of one address went. */
@@ -82,6 +83,20 @@ export interface ContractResults {
     | { readonly available: false; readonly problem: string };
   /** What a sandboxed command reached in each permission mode measured, with its test. */
   readonly networkByMode: readonly (NetworkReach & { readonly test: string })[];
+  /** The machine the run ran on: its platform, system, kernel, architecture and tmux. */
+  readonly machine: MachineFacts;
+}
+
+/** What a run's results say of the run itself, beside its tests. */
+export interface RunFacts {
+  /** The agent's version, as its binary gave it. */
+  readonly agentVersion: string;
+  /** When the run ended. */
+  readonly endedAt: Date;
+  /** Whether the agent's sandbox could run. */
+  readonly sandbox: SandboxStatus;
+  /** The machine the run ran on. */
+  readonly machine: MachineFacts;
 }
 
 /** A test as the runner reports it, as far as the results need it. */
@@ -201,24 +216,20 @@ export interface ResultsOfRun {
  * the live suite's in `test-results/live.json`.
  *
  * @param project - The vitest project the run ran: `contract` or `live`.
- * @param agentVersion - The agent's version, as its binary gave it.
- * @param endedAt - When the run ended.
+ * @param run - The agent's version, when the run ended, the sandbox and the machine.
  * @param tests - The tests of the run.
- * @param sandbox - Whether the agent's sandbox could run.
  * @returns The file and what it holds.
  * @throws Error naming the project, for any other: no results are written for it.
  */
 export function resultsOfRun(
   project: string,
-  agentVersion: string,
-  endedAt: Date,
+  run: RunFacts,
   tests: readonly FinishedTest[],
-  sandbox: SandboxStatus,
 ): ResultsOfRun {
   if (project === 'contract') {
     return {
       file: 'test-results/contract.json',
-      results: contractResults(agentVersion, endedAt, tests, sandbox),
+      results: contractResults(run, tests),
     };
   }
   if (project === 'live') {
@@ -226,8 +237,8 @@ export function resultsOfRun(
       file: 'test-results/live.json',
       results: {
         agent: 'claude-code',
-        agentVersion,
-        date: endedAt.toISOString(),
+        agentVersion: run.agentVersion,
+        date: run.endedAt.toISOString(),
         checks: liveResults(tests),
       },
     };
@@ -238,22 +249,15 @@ export function resultsOfRun(
 /**
  * Builds the document a run of the contract suite leaves.
  *
- * @param agentVersion - The agent's version, as its binary gave it.
- * @param endedAt - When the run ended.
+ * @param run - The agent's version, when the run ended, the sandbox and the machine.
  * @param tests - The tests of the run.
- * @param sandbox - Whether the agent's sandbox could run.
  * @returns The document, to write as JSON.
  */
-export function contractResults(
-  agentVersion: string,
-  endedAt: Date,
-  tests: readonly FinishedTest[],
-  sandbox: SandboxStatus,
-): ContractResults {
+export function contractResults(run: RunFacts, tests: readonly FinishedTest[]): ContractResults {
   return {
     agent: 'claude-code',
-    agentVersion,
-    date: endedAt.toISOString(),
+    agentVersion: run.agentVersion,
+    date: run.endedAt.toISOString(),
     behaviors: behaviorResults(tests),
     otherFailures: tests
       .filter((test) => test.state === 'failed' && behaviorClauses(test.name).length === 0)
@@ -261,10 +265,11 @@ export function contractResults(
     lostEnters: tests.flatMap((test) =>
       (test.lostEnters ?? []).map((lost) => ({ test: test.name, ...lost })),
     ),
-    sandbox: sandboxResult(sandbox),
+    sandbox: sandboxResult(run.sandbox),
     networkByMode: tests.flatMap(({ name, networkReach }) =>
       networkReach === undefined ? [] : [{ test: name, ...networkReach }],
     ),
+    machine: run.machine,
   };
 }
 

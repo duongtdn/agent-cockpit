@@ -65,7 +65,10 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   machine is much faster than CI's runner and runs another tmux and one
   Node, so green here says little about CI. Green before every push. Each
   run's output, contract results and failed tests' timelines are kept in
-  `test-results/ci/node<major>/`. `--node <major>` runs one Node;
+  `test-results/ci/node<major>/`. `--machine minimum` runs on the machine
+  of the oldest tmux the cockpit supports in place of the runner's (Ubuntu
+  22.04, tmux 3.2a; its results in `test-results/ci/minimum-node<major>/`,
+  its package store a volume of its own); `--node <major>` runs one Node;
   `--command '<shell>'` runs that on the same machine instead (a row run
   again and again); `CHECK_CI_CPUS` sets the CPUs of each run.
 - `pnpm test:coverage` — the unit and integration tests in one run, then
@@ -127,14 +130,21 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   on `main`, or by hand: `gh workflow run nightly.yml --ref <branch>`) runs
   the contract suite, every row, on the pinned agent and, beside it, on the
   version npm's `latest` tag names, installed over the pin for the run
-  only: it never commits or pushes. Each run keeps its `contract.json` as
-  an artifact `contract-<pinned|newest>-claude-code-<version>`, 90 days.
+  only: it never commits or pushes. Beside them, the pinned agent runs the
+  integration tests and every contract row on the minimum machine
+  (`node ci/check.ts --machine minimum`). Each run keeps its
+  `contract.json`, which names the machine it ran on (`machine`: platform,
+  system, kernel, architecture, tmux), as an artifact
+  `contract-<pinned|newest|minimum>-claude-code-<version>`, 90 days.
   `ci/nightly-report.ts` writes the run's summary and, when a row failed or
   a run left no results, the issue it opens, titled with the newest
   version (a later failing night comments on the open one): each failed
   row, and each failed test that names no behavior (`otherFailures` in
   `contract.json`), under "changed with" the release, failing on the
-  pinned agent "too", or on the pinned agent "alone". A run on another
+  pinned agent "too", or on the pinned agent "alone", or on the minimum
+  machine alone; the minimum machine's run failing with no row failed (its
+  integration tests), or on another tmux than the cockpit's minimum, opens
+  one too. A run on another
   branch than `main` titles its issue with the branch.
 
 ## The contract suite
@@ -557,8 +567,10 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   (`otherFailures`: a check of the suite's own premises, such as the hook
   events the agent has), every Enter the agent lost in a submit (`lostEnters`: the
   test, the text, how many), which fails no test, whether the sandbox ran
-  (`sandbox`: when not, why), and what a sandboxed
-  command reached in each mode measured (`networkByMode`).
+  (`sandbox`: when not, why), what a sandboxed
+  command reached in each mode measured (`networkByMode`), and the machine
+  the run ran on (`machine`: platform, system, kernel, architecture and the
+  tmux of the `PATH`, `test/support/machine-facts.ts`).
 
 ## The fake agent
 
@@ -700,11 +712,12 @@ compare the documented exports and error codes with the code.
   sets the range"); then, in the release's own commit on `next`, set
   `package.json`'s version, write that range, and turn `CHANGELOG.md`'s
   "Unreleased" into `## X.Y.Z - YYYY-MM-DD`, with something in it, naming
-  the range; bring `main` to that commit as above; tag it
+  the range and, on a line `Tested on …`, the machines that run's results
+  name, each system and its tmux; bring `main` to that commit as above; tag it
   `vX.Y.Z` and push the tag. `.github/workflows/release.yml`, which only
   that tag starts, checks the tag (`ci/release-checks.ts`: the tag is `v`
-  and the version, the changelog has the version's section, the commit is
-  on `main`), runs CI's checks on it (`ci.yml`, the same file), then
+  and the version, the changelog has the version's section, stating the
+  machines, the oldest tmux among them, the commit is on `main`), runs CI's checks on it (`ci.yml`, the same file), then
   publishes with `npm publish --provenance --access public` through npm's
   trusted publishing: no npm token is stored. The trusted publisher is
   set once on npmjs.com: repository `duongtdn/agent-cockpit`, workflow

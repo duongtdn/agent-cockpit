@@ -2,10 +2,10 @@
 
 Where the cockpit runs, and with which versions.
 
-**Status:** nothing is released yet. The requirements below are what this
-version checks and is tested on, the agent's tested range included; each
-release will state the platforms and versions it was tested on, in its
-section of [CHANGELOG.md](../CHANGELOG.md).
+The requirements below are what this version checks and is tested on, the
+agent's tested range included. Each release states the systems and the tmux
+versions its tests ran on, in its section of [CHANGELOG.md](../CHANGELOG.md):
+a line `Tested on …`, read from the nightly run it was cut from (below).
 
 ## Supported platforms
 
@@ -15,7 +15,9 @@ with `unsupported-machine` (`what: 'platform'`).
 
 ## tmux and Node versions
 
-- tmux 3.2a or later.
+- tmux 3.2a or later. The oldest is tested as the newest is: every night
+  the integration tests and every contract row run on Ubuntu 22.04, whose
+  tmux is 3.2a, beside CI's runner and its newer tmux.
 - Node 22 or later. The package's `engines` field says so, which a package
   manager only warns of; `createCockpit` checks it, after the platform and
   before tmux, and rejects an older Node with `unsupported-machine`
@@ -185,11 +187,16 @@ failure, since no session runs yet.
 ### How a release sets the range
 
 Each release writes its range anew, from the repository's nightly run. That
-run (`.github/workflows/nightly.yml`) runs the contract suite twice, on the
-pinned agent and on the newest release on npm (`latest`), and keeps each
-one's results as an artifact, `contract-pinned-claude-code-<version>` and
-`contract-newest-claude-code-<version>`, each holding a `contract.json`.
-The run is green when both passed every row. The maintainer, cutting a
+run (`.github/workflows/nightly.yml`) runs the contract suite on the pinned
+agent and on the newest release on npm (`latest`), on CI's runner, and the
+pinned agent's integration tests and contract suite on the machine of the
+oldest tmux the cockpit supports (`node ci/check.ts --machine minimum`:
+Ubuntu 22.04, tmux 3.2a, in a container). It keeps each contract run's
+results as an artifact, `contract-pinned-claude-code-<version>`,
+`contract-newest-claude-code-<version>` and
+`contract-minimum-claude-code-<version>`, each holding a `contract.json`
+that names the machine it ran on. The run is green when all three passed
+every row, and the minimum machine's integration tests passed too. The maintainer, cutting a
 release with the GitHub CLI (`gh`) logged in:
 
 1. Brings `main`, by fast-forward, to the commit of `next` the release is
@@ -210,7 +217,7 @@ release with the GitHub CLI (`gh`) logged in:
    the release waits. While npm's `latest` fails a row, no run is green, and
    whether to follow that version before releasing, or how else to release,
    is the maintainer's decision, not this procedure's.
-3. Downloads both results of that run into a new, empty folder:
+3. Downloads the three results of that run into a new, empty folder:
 
    ```sh
    nightly="$(mktemp -d)"
@@ -227,21 +234,27 @@ release with the GitHub CLI (`gh`) logged in:
      const run = JSON.parse(readFileSync(`${folder}/${name}/contract.json`, "utf8"));
      const failed = run.behaviors.filter((row) => row.result === "fail").map((row) => row.number);
      const green = failed.length === 0 && run.otherFailures.length === 0;
+     const { os, tmux, platform, arch } = run.machine;
      console.log(`${name}: ${run.agentVersion}, ${run.behaviors.length} rows,`,
-       green ? "green" : `NOT green (failed rows: ${failed.join(", ") || "none"}; other failures: ${run.otherFailures.length})`);
+       green ? "green" : `NOT green (failed rows: ${failed.join(", ") || "none"}; other failures: ${run.otherFailures.length})`,
+       `on ${os} (tmux ${tmux}), ${platform} ${arch}`);
    }' "$nightly"
    ```
 
-   It prints one line per agent, such as
-   `contract-pinned-claude-code-2.1.332: 2.1.332, 353 rows, green`. Both
-   must say `green`; if either does not, the run is not green and the
-   release waits.
+   It prints one line per run, such as
+   `contract-minimum-claude-code-2.1.337: 2.1.337, 353 rows, green on Ubuntu 22.04.5 LTS (tmux 3.2a), linux x64`.
+   All three must say `green`, and the minimum's tmux must be 3.2a; if
+   not, the run is not green and the release waits.
 5. Writes the range in the release's own commit:
    `src/claude-code/tested-range.ts`'s `oldest` is the pinned agent's
    version and its `newest` the newest agent's, each as its line printed;
    this section's sentence, "The Claude Code driver's tested range is … to
    …", says the same (a unit test fails while the two differ); and the
-   release's section of `CHANGELOG.md` names the range.
+   release's section of `CHANGELOG.md` names the range, and the machines
+   on a line of their own, each system and its tmux as the lines printed
+   them: `Tested on Ubuntu 26.04 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS
+   (tmux 3.2a), Linux x64.` The release workflow refuses a section with
+   no such line, or one that names no machine of the oldest tmux.
 6. Runs the live suite, by hand, on the real model, with a token from
    `claude setup-token`:
 

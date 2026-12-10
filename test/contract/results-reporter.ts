@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Reporter, TestModule } from 'vitest/node';
+import { thisMachine } from '../support/machine-facts.ts';
 import { pinnedAgentVersion } from '../support/real-agent/binary.ts';
 import { sandboxStatus } from '../support/real-agent/sandbox.ts';
 import { resultsOfRun } from './results.ts';
@@ -15,8 +16,8 @@ const PACKAGE_FOLDER = new URL('../../', import.meta.url);
  * `live.json`). The contract suite's: the
  * agent's version, read once from the pinned binary, and each behavior's
  * number, title and outcome, the Enters the agent lost, whether the
- * agent's sandbox could run, and what a sandboxed command reached in each
- * mode measured. A reporter, because it sees every test of every
+ * agent's sandbox could run, what a sandboxed command reached in each
+ * mode measured, and the machine the run ran on. A reporter, because it sees every test of every
  * file once the run has ended, in the one process that outlives them: a
  * failed, timed-out or crashed test is recorded like any other, and no two
  * files write the results at the same time.
@@ -40,10 +41,13 @@ export default class ContractResultsReporter implements Reporter {
         );
       const { file, results } = resultsOfRun(
         project,
-        pinnedAgentVersion(),
-        new Date(),
+        {
+          agentVersion: pinnedAgentVersion(),
+          endedAt: new Date(),
+          sandbox: sandboxStatus(),
+          machine: thisMachine(),
+        },
         tests,
-        sandboxStatus(),
       );
       const path = fileURLToPath(new URL(file, PACKAGE_FOLDER));
       mkdirSync(dirname(path), { recursive: true });

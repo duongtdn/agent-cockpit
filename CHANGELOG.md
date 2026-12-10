@@ -6,7 +6,11 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+- Each release states, in its section here, the systems and the tmux
+  versions its tests ran on (`Tested on …`). tmux 3.2a, the oldest the
+  cockpit supports, is now tested every night: the integration tests and
+  every contract row run on Ubuntu 22.04, whose tmux is 3.2a
+  ([docs/machines.md](docs/machines.md)).
 
 ## 0.1.0 - 2026-12-10
 

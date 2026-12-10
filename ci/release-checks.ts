@@ -1,8 +1,9 @@
 /**
  * The checks a release tag passes before the release workflow publishes:
  * the tag is `v` and the package's version, `X.Y.Z`; `CHANGELOG.md` has a
- * section for that version, with something in it; the tagged commit is on
- * `main`.
+ * section for that version, with something in it, stating the machines its
+ * tests ran on (a line `Tested on …`), the oldest tmux the cockpit supports
+ * among them; the tagged commit is on `main`.
  *
  * Usage: `node ci/release-checks.ts <tag>`, from the repository's folder,
  * with `origin/main` fetched. Exits 1, naming each problem, when one fails.
@@ -10,6 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { MINIMUM_TMUX_VERSION } from '../src/server/session-host/tmux-version.ts';
 
 /** What the checks read. */
 export interface ReleaseFacts {
@@ -21,7 +23,12 @@ export interface ReleaseFacts {
   readonly changelog: string;
   /** Whether the tagged commit is on `main`. */
   readonly onMain: boolean;
+  /** The oldest tmux the cockpit supports, which the machines a release states must include. */
+  readonly minimumTmux: string;
 }
+
+/** The line of a release's section that states the machines its tests ran on. */
+const TESTED_ON = /^Tested on .+/mu;
 
 const RELEASE_TAG = /^v(\d+\.\d+\.\d+)$/;
 
@@ -34,6 +41,24 @@ function sectionOf(changelog: string, version: string): string | undefined {
   if (start === -1) return undefined;
   const end = lines.findIndex((line, index) => index > start && line.startsWith('## '));
   return lines.slice(start + 1, end === -1 ? undefined : end).join('\n');
+}
+
+/** What keeps a section from stating the machines a release's tests ran on, as docs/machines.md asks. */
+function machineProblems(section: string, facts: ReleaseFacts): string[] {
+  const [testedOn] = TESTED_ON.exec(section) ?? [];
+  if (testedOn === undefined) {
+    return [
+      `CHANGELOG.md's section "## ${facts.version}" states no machines: a line "Tested on …" ` +
+        'naming each system its tests ran on and its tmux.',
+    ];
+  }
+  if (!testedOn.includes(`tmux ${facts.minimumTmux}`)) {
+    return [
+      `CHANGELOG.md's section "## ${facts.version}" names no machine of tmux ` +
+        `${facts.minimumTmux}, the oldest the cockpit supports.`,
+    ];
+  }
+  return [];
 }
 
 /**
@@ -55,6 +80,8 @@ export function releaseProblems(facts: ReleaseFacts): string[] {
     problems.push(`CHANGELOG.md has no section "## ${facts.version}".`);
   } else if (section.trim() === '') {
     problems.push(`CHANGELOG.md's section "## ${facts.version}" says nothing.`);
+  } else {
+    problems.push(...machineProblems(section, facts));
   }
   if (!facts.onMain) problems.push(`The tagged commit is not on main.`);
   return problems;
@@ -71,6 +98,7 @@ function main(): void {
     version,
     changelog: readFileSync('CHANGELOG.md', 'utf8'),
     onMain,
+    minimumTmux: MINIMUM_TMUX_VERSION.text,
   });
   for (const problem of problems) console.error(problem);
   if (problems.length > 0) process.exit(1);

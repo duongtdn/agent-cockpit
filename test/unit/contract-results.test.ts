@@ -8,6 +8,14 @@ import {
 
 const AT = new Date('2026-11-26T05:00:00.000Z');
 const AVAILABLE = { kind: 'available' } as const;
+const MACHINE = {
+  platform: 'linux',
+  os: 'Ubuntu 22.04.5 LTS',
+  kernel: '6.8.0-1017-azure',
+  arch: 'x64',
+  tmux: '3.2a',
+} as const;
+const RUN = { agentVersion: '2.1.332', endedAt: AT, sandbox: AVAILABLE, machine: MACHINE };
 
 describe("the contract suite's results", () => {
   it('give each behavior its number, its title and whether its test passed', () => {
@@ -77,13 +85,10 @@ describe("the contract suite's results", () => {
     ).toEqual([]);
   });
 
-  it("carry the agent's version and the date of the run", () => {
-    const results = contractResults(
-      '2.1.332',
-      new Date('2026-11-26T05:00:00.000Z'),
-      [{ name: '5 — A submitted prompt fires UserPromptSubmit', state: 'passed' }],
-      AVAILABLE,
-    );
+  it("carry the agent's version, the date of the run and the machine it ran on", () => {
+    const results = contractResults(RUN, [
+      { name: '5 — A submitted prompt fires UserPromptSubmit', state: 'passed' },
+    ]);
 
     expect(results).toEqual({
       agent: 'claude-code',
@@ -96,24 +101,20 @@ describe("the contract suite's results", () => {
       lostEnters: [],
       sandbox: { available: true },
       networkByMode: [],
+      machine: MACHINE,
     });
   });
 
   it('list the failed tests that name no behavior, by title, and no other test', () => {
-    const results = contractResults(
-      '2.1.332',
-      AT,
-      [
-        {
-          name: 'the hook receiver registers every hook event the pinned agent has',
-          state: 'failed',
-        },
-        { name: 'refuses to launch', state: 'passed' },
-        { name: '7 — A normal turn end fires Stop', state: 'failed' },
-        { name: 'a test that did not run', state: 'skipped' },
-      ],
-      AVAILABLE,
-    );
+    const results = contractResults(RUN, [
+      {
+        name: 'the hook receiver registers every hook event the pinned agent has',
+        state: 'failed',
+      },
+      { name: 'refuses to launch', state: 'passed' },
+      { name: '7 — A normal turn end fires Stop', state: 'failed' },
+      { name: 'a test that did not run', state: 'skipped' },
+    ]);
 
     expect(results.otherFailures).toEqual([
       'the hook receiver registers every hook event the pinned agent has',
@@ -124,27 +125,22 @@ describe("the contract suite's results", () => {
   });
 
   it('list every Enter the agent lost, in any test, whatever its outcome', () => {
-    const results = contractResults(
-      '2.1.332',
-      AT,
-      [
-        {
-          name: '5 — A submitted prompt fires UserPromptSubmit',
-          state: 'passed',
-          lostEnters: [{ prompt: 'typed into the terminal', lost: 1 }],
-        },
-        { name: '7 — A normal turn end fires Stop', state: 'passed', lostEnters: [] },
-        {
-          name: 'a typed prompt, answered after a tool call',
-          state: 'failed',
-          lostEnters: [
-            { prompt: 'touch it', lost: 2 },
-            { prompt: 'go on', lost: 1 },
-          ],
-        },
-      ],
-      AVAILABLE,
-    );
+    const results = contractResults(RUN, [
+      {
+        name: '5 — A submitted prompt fires UserPromptSubmit',
+        state: 'passed',
+        lostEnters: [{ prompt: 'typed into the terminal', lost: 1 }],
+      },
+      { name: '7 — A normal turn end fires Stop', state: 'passed', lostEnters: [] },
+      {
+        name: 'a typed prompt, answered after a tool call',
+        state: 'failed',
+        lostEnters: [
+          { prompt: 'touch it', lost: 2 },
+          { prompt: 'go on', lost: 1 },
+        ],
+      },
+    ]);
 
     expect(results.lostEnters).toEqual([
       {
@@ -158,7 +154,10 @@ describe("the contract suite's results", () => {
   });
 
   it('say why the sandbox could not run: its rows failed', () => {
-    const results = contractResults('2.1.332', AT, [], { kind: 'missing', problem: 'no bwrap' });
+    const results = contractResults(
+      { ...RUN, sandbox: { kind: 'missing', problem: 'no bwrap' } },
+      [],
+    );
 
     expect(results.sandbox).toEqual({ available: false, problem: 'no bwrap' });
   });
@@ -172,20 +171,15 @@ describe("the contract suite's results", () => {
         sandboxSaid: 'user denied',
       },
     ];
-    const results = contractResults(
-      '2.1.332',
-      AT,
-      [
-        { name: '80 — In default, …', state: 'passed', networkReach: { mode: 'default', reaches } },
-        { name: '7 — A normal turn end fires Stop', state: 'passed' },
-        {
-          name: '82 — In bypassPermissions, …',
-          state: 'failed',
-          networkReach: { mode: 'bypassPermissions', reaches: [] },
-        },
-      ],
-      AVAILABLE,
-    );
+    const results = contractResults(RUN, [
+      { name: '80 — In default, …', state: 'passed', networkReach: { mode: 'default', reaches } },
+      { name: '7 — A normal turn end fires Stop', state: 'passed' },
+      {
+        name: '82 — In bypassPermissions, …',
+        state: 'failed',
+        networkReach: { mode: 'bypassPermissions', reaches: [] },
+      },
+    ]);
 
     expect(results.networkByMode).toEqual([
       { test: '80 — In default, …', mode: 'default', reaches },
@@ -226,14 +220,14 @@ describe("a run's results, by the project it ran", () => {
   ];
 
   it("write the contract suite's into contract.json, as they always were", () => {
-    expect(resultsOfRun('contract', '2.1.332', AT, tests, AVAILABLE)).toEqual({
+    expect(resultsOfRun('contract', RUN, tests)).toEqual({
       file: 'test-results/contract.json',
-      results: contractResults('2.1.332', AT, tests, AVAILABLE),
+      results: contractResults(RUN, tests),
     });
   });
 
   it("write the live suite's into live.json, with the agent's version", () => {
-    expect(resultsOfRun('live', '2.1.332', AT, tests, AVAILABLE)).toEqual({
+    expect(resultsOfRun('live', RUN, tests)).toEqual({
       file: 'test-results/live.json',
       results: {
         agent: 'claude-code',
@@ -245,8 +239,6 @@ describe("a run's results, by the project it ran", () => {
   });
 
   it('refuse any other project, naming it', () => {
-    expect(() => resultsOfRun('integration', '2.1.332', AT, tests, AVAILABLE)).toThrow(
-      /integration/,
-    );
+    expect(() => resultsOfRun('integration', RUN, tests)).toThrow(/integration/);
   });
 });

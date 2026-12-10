@@ -4,13 +4,16 @@
 # The newest release is the version npm's `latest` tag names, installed over the pin for the run
 # only: nothing of the run is committed or pushed, and its token can read the code and write
 # issues, nothing more. Both runs take every contract row, the `slow` ones too, on the same commit.
+# Beside them, the pinned agent runs the integration tests and every contract row on the machine
+# of the oldest tmux the cockpit supports (`ci/check.ts --machine minimum`: Ubuntu 22.04's tmux
+# 3.2a, in a container), which no runner gives: a release states the machines its tests ran on.
 #
 # Every run, green or red, keeps each agent's results as an artifact named with its version
 # (`contract-newest-claude-code-<version>`): a release reads its tested range from the latest
-# green run's. A run with a row failed, or one that left no results, opens an issue named with the
-# newest version (or comments on the one open already), each failed row under what the pinned
-# run says of it: changed with the newest release, failing on the pinned agent too, or failing on
-# the pinned agent alone.
+# green run's, and its machines. A run with a row failed, or one that left no results, opens an
+# issue named with the newest version (or comments on the one open already), each failed row
+# under what the pinned run says of it: changed with the newest release, failing on the pinned
+# agent too, failing on the pinned agent alone, or failing on the minimum machine alone.
 name: Nightly
 
 on:
@@ -92,8 +95,44 @@ jobs:
           path: test-results/timelines/
           if-no-files-found: ignore
 
+  minimum:
+    needs: versions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The runner's own preparation: the host lets the container's sandbox make its namespaces,
+      # and its Node runs ci/check.ts, which builds the minimum machine and runs the suites in it.
+      - uses: ./.github/actions/prepare-machine
+        with:
+          node-version: 24
+      # Both suites run whatever the first one says, so that the contract rows are always known.
+      - name: The integration tests and every contract row, on the minimum machine
+        env:
+          CHECK_CI_CPUS: 4
+          COCKPIT_TEST_SLOWNESS: 2
+          SUITES: status=0; pnpm test:integration || status=1; pnpm test:contract || status=1; exit $status
+        run: node ci/check.ts --machine minimum --node 24 --command "$SUITES"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: contract-minimum-claude-code-${{ needs.versions.outputs.pinned }}
+          path: test-results/ci/minimum-node24/contract.json
+          if-no-files-found: ignore
+          retention-days: 90
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: timelines-minimum
+          path: |
+            test-results/ci/minimum-node24/output.log
+            test-results/ci/minimum-node24/timelines/
+          if-no-files-found: ignore
+
   report:
-    needs: [versions, contract]
+    needs: [versions, contract, minimum]
     if: always() && needs.versions.result == 'success'
     runs-on: ubuntu-26.04
     permissions:
@@ -116,14 +155,16 @@ jobs:
           PINNED: ${{ needs.versions.outputs.pinned }}
           NEWEST: ${{ needs.versions.outputs.newest }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MINIMUM_RESULT: ${{ needs.minimum.result }}
         run: |
           node ci/nightly-report.ts \
             --pinned "$PINNED" "results/contract-pinned-claude-code-$PINNED/contract.json" \
             --newest "$NEWEST" "results/contract-newest-claude-code-$NEWEST/contract.json" \
+            --minimum "results/contract-minimum-claude-code-$PINNED/contract.json" "$MINIMUM_RESULT" \
             --ref "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --run "$RUN_URL" \
             --summary "$GITHUB_STEP_SUMMARY" --issue issue.md
           if [ ! -e issue.md ]; then
-            echo "Every row passed on both agents: no issue."
+            echo "Every row passed on each run: no issue."
             exit 0
           fi
           title="$(head -n 1 issue.md)"
