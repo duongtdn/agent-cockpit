@@ -218,12 +218,17 @@ document.getElementById('run').addEventListener('click', async () => {
 ```
 
 Run `node server.js` in that folder and open the link it prints. Press
-_Say hello_: the state goes from `busy` to `idle`, and the terminal shows
-the agent's own TUI with its answer; type in it as in any terminal. Stop
-the server with Ctrl+C: the session goes on in tmux.
+_Say hello_: the state goes `starting`, `busy`, then `idle`, and the
+terminal shows the agent's own TUI with its answer; type in it as in any
+terminal. The first time the agent runs in a folder it does not trust yet,
+it asks first: the state is `waiting`, and the terminal shows its dialog
+with "No, exit" selected, which Enter would take, ending the session. Pick
+"Yes, I trust this folder" (Down, then Enter), and the agent takes the
+prompt. Stop the server with Ctrl+C: the session goes on in tmux.
 
-[docs/guide.md](docs/guide.md#getting-started) says what each line does,
-and shows the server on a plain `node:http` server.
+[docs/guide.md](docs/guide.md#getting-started) goes through the same
+calls, says what each does, and shows the server on a plain `node:http`
+server.
 [examples/jobs-console](examples/jobs-console/DEMO.md) is a whole app: a
 Fastify app that mounts the cockpit, offers four jobs and prints its link,
 and a page in plain JavaScript that draws a launcher form for each job,

@@ -187,12 +187,12 @@ pinned agent and on the newest release on npm (`latest`), and keeps each
 one's results as an artifact, `contract-pinned-claude-code-<version>` and
 `contract-newest-claude-code-<version>`, each holding a `contract.json`.
 The run is green when both passed every row. The maintainer, cutting a
-release:
+release with the GitHub CLI (`gh`) logged in:
 
 1. Brings `main`, by fast-forward, to the commit of `next` the release is
-   cut from. The release's own commit follows it and changes only the
-   version, the changelog and the range; the rest of the release is
-   [CLAUDE.md](../CLAUDE.md#commits-and-releases)'s steps.
+   cut from, and pushes it. The release's own commit follows it and
+   changes only the version, the changelog and the range; the rest of the
+   release is [CLAUDE.md](../CLAUDE.md#commits-and-releases)'s steps.
 2. Finds the green nightly run on that commit:
 
    ```sh
@@ -201,19 +201,20 @@ release:
    ```
 
    An empty list means no green run on that commit. If no run reached it
-   at all, run one, once, and wait for it (about 40 minutes):
+   at all, run one, once, and wait for it (about half an hour):
    `gh workflow run nightly.yml -R duongtdn/agent-cockpit --ref main`. A run
    on that commit that is red is not run again: no range is written, and
    the release waits. While npm's `latest` fails a row, no run is green, and
    whether to follow that version before releasing, or how else to release,
    is the maintainer's decision, not this procedure's.
-3. Downloads both results of that run:
+3. Downloads both results of that run into a new, empty folder:
 
    ```sh
-   gh run download <run id> -R duongtdn/agent-cockpit -p 'contract-*' -D nightly
+   nightly="$(mktemp -d)"
+   gh run download <run id> -R duongtdn/agent-cockpit -p 'contract-*' -D "$nightly"
    ```
 
-4. Reads them:
+4. Reads them, in the same shell:
 
    ```sh
    node -e '
@@ -225,7 +226,7 @@ release:
      const green = failed.length === 0 && run.otherFailures.length === 0;
      console.log(`${name}: ${run.agentVersion}, ${run.behaviors.length} rows,`,
        green ? "green" : `NOT green (failed rows: ${failed.join(", ") || "none"}; other failures: ${run.otherFailures.length})`);
-   }' nightly
+   }' "$nightly"
    ```
 
    It prints one line per agent, such as
