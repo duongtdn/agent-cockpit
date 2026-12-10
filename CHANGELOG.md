@@ -6,6 +6,16 @@ may break.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.1 - 2026-12-10
+
+The Claude Code driver's tested range is 2.1.337 to 2.1.337, as in 0.1.0.
+
+Tested on Ubuntu 26.04.1 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
+
+### Changed
+
 - Each release states, in its section here, the systems and the tmux
   versions its tests ran on (`Tested on …`). tmux 3.2a, the oldest the
   cockpit supports, is now tested every night: the integration tests and
