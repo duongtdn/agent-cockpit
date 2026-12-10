@@ -190,8 +190,10 @@ Nothing is published yet.
   `idle` with its `error` (`server`, overloads included; `rate-limit`;
   `other`) until a later turn; `idle` lists the `backgroundTasks` still
   running, each gone when it finishes, and a task's own work never moves
-  the state; a compaction begun while `idle` is `busy`, then the same
-  `idle`, its `since` kept, and changes nothing inside a turn; a turn the
+  the state; a `/compact` begun while `idle` is `busy`, then the same
+  `idle`, its `since` kept, and changes nothing inside a turn; an
+  automatic compaction never moves the state (Claude Code may write its
+  summary in the background and apply it at a later request); a turn the
   person interrupts in the terminal ends `idle`. The driver's settings
   carry the hooks `StopFailure`, `PreCompact`, `PostCompact`,
   `SubagentStart` and `SubagentStop`.

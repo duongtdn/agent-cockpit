@@ -68,8 +68,11 @@ it("L1 — The login: a run through the cockpit gets the real model's reply, and
   expect(sum.result).toEqual({ sum: 5 });
 });
 
-/** At most this many long prompts for the context to fill past the early threshold. */
-const PROMPTS_FOR_A_COMPACTION = 6;
+/**
+ * At most this many long prompts for the context to fill past the early
+ * threshold, and for a summary written in the background to be applied.
+ */
+const PROMPTS_FOR_A_COMPACTION = 8;
 
 /** A long text the model is asked to keep: some 5,000 tokens. */
 function longText(round: number): string {
@@ -79,21 +82,26 @@ function longText(round: number): string {
   ).join('\n');
 }
 
-it('L2 — An automatic compaction on the real model: with its threshold set low, the session compacts by itself (PreCompact trigger auto), returns to the state it left, and activity tells compacted, auto', async () => {
+it('L2 — An automatic compaction on the real model: with its threshold set low, the session compacts by itself (PostCompact trigger auto), idle between its turns, an automatic PreCompact moving its state at no time, and activity tells compacted, auto', async () => {
   const cockpit = await startLiveCockpit({
     variables: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '60000' },
   });
   const events: LiveActivityEvent[] = [];
   cockpit.cockpit.activity.follow(SAID_KEY, (event) => void events.push(event));
+  // Claude Code may write the summary in the background, beside a turn, after it or while idle
+  // (its PreCompact, trigger auto), and apply it at a later request: only PostCompact tells it done.
   const autoCompaction = () =>
     cockpit.hooksRead.some((request) => {
       const payload = request.body as Record<string, unknown>;
-      return payload.hook_event_name === 'PreCompact' && payload.trigger === 'auto';
+      return payload.hook_event_name === 'PostCompact' && payload.trigger === 'auto';
     });
+  const listed = () => cockpit.cockpit.sessions.list().find((each) => each.key === SAID_KEY);
 
   await cockpit.say(`Keep this text in mind; reply OK.\n${longText(0)}`);
   await nextIdle(cockpit, 0);
   for (let round = 1; round < PROMPTS_FOR_A_COMPACTION && !autoCompaction(); round++) {
+    // A summary armed after the last turn, or while idle, leaves the session waiting for a prompt.
+    expect(listed()?.state).toBe('idle');
     const before = idlesSoFar(cockpit);
     await cockpit.send(SAID_KEY, `Keep this text in mind too; reply OK.\n${longText(round)}`);
     await nextIdle(cockpit, before);
@@ -102,7 +110,7 @@ it('L2 — An automatic compaction on the real model: with its threshold set low
   expect(autoCompaction(), `No automatic compaction in ${PROMPTS_FOR_A_COMPACTION} prompts.`).toBe(
     true,
   );
-  expect(cockpit.cockpit.sessions.list().find((each) => each.key === SAID_KEY)?.state).toBe('idle');
+  await eventually(() => expect(listed()?.state).toBe('idle'), undefined, PATIENCE.liveTurn);
   await eventually(
     () =>
       expect(events).toContainEqual(

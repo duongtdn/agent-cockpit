@@ -377,7 +377,10 @@ state: `starting` (the agent is launching), `busy` (it works on a turn),
 why, `canResume` whether its conversation is still kept). Each state carries
 `since`, when it began. A turn the person interrupts in the terminal ends
 `idle`; a background task's work never makes the session `busy`, but the
-turn the agent starts itself when a task finishes does; a compaction begun
+turn the agent starts itself when a task finishes does; an automatic
+compaction never does (Claude Code runs one inside a turn, or writes its
+summary in the background, beside a turn, after it or while idle, and
+applies it at a later request); a `/compact` begun
 while `idle` is `busy`, then the same `idle` again, its `since` kept, also
 when it fails or the person interrupts it (the agent's conversation tells
 the interruption, since no hook the cockpit reads does). A conversation the agent moves to (Claude Code's `/clear` starts one

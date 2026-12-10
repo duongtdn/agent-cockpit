@@ -155,7 +155,7 @@ function eventsOf(payload: Record<string, unknown>): DriverEvent[] {
     case 'StopFailure':
       return [{ type: 'turn-failed', error: turnError(payload) }];
     case 'PreCompact':
-      return [{ type: 'compaction-began' }];
+      return compactionBegan(payload.trigger);
     case 'PostCompact':
       return [compactionEnded(payload.trigger)];
     case 'SessionEnd':
@@ -183,6 +183,16 @@ function promptTaken(prompt: unknown, turn: unknown): DriverEvent {
   if (typeof prompt !== 'string') return { type: 'prompt-taken', ...ofTurn };
   const byAgent = prompt.startsWith(AGENTS_OWN_PROMPT) ? { byAgent: true as const } : {};
   return { type: 'prompt-taken', prompt, ...ofTurn, ...byAgent };
+}
+
+/**
+ * A compaction began, as a `/compact` begins one. An automatic one begins
+ * nothing: Claude Code may write its summary beside a turn, after it or
+ * while idle, and apply it at a later request, when its `PostCompact`
+ * comes; one it runs at once runs inside a turn, already `busy`.
+ */
+function compactionBegan(trigger: unknown): DriverEvent[] {
+  return trigger === 'auto' ? [] : [{ type: 'compaction-began' }];
 }
 
 /** The compaction ended: done, with its trigger, when `PostCompact` names one. */

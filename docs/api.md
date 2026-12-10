@@ -500,7 +500,11 @@ included; a resumed one from where it stood. What the cockpit reads
 of the conversation outside the hooks (an interruption, a compaction), and
 an ended session's `canResume`, follow the new one; an interruption
 recorded in the conversation left just before the move still ends the
-turn open then. A compaction begun while `idle` returns the session to
+turn open then. Claude Code's automatic compaction never makes a session
+`busy`: one it runs at once runs inside a turn, and one whose summary it
+writes in the background (beside a turn, after it or while `idle`) is
+applied at a later request, where its `PostCompact` tells it done. A
+`/compact` begun while `idle` returns the session to
 the `idle` it left when it ends (`PostCompact`), when it fails (Claude
 Code's `StopFailure` of the compaction's own agent, told from a
 background task's by the tasks the session's hooks named), and when a

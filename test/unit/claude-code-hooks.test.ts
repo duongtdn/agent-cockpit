@@ -217,11 +217,24 @@ describe("what Claude Code's hooks tell the core", () => {
     ]);
   });
 
-  it('PreCompact and PostCompact: a compaction begins and ends', () => {
+  it('PreCompact and PostCompact of a /compact: a compaction begins and ends', () => {
     expect(eventsOfPayload(payload('PreCompact'))).toEqual([{ type: 'compaction-began' }]);
     expect(eventsOfPayload(payload('PostCompact'))).toEqual([
       { type: 'compaction-ended', done: { trigger: 'manual' } },
     ]);
+  });
+
+  it("an automatic PreCompact begins nothing: the agent may write the summary beside a turn, after it or while idle, and apply it at a later request; only that compaction's PostCompact tells it done", () => {
+    // Seen live (the live suite's L2, 2.1.337): the same payload as a /compact's, trigger `auto`.
+    expect(eventsOfPayload({ ...payload('PreCompact'), trigger: 'auto' })).toEqual([]);
+    expect(eventsOfPayload({ ...payload('PostCompact'), trigger: 'auto' })).toEqual([
+      { type: 'compaction-ended', done: { trigger: 'auto' } },
+    ]);
+  });
+
+  it('a PreCompact of no trigger it knows begins a compaction, as a /compact does', () => {
+    const { trigger: _, ...untold } = payload('PreCompact');
+    expect(eventsOfPayload(untold)).toEqual([{ type: 'compaction-began' }]);
   });
 
   it("SubagentStop: a background task finished, named by its agent_id, though it is the task's hook", () => {
