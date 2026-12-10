@@ -272,7 +272,7 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   (8; 30 SIGTERM idle or with a turn held, the conversation resumed; 32
   mid-turn: the prompt kept, no partial answer, no marker; 129 at the
   trust dialog, no hook, and on a launch command's panel), `driver` (14,
-  29), `interrupting` (6, 22, 95 an interruption recorded before the next
+  29), `interrupting` (6 Esc firing `Interrupt` alone, 22, 95 an interruption recorded before the next
   prompt; 23 an early Esc over an empty box withdraws the prompt into it;
   24 one Esc on an idle, empty box changes nothing, two open the rewind
   menu; 25 Ctrl+U; 28 a background subagent runs on past an Esc; 128 an
@@ -375,8 +375,8 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   `Elicitation` hook held, its payload, no form and no `Notification`
   while held, the reply's accept with content, decline, cancel, a URL's
   accept, content off the form passed unchecked, no reply stopping the
-  turn, Esc while held stopping it and leaving the hook open, a `{}` then
-  showing a stray form, a `cancel` nothing; 153 let go: the form in the
+  turn, Esc while held stopping it and closing the hook, no form after;
+  153 let go: the form in the
   terminal, `elicitation_dialog`, Accept, Decline and Esc each firing
   `ElicitationResult` and the turn going on, Ctrl+C nothing, Esc on the
   form then Esc stopping the turn (one marker, of either kind), one Esc on

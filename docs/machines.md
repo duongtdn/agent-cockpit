@@ -164,7 +164,7 @@ on these programs, on CI too.
 ## The agent's tested range
 
 The range of agent versions each driver was tested on: its contract tests
-ran on them. The Claude Code driver's tested range is 2.1.332 to 2.1.332.
+ran on them. The Claude Code driver's tested range is 2.1.337 to 2.1.337.
 Its oldest end is the version the contract tests are pinned to; its newest
 is the newest release of the agent that passed them beside it, in one green
 nightly run on the release's code. A version between the two counts as
@@ -176,7 +176,7 @@ and answers an agent that asks for another with that one.
 
 The driver reads the version of the agent each launch would run: the first
 executable `claude` on the launch's `PATH`, asked `claude --version`
-(which prints `2.1.332 (Claude Code)`, with no dialog and no hook, whatever
+(which prints `2.1.337 (Claude Code)`, with no dialog and no hook, whatever
 its configuration lacks). It asks once per executable, known by its real path and its time
 of change, so an update of the agent is read anew at the next launch.
 `createCockpit` reads it too, for `status()`; an agent missing then is no

@@ -37,7 +37,7 @@ const NEXT_ANSWER = turn('Going on.');
 /**
  * Every hook of the turn that answers the next prompt: the prompt, its
  * answer shown, the end. With every event registered, these alone since
- * the Esc mean the interruption fired none.
+ * the Esc, after its `Interrupt`, mean the interruption fired no other.
  */
 const NEXT_TURN_HOOKS = ['UserPromptSubmit', 'MessageDisplay', 'Stop'];
 
@@ -59,14 +59,28 @@ async function expectInterruption(
   await session.press('Escape');
 
   await agent.eventually(() => expect(userTexts(session)).toContain(interrupted.marker));
+  await expectInterruptOfEsc(agent);
   await submitPrompt(agent, session, NEXT_PROMPT);
-  expect(hooksSince()).toEqual(['UserPromptSubmit']);
+  expect(hooksSince()).toEqual(['Interrupt', 'UserPromptSubmit']);
   const stop = await agent.hook('Stop');
   expect(stop.payload.last_assistant_message).toBe('Going on.');
-  expect(hooksSince()).toEqual(NEXT_TURN_HOOKS);
+  expect(hooksSince()).toEqual(['Interrupt', ...NEXT_TURN_HOOKS]);
   await agent.eventually(() =>
     expect(userTexts(session)).toEqual([interrupted.prompt, interrupted.marker, NEXT_PROMPT]),
   );
+}
+
+/**
+ * What `Interrupt` says of a person's Esc in the terminal: a person stopped
+ * the turn, there. The agent posts it a moment after the Esc, behind what
+ * the Esc shows (the transcript's marker, the prompt back in the box).
+ */
+const INTERRUPTED_BY_ESC = { source: 'user', reason: 'stop', via: 'terminal' };
+
+/** Waits for the `Interrupt` of an Esc in the terminal, and checks what it says. */
+async function expectInterruptOfEsc(agent: ContractAgent): Promise<void> {
+  const interrupt = await agent.hook('Interrupt');
+  expect(interrupt.payload).toMatchObject(INTERRUPTED_BY_ESC);
 }
 
 /** Gives what tells the events of the hooks received from now on. */
@@ -140,13 +154,13 @@ async function interruptWhileAToolRuns(): Promise<void> {
   await expectInterruption(agent, session, { prompt: 'wait', marker: INTERRUPTED_FOR_TOOL_USE });
 }
 
-it('6 — Esc while the agent generates or runs a tool fires no hook; the transcript records an interruption marker at once', {
+it("6 — Esc while the agent generates or runs a tool fires Interrupt (a person's stop, in the terminal) and no other hook; the transcript records an interruption marker at once", {
   tags: ['agent'],
 }, async () => {
   await Promise.all([interruptWhileGenerating(), interruptWhileAToolRuns()]);
 });
 
-it('22 — Esc while the agent writes: the transcript records [Request interrupted by user] at once and no hook fires; the driver reads the marker, and the session is idle until the next prompt', async () => {
+it('22 — Esc while the agent writes: the transcript records [Request interrupted by user] at once and no hook the driver registers fires; the driver reads the marker, and the session is idle until the next prompt', async () => {
   const cockpit = await startContractCockpit();
   // Held once its text is written: the agent is writing its answer.
   cockpit.api.script(
@@ -235,7 +249,7 @@ it('95 — the interruption marker carries the time the agent recorded it, earli
 /** A prompt the model has produced nothing for when the Esc comes. */
 const WITHDRAWN = 'withdraw this prompt';
 
-it("23 — Esc before the model produced anything, the input box empty, withdraws the prompt: it is back in the box, with no spinner's row above it; no hook fires, the transcript records nothing of the withdrawal, and the next prompt's conversation leaves it out", {
+it("23 — Esc before the model produced anything, the input box empty, withdraws the prompt: it is back in the box, with no spinner's row above it; Interrupt fires (a person's stop, in the terminal) and no other hook, the transcript records nothing of the withdrawal, and the next prompt's conversation leaves it out", {
   tags: ['agent'],
 }, async () => {
   const agent = await startContractAgent();
@@ -260,18 +274,19 @@ it("23 — Esc before the model produced anything, the input box empty, withdraw
     return screen;
   });
   expect(await agent.waitFor('the held request to end', held.ended)).toBe('client-gone');
+  await expectInterruptOfEsc(agent);
   const hooksOfTheEsc = hooksSince();
   // The barrier: the box cleared, the next prompt arrives alone, and a hook or a marker of the
   // withdrawal would come before its own.
   await session.press('C-u');
   await agent.eventually(async () => expect(boxOf(await session.screen())).toBe(''));
   await submitPrompt(agent, session, NEXT_PROMPT);
-  expect(hooksSince()).toEqual(['UserPromptSubmit']);
+  expect(hooksSince()).toEqual(['Interrupt', 'UserPromptSubmit']);
   await agent.hook('Stop');
   const next = await agent.api.conversationRequest(2);
 
   expect(spinnerRow(withdrawn)).toBeUndefined();
-  expect(hooksOfTheEsc).toEqual([]);
+  expect(hooksOfTheEsc).toEqual(['Interrupt']);
   expect(conversationTexts(next)).toContain(NEXT_PROMPT);
   expect(conversationTexts(next).join('\n')).not.toContain(WITHDRAWN);
   // The withdrawn prompt's own entry stays in the file; nothing is written of its withdrawal.
@@ -491,7 +506,7 @@ const DRAFT_CASES: readonly DraftCase[] = [
 ];
 
 for (const { name, draft, submitWithDraft } of DRAFT_CASES) {
-  it(`128 — An Esc before the model produced anything, with ${name} in the input box, interrupts instead of withdrawing: the transcript records [Request interrupted by user], no hook fires, and the box holds the draft alone, exactly`, {
+  it(`128 — An Esc before the model produced anything, with ${name} in the input box, interrupts instead of withdrawing: the transcript records [Request interrupted by user], Interrupt fires (a person's stop, in the terminal) and no other hook, and the box holds the draft alone, exactly`, {
     tags: ['agent'],
   }, async () => {
     const agent = await startContractAgent();
@@ -518,9 +533,10 @@ for (const { name, draft, submitWithDraft } of DRAFT_CASES) {
       return screen;
     });
     expect(await agent.waitFor('the held request to end', held.ended)).toBe('client-gone');
+    await expectInterruptOfEsc(agent);
     // The barrier: what the box holds, submitted, arrives exactly as the agent holds it.
     const { hook } = await submitInputBox(agent, session, (box) => sameText(box, draft));
-    expect(hooksSince()).toEqual(['UserPromptSubmit']);
+    expect(hooksSince()).toEqual(['Interrupt', 'UserPromptSubmit']);
     await agent.hook('Stop');
 
     expect(boxOf(afterTheEsc)).toBe(draft);

@@ -504,7 +504,7 @@ turn open then. A compaction begun while `idle` returns the session to
 the `idle` it left when it ends (`PostCompact`), when it fails (Claude
 Code's `StopFailure` of the compaction's own agent, told from a
 background task's by the tasks the session's hooks named), and when a
-person interrupts it, which no hook tells: the agent then writes the
+person interrupts it, which no hook the cockpit reads tells: the agent then writes the
 command's caveat alone into its conversation, where the cockpit reads it.
 Only a caveat the agent recorded once the compaction began ends it; an
 earlier command's entries, written late (a `/compact` sent right after

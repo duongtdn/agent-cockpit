@@ -94,6 +94,7 @@ export const HOOK_EVENTS: readonly string[] = [
   'SessionEnd',
   'Stop',
   'StopFailure',
+  'Interrupt',
   'SubagentStart',
   'SubagentStop',
   'PreCompact',

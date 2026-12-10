@@ -93,7 +93,7 @@ describe("what Claude Code's hooks tell the core", () => {
     const pre = payload('PreToolUse', { tool_name: 'Bash' });
     expect(eventsOfPayload(pre)).toEqual([
       { type: 'working' },
-      { type: 'call-started', ref: pre.tool_use_id, tool: 'Bash', summary: 'Nothing' },
+      { type: 'call-started', ref: pre.tool_use_id, tool: 'Bash', summary: 'Run touch after.txt' },
     ]);
     const post = payload('PostToolUse', { tool_name: 'Read' });
     expect(eventsOfPayload(post)).toEqual([
@@ -110,7 +110,7 @@ describe("what Claude Code's hooks tell the core", () => {
         type: 'call-started',
         ref: pre.tool_use_id,
         tool: 'Bash',
-        summary: 'touch inner.txt',
+        summary: 'Create inner.txt',
         task,
       },
     ]);
@@ -428,7 +428,7 @@ describe("the start of a call, which a channel request's task is read from", () 
       type: 'call-started',
       ref: body.tool_use_id,
       tool: 'Bash',
-      summary: 'Nothing',
+      summary: 'Run touch after.txt',
     });
   });
 
@@ -469,7 +469,7 @@ describe('what the hooks tell of the activity', () => {
   });
 
   it("PostToolUseFailure: the call ended, failed, with the agent's error and the time it took", () => {
-    const body = payload('PostToolUseFailure');
+    const body = payload('PostToolUseFailure', { error: 'Exit code 3' });
 
     expect(eventsOfPayload(body)).toEqual([
       {
@@ -477,7 +477,7 @@ describe('what the hooks tell of the activity', () => {
         ref: body.tool_use_id,
         outcome: 'failed',
         error: 'Exit code 3',
-        durationMs: 41,
+        durationMs: body.duration_ms,
       },
     ]);
   });
@@ -533,7 +533,7 @@ describe('what the hooks tell of the activity', () => {
     const helpers = payload('SubagentStop', { agent_type: '' });
 
     expect(eventsOfPayload(stop)).toEqual([
-      { type: 'task-finished', id: stop.agent_id, lastMessage: 'Counted.' },
+      { type: 'task-finished', id: stop.agent_id, lastMessage: 'Made.' },
     ]);
     expect(eventsOfPayload(silent)).toEqual([{ type: 'task-finished', id: stop.agent_id }]);
     expect(eventsOfPayload(helpers)).toEqual([]);

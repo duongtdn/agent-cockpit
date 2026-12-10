@@ -225,31 +225,23 @@ it(
 );
 
 it(
-  '60 — Held: Esc stops the turn (the marker for tool use, no Stop) and leaves the hook open, the server told its call is cancelled; an empty answer then shows a stray form, a cancel shows nothing',
+  '60 — Held: Esc stops the turn (the marker for tool use, no Stop) and closes the hook, the server told its call is cancelled; no form shows after',
   async () => {
     const agent = await elicitingAgent();
     agent.hooks.hold('Elicitation');
     const session = await startedSession(agent);
 
-    const first = await called(agent, session, ROOF_TOOL, []);
+    const held = await called(agent, session, ROOF_TOOL, []);
     await untilShown(agent, session, HOOK_RUNNING);
     await session.press('Escape');
     await agent.eventually(async () =>
       expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE),
     );
     await agent.eventually(() => expect(callsCancelled(agent.root)).toBe(1));
-    expect(first.isOpen()).toBe(true);
-    expect(received(agent, 'Stop')).toEqual([]);
-    first.answer({});
-    await untilShown(agent, session, FORM_SHOWN);
-    await cancelByEsc(session);
+    await agent.eventually(() => expect(held.isOpen()).toBe(false));
 
-    const second = await called(agent, session, ROOF_TOOL, []);
-    await untilShown(agent, session, HOOK_RUNNING);
-    await session.press('Escape');
-    await agent.eventually(() => expect(callsCancelled(agent.root)).toBe(2));
-    second.answer(elicitationReply('cancel'));
     expect(await shownWithin(session, FORM_SHOWN, PATIENCE.keyWithoutEffect)).toBe(false);
+    expect(received(agent, 'Stop')).toEqual([]);
   },
   PATIENCE.longContractTest,
 );

@@ -11,7 +11,9 @@ describe("the one line a call's summary is", () => {
       tool_name: 'Bash',
     });
 
-    expect(toolSummary(tool as string, input as Record<string, unknown>)).toBe('Nothing');
+    expect(toolSummary(tool as string, input as Record<string, unknown>)).toBe(
+      'Run touch after.txt',
+    );
   });
 
   it.each([

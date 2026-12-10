@@ -82,7 +82,7 @@
     }
   },
   "devDependencies": {
-    "@anthropic-ai/claude-code": "2.1.332",
+    "@anthropic-ai/claude-code": "2.1.337",
     "@biomejs/biome": "2.6.9",
     "@types/node": "22.20.7",
     "@types/ws": "8.18.2",

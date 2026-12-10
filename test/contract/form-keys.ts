@@ -10,7 +10,7 @@ import { pressOnDialog } from './dialog-keys.ts';
 /** Accepts the roof form shown in the terminal with `flat`, as a person does. */
 export async function acceptFlat(session: AgentSession): Promise<void> {
   await pressOnDialog(session, 'Right', (screen) => screen?.includes('◯ flat') === true);
-  await pressOnDialog(session, 'Enter', (screen) => screen?.includes('Roof: flat') === true);
+  await pressOnDialog(session, 'Enter', (screen) => /Roof\*: +flat/u.test(screen ?? ''));
   await pressOnDialog(session, 'Enter', (screen) => screen?.includes(FORM_SHOWN) === false);
 }
 

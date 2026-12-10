@@ -380,7 +380,7 @@ why, `canResume` whether its conversation is still kept). Each state carries
 turn the agent starts itself when a task finishes does; a compaction begun
 while `idle` is `busy`, then the same `idle` again, its `since` kept, also
 when it fails or the person interrupts it (the agent's conversation tells
-the interruption, since no hook does). A conversation the agent moves to (Claude Code's `/clear` starts one
+the interruption, since no hook the cockpit reads does). A conversation the agent moves to (Claude Code's `/clear` starts one
 under a new id) is the one the session follows from then on, and the one
 an ended session's `canResume` tells of, and a resume will take up. `cockpit.sessions.follow` and the client's
 `sessions.follow` give the whole list at once, then at every change.
