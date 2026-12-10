@@ -170,6 +170,9 @@ is the newest release of the agent that passed them beside it, in one green
 nightly run on the release's code. A version between the two counts as
 tested, whether or not a run met it. `cockpit.status().testedRange` gives
 the range; until a first release, it holds the pinned version alone.
+The app's channel is an MCP server the agent connects to; it speaks MCP
+protocol version `2025-11-25`, the one the agents of the range ask for,
+and answers an agent that asks for another with that one.
 
 The driver reads the version of the agent each launch would run: the first
 executable `claude` on the launch's `PATH`, asked `claude --version`

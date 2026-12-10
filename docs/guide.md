@@ -3,20 +3,10 @@
 The concepts an app meets when it uses `@duongtdn/agent-cockpit`. For the
 exact names and types, read the [API reference](api.md).
 
-**Status:** built so far: a cockpit mounted in the app's server, the units
-of work (a job run in every state of its key's session, sending, opening,
-starting over, interrupting, ending and removing, their records, the cap
-on live sessions, the idle timeout, a launcher form from the jobs'
-descriptions and choices), the sessions followed live, a
-session's terminal in the page, access (the app's own API routes, opening
-beyond loopback, and renewing the token), the agent's asks (permissions,
-questions and plans to approve), followed and answered on a page, the
-app's channel (notices and requests between the agent and the app), the
-one-shot call (one headless call of the agent from the app's server), and the
-Claude Code driver: its
-options, a job's driver part, the sandbox and the agent's version. The sections after "Getting started" are
-written as the parts they describe are built; until then they only say what
-they will cover. [examples/jobs-console](../examples/jobs-console/DEMO.md) is
+Everything this guide describes is built. The README's
+[first working page](../README.md#a-first-working-page) is the shortest
+app that runs; "Getting started" below says what its calls do and what it
+does not show. [examples/jobs-console](../examples/jobs-console/DEMO.md) is
 a whole app that does what this guide shows;
 [examples/translate-and-access](../examples/translate-and-access/DEMO.md)
 shows access, and a one-shot call through a route of the app's own;
@@ -30,36 +20,10 @@ asks answered on a page;
 
 The app creates one cockpit in its server, with its name, its folder, the
 driver and its jobs, mounts it under a prefix, and prints the link a person
-opens. On Fastify:
-
-```js
-import { createCockpit } from '@duongtdn/agent-cockpit';
-import { claudeCode } from '@duongtdn/agent-cockpit/claude-code';
-import { cockpitFastify } from '@duongtdn/agent-cockpit/fastify';
-import Fastify from 'fastify';
-import { z } from 'zod';
-
-const cockpit = await createCockpit({
-  name: 'my-app',
-  directory: process.cwd(),
-  driver: claudeCode(),
-  jobs: [
-    {
-      id: 'explain',
-      title: 'Explain a file',
-      args: z.object({ file: z.string() }),
-      key: ({ file }) => `explain-${file.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-      prompt: ({ file }) => `Explain the file ${file} in a few sentences.`,
-    },
-  ],
-});
-
-const app = Fastify();
-await app.register(cockpitFastify(cockpit), { prefix: '/cockpit' });
-// … the app's own routes, its page among them …
-await app.listen({ host: '127.0.0.1', port: 4310 });
-console.log(`Open ${cockpit.link('http://127.0.0.1:4310/')}`);
-```
+opens. The README's [first working page](../README.md#a-first-working-page)
+does it on Fastify, in its `server.js`: `createCockpit`, then
+`app.register(cockpitFastify(cockpit), { prefix: '/cockpit' })`, then
+`app.listen` on `127.0.0.1`, and `cockpit.link(…)` printed.
 
 `createCockpit` takes the app's lock: a second process of the same app
 waits 5 seconds for the first to exit, then rejects with `cockpit-locked`.
@@ -129,56 +93,28 @@ sessions, `./terminal` to mount a session's terminal. Both take `baseUrl`,
 the prefix the cockpit is mounted under. The page links xterm.js's style
 sheet, `@xterm/xterm/css/xterm.css`.
 
-```js
-import { createCockpitClient } from '@duongtdn/agent-cockpit/client';
-import { mountTerminal } from '@duongtdn/agent-cockpit/terminal';
-
-const client = createCockpitClient({ baseUrl: '/cockpit' }); // takes the token from the link
-client.on('error', (error) => showConnection(error.code)); // 'no-token', 'refused', 'unreachable'
-client.sessions.follow((sessions) => showSessions(sessions)); // now, then at every change
-
-const result = await client.run('explain', { file: 'README.md' }); // { action: 'started', state: 'busy' }
-
-const terminal = mountTerminal(document.getElementById('terminal'), 'explain-readme-md', {
-  baseUrl: '/cockpit',
-});
-terminal.on('status', (status) => showStatus(status)); // 'connecting' | 'open' | 'held' | 'closed' | 'ended'
-```
+The README's `page.js` uses both. `createCockpitClient({ baseUrl })` takes
+the token from the link (below). `client.on('error', handler)` tells why the
+client cannot connect (`no-token`, `refused`, `unreachable`), and
+`client.sessions.follow(handler)` gives the sessions' list at once, then at
+every change. `client.run(jobId, args)` resolves once the session left
+`starting`, with what it did: `{ action: 'started', state: 'busy' }` for a
+first run (see [Run, send and open](#run-send-and-open)).
+`mountTerminal(element, key, { baseUrl })` mounts the session's terminal,
+and `terminal.on('status', handler)` follows it: `connecting`, `open`,
+`held`, `closed` or `ended` (see [The terminal](#the-terminal)).
 
 With a bundler, import the entries by their names, and the style sheet from
 the page's code or its HTML. Without one, the page loads the modules as the
-package built them, through an import map:
-
-```html
-<link rel="stylesheet" href="/modules/xterm/xterm.css" />
-<script type="importmap">
-  {
-    "imports": {
-      "@duongtdn/agent-cockpit/client": "/modules/agent-cockpit/client/index.js",
-      "@duongtdn/agent-cockpit/terminal": "/modules/agent-cockpit/terminal/index.js",
-      "@xterm/xterm": "/modules/xterm/xterm.mjs",
-      "@xterm/addon-fit": "/modules/addon-fit/addon-fit.mjs"
-    }
-  }
-</script>
-<script type="module" src="/page.js"></script>
-```
-
-The app's server then serves the `.js` files of the package's `dist/client/`,
-`dist/terminal/` and `dist/shared/` folders (the entries import one another
-by relative paths), xterm.js's `lib/xterm.mjs` and `css/xterm.css`, and
-`@xterm/addon-fit`'s `lib/addon-fit.mjs`. xterm.js is a dependency of the
-cockpit, not of the app: under pnpm, which lets a package see only its own
-dependencies, the app finds it from the cockpit's entry. The example's
-`server.js` serves the same files.
-
-```js
-import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
-
-const fromCockpit = createRequire(import.meta.resolve('@duongtdn/agent-cockpit/terminal'));
-const xtermFolder = dirname(fromCockpit.resolve('@xterm/xterm/package.json'));
-```
+package built them, through an import map, as the README's `index.html`
+does. The app's server then serves the `.js` files of the package's
+`dist/client/`, `dist/terminal/` and `dist/shared/` folders (the entries
+import one another by relative paths), xterm.js's `lib/xterm.mjs` and
+`css/xterm.css`, and `@xterm/addon-fit`'s `lib/addon-fit.mjs`, as the
+README's `server.js` does. xterm.js is a dependency of the cockpit, not of
+the app: under pnpm, which lets a package see only its own dependencies,
+the app finds it from the cockpit's entry
+(`createRequire(import.meta.resolve('@duongtdn/agent-cockpit/terminal'))`).
 
 ### The link
 
@@ -556,9 +492,10 @@ taken its first prompt.
 | no record                 | `nothing-to-interrupt`          | `nothing-to-end`                            | `nothing-to-remove` (when no session either)    |
 | `starting`                | `wrong-state`                   | `wrong-state`                               | `wrong-state`                                   |
 
-A session `waiting` on an ask (see [Asks](#asks)) is stopped and ended
-as a `busy` one; channel requests, still to come, will be too. "`waiting`
-in the terminal" in the table is a dialog, a panel or a screen, no ask.
+A session `waiting` on an ask (see [Asks](#asks)) or on a request of the
+app's channel (see [The channel](#the-channel)) is stopped and ended as a
+`busy` one. "`waiting` in the terminal" in the table is a dialog, a panel
+or a screen, no ask.
 
 **Stop** (`interrupt`) does what the person's Esc does in the terminal:
 it stops the agent's turn, and resolves once the session is `idle` again,

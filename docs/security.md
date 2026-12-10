@@ -14,10 +14,10 @@ section gathers them.
 ## Whom the cockpit defends against
 
 A page that drives a coding agent can do what the agent can do. The
-terminal is a shell on the machine. Running a job, and later sending a
-prompt or answering an ask, is a shell by another route: one "allow" lets
-the agent run a command. Following the sessions shows the content of the
-work. The cockpit guards all of them alike.
+terminal is a shell on the machine. Running a job, sending a prompt or
+answering an ask is a shell by another route: one "allow" lets the agent
+run a command. Following the sessions shows the content of the work. The
+cockpit guards all of them alike.
 
 It runs sessions on a person's own machine, for that person. It keeps out:
 
@@ -707,9 +707,11 @@ must do itself:
 - code the agent runs outside the sandbox, which can still write a file
   that starts code at the next launch (a settings file's hook, an MCP
   server, a plugin);
-- in `bypassPermissions`, the agent's own file tools, which act as the
-  person: they write any file the denies do not name, among them files
-  that start code at the next launch outside the sandbox (a script a hook
+- in `acceptEdits` (inside the work folder), `auto` (where its check
+  approves) and `bypassPermissions`, the agent's own file tools, which act
+  as the person: they write unasked any file the denies do not name, among
+  them files that start code at the next launch outside the sandbox (a
+  script a hook
   or an MCP server runs, a shell's startup file). The denies on the files
   the cockpit can name are defense in depth, not a boundary;
 - a hidden variable, which a process of the app's user can still read in
