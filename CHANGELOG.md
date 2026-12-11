@@ -14,6 +14,14 @@ may break.
   launched with `/help` never went `idle` once the panel closed, and one
   that met the key question ended `unobservable`. The driver now reads
   their words whatever their case.
+- On Claude Code 2.1.341, a permission dialog drawn while the input box
+  holds text leaves the box under it, keeping the keys until it is sent or
+  cleared. A `send` stopped by such a dialog (`wrong-state`) left what it
+  had typed in the box, where the person's next Enter, meant for the
+  dialog, sent it to the model. The driver now clears what it typed, and
+  presses nothing more: the dialog answers at once, and the refusal names
+  the keys that bring the person's draft back. Such a screen reads as a
+  dialog, not as an input box ready for a prompt.
 
 ## 0.1.1 - 2026-12-10
 

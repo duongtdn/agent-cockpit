@@ -729,6 +729,21 @@ export function turnPromptPath(turn: string, prompt: string): string {
 const WITHDRAWN = 'withdrawn:';
 
 /**
+ * The start of the screen a stub driver reads as a dialog that waits for
+ * the input box, the box holding the text that follows: its
+ * `dialogWaitsForTheBox` while that text is not empty.
+ */
+const WAITING_FOR_THE_BOX = 'waiting-for-the-box:';
+
+/**
+ * The screen a stub driver reads as a dialog drawn over the input box that
+ * waits for it: the keys go to the box, which holds the text.
+ */
+export function dialogOverTheBox(text: string): string {
+  return `${WAITING_FOR_THE_BOX}${text}`;
+}
+
+/**
  * The screen a stub driver reads as the input box holding the prompt, put
  * back by an early Esc, with no sign that the agent works: its
  * `promptWithdrawn` for that prompt.
@@ -740,6 +755,7 @@ export function withdrawnScreen(prompt: string): string {
 /** The input box a stub driver reads: on the `input-box` screen, empty; on a withdrawn one, the prompt. */
 function readStubInputBox(text: string): InputBox | undefined {
   if (text.startsWith(WITHDRAWN)) return { text: text.slice(WITHDRAWN.length) };
+  if (text.startsWith(WAITING_FOR_THE_BOX)) return { text: text.slice(WAITING_FOR_THE_BOX.length) };
   return text === 'input-box' ? { text: '' } : undefined;
 }
 
@@ -772,7 +788,7 @@ function readStubScreen(text: string): ScreenReading {
   if (text === 'input-box' || text.startsWith(WITHDRAWN)) return { shows: 'input-box' };
   if (text === 'panel') return { shows: 'panel', panel: 'panel' };
   if (text === 'unknown') return { shows: 'unknown' };
-  if (text === 'dialog') return { shows: 'dialog' };
+  if (text === 'dialog' || text.startsWith(WAITING_FOR_THE_BOX)) return { shows: 'dialog' };
   if (text.startsWith('dialog:')) {
     return { shows: 'dialog', dialog: text.slice('dialog:'.length) as StartupDialog };
   }
@@ -916,6 +932,8 @@ export function createStubDriver(): StubDriver {
       readyForAPrompt: (text) => text === 'input-box',
     },
     readInputBox: readStubInputBox,
+    dialogWaitsForTheBox: (text) =>
+      text.startsWith(WAITING_FOR_THE_BOX) && text !== WAITING_FOR_THE_BOX,
     typePrompt: typeAsADriverDoes,
     clearInputBox: clearAsADriverDoes,
     failNextLaunch(error) {

@@ -163,6 +163,10 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   's9-config-launch': panel('config'),
   's9-cost-launch': panel('cost'),
   's9-status-launch': panel('status'),
+  // A permission dialog drawn while the box held text: the box stays under it, keeping the keys
+  // until it is sent or cleared (`Send or clear your message to answer`): a dialog, not a box
+  // free to type into.
+  's9-permission-dialog-over-a-prompt': UNNAMED,
 };
 
 /** The screens of each case in each mode the driver runs, named `s6-<mode>-<case>`. */
@@ -462,4 +466,42 @@ describe("the Claude Code driver's sign on screen that the agent waits for a pro
       expect(ready(name)).toBe(false);
     },
   );
+});
+
+describe("the Claude Code driver's reading of a dialog that waits for the input box", () => {
+  const waits = (text: string) => claudeCode().dialogWaitsForTheBox(text);
+  const overAPrompt = () => screen('s9-permission-dialog-over-a-prompt');
+
+  it('reads a dialog drawn over a box that holds text: the keys go to the box', () => {
+    expect(waits(overAPrompt())).toBe(true);
+  });
+
+  it('reads no wait once the box is empty: the dialog takes the keys', () => {
+    // The same screen, its box emptied: a plain rule, the prompt arrow alone.
+    const emptied = overAPrompt().replace(
+      /^─── ↑ \d+ more ─+\n(?: {2}w\d.*\n)+/mu,
+      `${'─'.repeat(120)}\n❯ \n`,
+    );
+    const box = claudeCode().readInputBox(emptied);
+
+    expect(box?.text.trim()).toBe('');
+    expect(waits(emptied)).toBe(false);
+  });
+
+  it.each(['s8-permission-dialog', 's6-default-idle-draft', 's9-help-closed', 's1-trust-0'])(
+    "reads no wait on %s: a dialog in the box's place, or a box with no dialog over it",
+    (name) => {
+      expect(waits(screen(name))).toBe(false);
+    },
+  );
+
+  it('reads none of the box signs from the box under the dialog: no panel closed, no prompt withdrawn, no wait for a prompt', () => {
+    const signs = claudeCode().screenStateSigns;
+    const typed = claudeCode().readInputBox(overAPrompt())?.text ?? '';
+
+    expect(typed).not.toBe('');
+    expect(signs.launchPanelClosed(overAPrompt())).toBe(false);
+    expect(signs.readyForAPrompt(overAPrompt())).toBe(false);
+    expect(signs.promptWithdrawn(overAPrompt(), typed)).toBe(false);
+  });
 });

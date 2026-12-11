@@ -1453,6 +1453,7 @@ class SessionRegistry implements Sessions {
       key: entry.key,
       host: this.#options.host,
       readInputBox: (text) => this.#options.driver.readInputBox(text),
+      dialogWaitsForTheBox: (text) => this.#options.driver.dialogWaitsForTheBox(text),
       session: () => (this.#typesInto(entry) ? entry.session : undefined),
     });
     entry.typing = terminal;

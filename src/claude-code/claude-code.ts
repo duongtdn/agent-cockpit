@@ -43,7 +43,12 @@ import { personsFolderIssues, personsStartUpFiles } from './persons-files.js';
 import { readRecord } from './record-reading.js';
 import { readStanding } from './record-standing.js';
 import { sandboxChecker } from './sandbox-check.js';
-import { readInputBox, readScreen, SCREEN_STATE_SIGNS } from './screen-reading.js';
+import {
+  dialogWaitsForTheBox,
+  readInputBox,
+  readScreen,
+  SCREEN_STATE_SIGNS,
+} from './screen-reading.js';
 import { settingsDocument } from './settings-document.js';
 import { TESTED_RANGE } from './tested-range.js';
 import { followTranscript } from './transcript-watch.js';
@@ -280,6 +285,7 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     readScreen,
     screenStateSigns: SCREEN_STATE_SIGNS,
     readInputBox,
+    dialogWaitsForTheBox,
     typePrompt,
     clearInputBox,
     promptFitsLaunch: (prompt) => Buffer.byteLength(prompt) <= MAX_ARGUMENT_BYTES,

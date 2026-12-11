@@ -19,6 +19,7 @@ export const DRIVER_DEFAULTS: Pick<
   | 'screenStateSigns'
   | 'follow'
   | 'readInputBox'
+  | 'dialogWaitsForTheBox'
   | 'typePrompt'
   | 'clearInputBox'
   | 'promptFitsLaunch'
@@ -49,6 +50,7 @@ export const DRIVER_DEFAULTS: Pick<
   },
   follow: () => async () => {},
   readInputBox: () => undefined,
+  dialogWaitsForTheBox: () => false,
   typePrompt: async () => 'not-taken',
   clearInputBox: async () => 'no-input-box',
   promptFitsLaunch: () => true,

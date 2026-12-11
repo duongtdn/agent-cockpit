@@ -69,8 +69,9 @@ const SPINNER_ROW = /^[^\s●❯!] \S[^…]*…/u;
  * by its name, a dialog or panel with no name, a screen it does not know, or
  * nothing it can tell.
  *
- * The input box is read first: it is drawn only once every dialog is
- * answered, and the conversation above it may quote any dialog's words.
+ * A dialog that waits for the box, drawn over it, is read first; then the
+ * input box: otherwise it is drawn only once every dialog is answered, and
+ * the conversation above it may quote any dialog's words.
  * The box is free unless the agent works: the spinner's row above it, or
  * the footer's hint below it, shows that.
  *
@@ -78,6 +79,7 @@ const SPINNER_ROW = /^[^\s●❯!] \S[^…]*…/u;
  * @returns What it shows.
  */
 export function readScreen(text: string): ScreenReading {
+  if (dialogWaitsForTheBox(text)) return { shows: 'dialog' };
   const rows = text.split('\n');
   const box = readBoxRows(rows);
   if (box !== undefined) return isWorking(rows, box) ? NOTHING : { shows: 'input-box' };
@@ -111,6 +113,7 @@ const NOTHING: ScreenReading = { shows: 'nothing' };
 export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
   launchPanelClosed: showsAnIdleBox,
   promptWithdrawn(text, prompt) {
+    if (dialogWaitsForTheBox(text)) return false;
     const rows = text.split('\n');
     const box = readBoxRows(rows);
     // A withdrawn prompt is never in shell mode: the driver types a leading `!` after a space.
@@ -121,11 +124,32 @@ export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
 };
 
 /**
+ * The hint of a dialog drawn while the input box holds text (2.1.341): the
+ * box stays under it and keeps the keys until it is sent or cleared.
+ */
+const WAITS_FOR_THE_BOX = 'send or clear your message to answer';
+
+/**
+ * Tells a dialog drawn over Claude Code's input box that waits for it: its
+ * hint, and below it the box, holding text. Once the box is empty the
+ * dialog takes the keys, and the hint goes.
+ *
+ * @param text - The screen, row by row.
+ * @returns `true` while the dialog waits and the box holds text.
+ */
+export function dialogWaitsForTheBox(text: string): boolean {
+  if (!matchedForm(text).includes(WAITS_FOR_THE_BOX)) return false;
+  const box = readBoxRows(text.split('\n'));
+  return box !== undefined && !isEmptyBox(box);
+}
+
+/**
  * Tells the input box drawn with no spinner's row above it: the agent waits
  * for a prompt, a draft in the box or none. Both the close of a panel a
  * launch prompt opened and a live session found ready are read by it.
  */
 function showsAnIdleBox(text: string): boolean {
+  if (dialogWaitsForTheBox(text)) return false;
   const rows = text.split('\n');
   const box = readBoxRows(rows);
   return box !== undefined && !showsSpinner(rows, box);

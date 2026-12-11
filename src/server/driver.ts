@@ -1209,6 +1209,17 @@ export interface Driver {
    */
   readInputBox(text: string): InputBox | undefined;
   /**
+   * Tells that a dialog drawn over the agent's input box waits for the box:
+   * the box holds text, and every key goes to it until it is sent or
+   * cleared (Claude Code from 2.1.341). Once a tool was used, the core lets
+   * the driver write to a stopped typing's box only while this shows: a
+   * key then reaches the box, never the dialog.
+   *
+   * @param text - The screen, row by row, as the terminal shows it.
+   * @returns `true` while the dialog waits and the box holds text.
+   */
+  dialogWaitsForTheBox(text: string): boolean;
+  /**
    * Types a prompt into the input box of a live session, keeping the
    * person's draft: stashed before, put back after. Each write goes through
    * the terminal, which the core checks; the driver awaits the agent's

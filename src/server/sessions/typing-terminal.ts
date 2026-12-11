@@ -17,6 +17,16 @@ import { SessionHostError } from '../session-host/session-host-error.js';
  */
 const TOOL_USED = 'The agent uses a tool, which may ask over the box.';
 
+/**
+ * How long a write that puts the draft back, once the agent used a tool,
+ * waits for the screen to show a dialog that waits for the box: a dialog is
+ * drawn a moment after its hook.
+ */
+export const DIALOG_DRAWN_BOUND_MS = 3000;
+
+/** How often the screen is read while that write waits. */
+const DIALOG_DRAWN_INTERVAL_MS = 50;
+
 /** What a session's typing terminal works with. */
 export interface TypingTerminalOptions {
   /** The session's key, its name on the host. */
@@ -25,6 +35,11 @@ export interface TypingTerminalOptions {
   readonly host: Pick<SessionHost, 'sendText' | 'sendKeys' | 'readScreen'>;
   /** Reads the agent's input box from its screen: the driver's. */
   readonly readInputBox: (text: string) => InputBox | undefined;
+  /**
+   * Tells a dialog drawn over the input box that waits for it, the box
+   * holding text and taking the keys: the driver's sign.
+   */
+  readonly dialogWaitsForTheBox: (text: string) => boolean;
   /**
    * The session as its hooks tell it now; `undefined` once the core no
    * longer hears it (ended, being ended, or the core closed).
@@ -45,8 +60,11 @@ export interface TypingTerminalOptions {
  * may ask over the box at any moment, stops it. Before every write the
  * screen must show the input box, as the driver reads it. Once stopped,
  * the driver may still put the person's draft back through
- * {@link restoring}, whose writes need only the session heard, no tool used
- * since the typing began, and its box shown.
+ * {@link restoring}, whose writes need only the session heard and its box
+ * shown, with no dialog waiting for the box. Once a tool was used, a
+ * restoring write needs instead a dialog that waits for the box, the box
+ * holding text: a key then reaches the box, never the dialog. The first
+ * such write waits a bounded while for it ({@link DIALOG_DRAWN_BOUND_MS}).
  */
 export class SessionTypingTerminal implements TypingTerminal {
   readonly #options: TypingTerminalOptions;
@@ -64,6 +82,8 @@ export class SessionTypingTerminal implements TypingTerminal {
   #toolUsed = false;
   /** Whether a write to put the draft back was refused: every later one is. */
   #restoreStopped = false;
+  /** Whether a restoring write already waited for a dialog that waits for the box. */
+  #waitedForTheDialog = false;
   #closed = false;
 
   readonly restoring: DraftTerminal = {
@@ -144,9 +164,16 @@ export class SessionTypingTerminal implements TypingTerminal {
     });
   }
 
-  /** Runs a write that puts the draft back while the session is heard, uses no tool, and shows its box. */
+  /**
+   * Runs a write that puts the draft back while the session is heard and
+   * shows its box; once a tool was used, while a dialog waits for the box.
+   */
   async #restoreChecked(write: () => Promise<void>): Promise<void> {
-    const why = this.#refusalToRestore() ?? (await this.#refusalByScreen());
+    const why =
+      this.#refusalToRestore() ??
+      (this.#toolUsed
+        ? await this.#refusalUnlessTheBoxKeepsTheKeys()
+        : await this.#refusalByScreen());
     if (why !== undefined) {
       this.#restoreStopped = true;
       throw new TypingStoppedError(why);
@@ -184,8 +211,21 @@ export class SessionTypingTerminal implements TypingTerminal {
   #refusalToRestore(): string | undefined {
     if (this.#closed) return 'The typing is over.';
     if (this.#restoreStopped) return 'Putting the draft back was stopped.';
-    if (this.#options.session() === undefined) return 'The session is no longer heard.';
-    return this.#toolUsed ? TOOL_USED : undefined;
+    return this.#options.session() === undefined ? 'The session is no longer heard.' : undefined;
+  }
+
+  /**
+   * Refuses a write unless a dialog waits for the box, which keeps the
+   * keys; the first time, once the screen showed it within the bound.
+   */
+  async #refusalUnlessTheBoxKeepsTheKeys(): Promise<string | undefined> {
+    const deadline = Date.now() + (this.#waitedForTheDialog ? 0 : DIALOG_DRAWN_BOUND_MS);
+    this.#waitedForTheDialog = true;
+    for (;;) {
+      if (this.#options.dialogWaitsForTheBox(await this.#screenText())) return undefined;
+      if (this.#closed || Date.now() >= deadline) return TOOL_USED;
+      await new Promise((resolve) => setTimeout(resolve, DIALOG_DRAWN_INTERVAL_MS));
+    }
   }
 
   #refusalByHooks(): string | undefined {
@@ -207,14 +247,21 @@ export class SessionTypingTerminal implements TypingTerminal {
   }
 
   async #refusalByScreen(): Promise<string | undefined> {
+    const text = await this.#screenText();
+    if (this.#options.dialogWaitsForTheBox(text)) return 'A dialog waits over the box.';
+    return this.#options.readInputBox(text) === undefined
+      ? 'The screen shows no input box.'
+      : undefined;
+  }
+
+  /** The screen's text; none once the session is gone. */
+  async #screenText(): Promise<string> {
     const { text } = await this.#options.host
       .readScreen(this.#options.key)
       .catch((error: unknown) => {
         if (error instanceof SessionHostError && error.reason === 'no-session') return { text: '' };
         throw error;
       });
-    return this.#options.readInputBox(text) === undefined
-      ? 'The screen shows no input box.'
-      : undefined;
+    return text;
   }
 }

@@ -13,6 +13,7 @@ import {
   SessionsClosedError,
 } from '../../src/server/sessions/sessions.ts';
 import { START_DEADLINE_MS } from '../../src/server/sessions/start-up-watch.ts';
+import { DIALOG_DRAWN_BOUND_MS } from '../../src/server/sessions/typing-terminal.ts';
 import { createTerminalHolds, type TerminalHolds } from '../../src/server/terminal-hold.ts';
 import type { Session } from '../../src/shared/session.ts';
 import {
@@ -21,6 +22,7 @@ import {
   createRecordingHookAccess,
   createStubDriver,
   createTestAsks,
+  dialogOverTheBox,
   type FakeHost,
   holdNoHook,
   PROMPT_PATH,
@@ -239,7 +241,11 @@ describe('a prompt sent to an `idle` session', () => {
       await terminal.promptTaken(prompt, 0);
       hook('/working');
       await expect(terminal.pressKeys(['C-y'])).rejects.toThrow(TypingStoppedError);
-      await expect(terminal.restoring.pressKeys(['C-y'])).rejects.toThrow(TypingStoppedError);
+      const restored = expect(terminal.restoring.pressKeys(['C-y'])).rejects.toThrow(
+        TypingStoppedError,
+      );
+      await vi.advanceTimersByTimeAsync(DIALOG_DRAWN_BOUND_MS);
+      await restored;
       return 'taken';
     };
 
@@ -261,18 +267,78 @@ describe('a prompt sent to an `idle` session', () => {
     expect(writes()).toEqual(['C-u', 'C-y']);
   });
 
-  it('refuses to put the draft back once the agent used a tool, which may ask over the box', async () => {
+  it('refuses to put the draft back once the agent used a tool, which may ask over the box: no dialog waiting for the box came within the bound', async () => {
     await idleSession();
     driver.typePrompt = async (prompt, terminal) => {
       await terminal.pressKeys(['C-u']);
       hook(`${PROMPT_PATH}<task-notification>`);
       hook('/working');
       await expect(terminal.typeText(prompt)).rejects.toThrow(TypingStoppedError);
-      await expect(terminal.restoring.pressKeys(['C-y'])).rejects.toThrow(TypingStoppedError);
+      const restored = settledLater(terminal.restoring.pressKeys(['C-y']));
+      await vi.advanceTimersByTimeAsync(DIALOG_DRAWN_BOUND_MS - 1);
+      const beforeTheBound = restored.outcome;
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(restored.promise).rejects.toThrow(TypingStoppedError);
+      expect(beforeTheBound).toBeUndefined();
       return { draftLeft: 'In the kill ring.' };
     };
 
     await expect(sending()).rejects.toMatchObject({ code: 'wrong-state', state: 'busy' });
+    expect(writes()).toEqual(['C-u']);
+  });
+
+  it('lets the driver clear its typing from the box under a dialog that waits for the box, once the agent used a tool: each write while the box holds text, none once it is empty', async () => {
+    await idleSession();
+    driver.typePrompt = async (_prompt, terminal) => {
+      await terminal.pressKeys(['C-u']);
+      await terminal.typeText('half a prompt');
+      hook(`${PROMPT_PATH}<task-notification>`);
+      hook('/working');
+      host.show(KEY, dialogOverTheBox('half a prompt'));
+      await expect(terminal.typeText(' and more')).rejects.toThrow(TypingStoppedError);
+      await terminal.restoring.pressKeys(['C-u']);
+      // Emptied, the box lets the dialog take the keys.
+      host.show(KEY, dialogOverTheBox(''));
+      await expect(terminal.restoring.pressKeys(['C-y'])).rejects.toThrow(TypingStoppedError);
+      return { draftLeft: 'The draft is in the kill ring.' };
+    };
+
+    await expect(sending()).rejects.toMatchObject({ code: 'wrong-state', state: 'busy' });
+    expect(writes()).toEqual(['C-u', 'text:half a prompt', 'C-u']);
+  });
+
+  it('waits a bounded while for the dialog a tool asks with to be drawn over the box, then writes while it waits for the box', async () => {
+    await idleSession();
+    driver.typePrompt = async (_prompt, terminal) => {
+      await terminal.pressKeys(['C-u']);
+      await terminal.typeText('half a prompt');
+      hook(`${PROMPT_PATH}<task-notification>`);
+      hook('/working');
+      await expect(terminal.typeText(' and more')).rejects.toThrow(TypingStoppedError);
+      const cleared = settledLater(terminal.restoring.pressKeys(['C-u']));
+      await vi.advanceTimersByTimeAsync(DIALOG_DRAWN_BOUND_MS / 2);
+      const beforeTheDialog = cleared.outcome;
+      host.show(KEY, dialogOverTheBox('half a prompt'));
+      await vi.advanceTimersByTimeAsync(DIALOG_DRAWN_BOUND_MS / 2);
+      await cleared.promise;
+      expect(beforeTheDialog).toBeUndefined();
+      return { draftLeft: 'The draft is in the kill ring.' };
+    };
+
+    await expect(sending()).rejects.toMatchObject({ code: 'wrong-state', state: 'busy' });
+    expect(writes()).toEqual(['C-u', 'text:half a prompt', 'C-u']);
+  });
+
+  it('refuses every write to the box under a dialog that waits for it while the agent used no tool: the typing itself stops at the dialog', async () => {
+    await idleSession();
+    driver.typePrompt = async (prompt, terminal) => {
+      await terminal.pressKeys(['C-u']);
+      host.show(KEY, dialogOverTheBox('a draft'));
+      await expect(terminal.typeText(prompt)).rejects.toThrow(TypingStoppedError);
+      return { draftLeft: 'In the kill ring.' };
+    };
+
+    await expect(sending()).rejects.toMatchObject({ code: 'wrong-state' });
     expect(writes()).toEqual(['C-u']);
   });
 
