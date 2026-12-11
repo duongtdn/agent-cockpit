@@ -50,7 +50,7 @@ function sandboxOf(launch: LaunchCommand | undefined): unknown {
 }
 
 itInTheSandbox(
-  "90 — The app's sandbox is written on, with failIfUnavailable: where the agent finds no bwrap it fires SessionStart, then exits with SessionEnd (reason other), its launch prompt never sent and no command run; where the driver finds none, it refuses the launch (sandbox-unavailable) and nothing starts",
+  "90 — The app's sandbox is written on, with failIfUnavailable: where the agent finds no bwrap it exits with SessionEnd (reason other), SessionStart reported before it or, from 2.1.341, on a slower machine not at all, its launch prompt never sent and no command run; where the driver finds none, it refuses the launch (sandbox-unavailable) and nothing starts",
   async () => {
     const noBwrap = programsWithoutBwrap();
     const cockpit = await startContractCockpit({
@@ -66,9 +66,13 @@ itInTheSandbox(
     const run = await cockpit.say('run the probe');
     const ended = await cockpit.sessionIn(SAID_KEY, 'ended');
     // What the agent sent, as it arrived: the core drops a SessionStart report outrun by SessionEnd.
+    // From 2.1.341 SessionStart's command runs beside the agent's start, which this agent ends
+    // at once: on a slower machine it exits before the command reports.
     const hooks = await eventually(() => {
       const sent = cockpit.hooksReceived as HookPayload[];
-      if (sent.length < 2) throw new Error(`The agent's hooks so far: ${sent.length}.`);
+      if (!sent.some((hook) => hook.hook_event_name === 'SessionEnd')) {
+        throw new Error(`No SessionEnd among the agent's ${sent.length} hooks so far.`);
+      }
       return sent;
     });
     // Now the server's PATH lacks it too: the shim first, then the same programs.
@@ -81,8 +85,10 @@ itInTheSandbox(
       failIfUnavailable: true,
       allowUnsandboxedCommands: false,
     });
-    expect(hooks.map((hook) => hook.hook_event_name)).toEqual(['SessionStart', 'SessionEnd']);
-    expect(hooks[1]).toMatchObject({ reason: 'other' });
+    expect([['SessionStart', 'SessionEnd'], ['SessionEnd']]).toContainEqual(
+      hooks.map((hook) => hook.hook_event_name),
+    );
+    expect(hooks.at(-1)).toMatchObject({ reason: 'other' });
     // Nothing tells the cockpit why: the agent's end reads as any other it did not ask for.
     expect(run).toEqual({ action: 'started', state: 'ended' });
     expect(ended).toMatchObject({ state: 'ended', reason: 'lost', canResume: false });

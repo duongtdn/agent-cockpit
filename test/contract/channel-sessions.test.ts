@@ -1,12 +1,14 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
+import { CHANNEL_PATH } from '../../src/server/driver.ts';
 import type { ChannelCall, ChannelSettled } from '../../src/shared/channel.ts';
 import { type CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { HOUSE } from '../support/channel-client.ts';
 import { cameTrue } from '../support/eventually.ts';
 import { heldTurn, toolUse, turn } from '../support/fake-api/index.ts';
+import { holdRequests } from '../support/hooks/held-requests.ts';
 import { PATIENCE } from '../support/patience.ts';
 import { agentWill, turnEnded } from './asks-harness.ts';
 import {
@@ -418,43 +420,40 @@ it(
   PATIENCE.longContractTest,
 );
 
-/** How many cockpits row 179 starts at most to meet its case: the agent listing the channel late. */
-const FIRST_REPLY_TRIES = 3;
-
 /**
- * Runs `publish now` in a cockpit whose first reply calls the channel,
- * until the agent sent its first request before it listed the channel (the
- * request names none of the channel's tools): the case of row 179. Which
- * comes first is the agent's own timing: it connects the channel's server
- * as it submits the launch prompt, and under load it was seen to list the
- * channel first (`pnpm check:ci`, Node 24), a run that is not the row's
- * case. Such a run is left, and the case set up again in a new cockpit, a
- * few times at most.
+ * Runs `publish now` in a cockpit whose first reply calls the channel, the
+ * agent's first request sent before it listed the channel (the request
+ * names none of the channel's tools): the case of row 179. Which comes
+ * first is the agent's own timing: it connects the channel's server as it
+ * submits the launch prompt, and on a slower machine it lists the channel
+ * first (`pnpm check:ci`, CI's runner: each of three tries on 2.1.341). The
+ * channel's requests are held until the first request reached the API, as
+ * a slow network would hold them, so that the case is met on any machine.
  *
- * @throws Error when each try listed the channel before the first request.
+ * @throws Error when the first request named the channel's tools all the same.
  */
 async function firstReplyBeforeTheChannel(): Promise<{
   channel: ChannelCockpit;
   later: unknown[];
 }> {
-  for (let tries = 1; tries <= FIRST_REPLY_TRIES; tries++) {
-    const channel = await channelCockpit();
-    const { cockpit } = channel;
-    const publish = channel.tool('publishModel');
-    cockpit.api.script(turn(toolUse(publish, { rooms: [{ name: 'Hall' }] })), turn('Published.'));
+  const channel = await channelCockpit();
+  const { cockpit } = channel;
+  const publish = channel.tool('publishModel');
+  cockpit.api.script(turn(toolUse(publish, { rooms: [{ name: 'Hall' }] })), turn('Published.'));
+  const stopHolding = holdRequests(CHANNEL_PATH, () => true, cockpit.api.conversationRequest(1));
+  onTestFinished(stopHolding);
 
-    await cockpit.say('publish now');
-    await turnEnded(cockpit, 'Published.');
+  await cockpit.say('publish now');
+  await turnEnded(cockpit, 'Published.');
 
-    const [first, ...later] = cockpit.api
-      .requests()
-      .filter((request) => request.kind === 'conversation')
-      .map((request) => request.body);
-    if (!JSON.stringify(first).includes(publish)) return { channel, later };
+  const [first, ...later] = cockpit.api
+    .requests()
+    .filter((request) => request.kind === 'conversation')
+    .map((request) => request.body);
+  if (JSON.stringify(first).includes(publish)) {
+    throw new Error('The agent listed the channel before its first request, the channel held.');
   }
-  throw new Error(
-    `The agent listed the channel before its first request in each of ${FIRST_REPLY_TRIES} cockpits.`,
-  );
+  return { channel, later };
 }
 
 it(

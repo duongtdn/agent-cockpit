@@ -57,6 +57,32 @@ export function typeOnDialog(
   return untilTaken(session, character, () => session.type(character), taken);
 }
 
+/**
+ * The hints of a dialog that does not take keys yet (from 2.1.341): drawn
+ * while the input box holds something, it waits for the box to be sent or
+ * cleared; drawn just after a key reached the box, it waits a moment.
+ */
+const NOT_ANSWERABLE_YET = ['send or clear your message to answer', 'you can answer in a moment'];
+
+/**
+ * Waits, as a person reads the dialog, until it takes keys: none of its
+ * hints that it waits shows.
+ *
+ * @throws Error when one still shows past the bound, saying which.
+ */
+async function untilAnswerable(session: AgentSession): Promise<void> {
+  const waiting = async () => {
+    const screen = (await screenOrNothing(session))?.toLowerCase() ?? '';
+    return NOT_ANSWERABLE_YET.find((hint) => screen.includes(hint));
+  };
+  if (
+    await cameTrue(async () => (await waiting()) === undefined, PATIENCE.agentStep, POLL.screen)
+  ) {
+    return;
+  }
+  throw new Error(`The dialog still waits, its hint: ${await waiting()}.`);
+}
+
 /** Sends a key until the screen shows it taken, a few times at most. */
 async function untilTaken(
   session: AgentSession,
@@ -65,6 +91,7 @@ async function untilTaken(
   taken: (screen: string | undefined) => boolean,
 ): Promise<void> {
   for (let presses = 1; presses <= DIALOG_KEY_PRESSES; presses++) {
+    await untilAnswerable(session);
     if (await sentOrGone(session, send, taken)) return;
     const shown = async () => taken(await screenOrNothing(session));
     if (await cameTrue(shown, PATIENCE.dialogKey, POLL.screen)) return;

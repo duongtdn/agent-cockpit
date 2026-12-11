@@ -48,18 +48,24 @@ it("86 — With every hook off (disableAllHooks in the person's settings), the a
   expect(await cockpit.sessionIn(SAID_KEY, 'ended')).toMatchObject({ reason: 'unobservable' });
 });
 
-it('89 — A local command as the launch prompt (/help) fires SessionStart only, no UserPromptSubmit and no Stop; its panel waits for Esc, after which the input box takes a prompt', async () => {
+it('89 — A local command as the launch prompt (/help) fires SessionStart only (reported, from 2.1.341, as soon as the panel shows or after it), no UserPromptSubmit and no Stop; its panel waits for Esc, after which the input box takes a prompt', async () => {
   const cockpit = await startContractCockpit();
   cockpit.api.script(turn('After the help.'));
 
   const result = await cockpit.say('/help');
   const session = cockpit.terminal(SAID_KEY);
   const panel = await session.screen();
-  const eventsBeforeEsc = cockpit.hooksRead.map(
-    (request) => (request.body as HookPayload).hook_event_name,
-  );
   await pressOnDialog(session, 'Escape', (screen) => !screen?.includes('esc to close'));
   const idle = await cockpit.sessionIn(SAID_KEY, 'idle');
+  // Read once the session is idle, before a prompt: from 2.1.341 the agent runs SessionStart's
+  // command beside its start, and on a slower machine reports it after the panel shows.
+  const eventsBeforeThePrompt = await eventually(() => {
+    const events = cockpit.hooksRead.map(
+      (request) => (request.body as HookPayload).hook_event_name,
+    );
+    expect(events).toContain('SessionStart');
+    return events;
+  });
   const taken = await cockpit.submitInTerminal(SAID_KEY, 'say one line');
   // The session's last moment: the record's facts told after it are the activity's.
   await eventually(() =>
@@ -74,7 +80,7 @@ it('89 — A local command as the launch prompt (/help) fires SessionStart only,
     pending: [{ kind: 'terminal' }],
   });
   expect(panel).toContain('esc to close');
-  expect(eventsBeforeEsc).toEqual(['SessionStart']);
+  expect(eventsBeforeThePrompt).toEqual(['SessionStart']);
   expect(idle.state).toBe('idle');
   expect(taken).toMatchObject({ prompt: 'say one line' });
   // The help is the agent's own: nothing of it reached the API.
