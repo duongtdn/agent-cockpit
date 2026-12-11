@@ -6,6 +6,15 @@ may break.
 
 ## Unreleased
 
+### Changed
+
+- The Claude Code driver follows Claude Code 2.1.341, the version the
+  contract tests are now pinned to: the next release's tested range starts
+  there, and an older agent is then refused (`agent-too-old`).
+- A question asked in the terminal no longer offers "Chat about this"
+  (Claude Code 2.1.341 dropped it): a question is answered there by an
+  option or a free answer, settled `terminal`, or Esc, `cancelled`.
+
 ### Fixed
 
 - On Claude Code 2.1.341, whose key hints are in lower case, the driver

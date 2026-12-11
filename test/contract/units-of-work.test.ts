@@ -435,7 +435,7 @@ function keysToBringBack(message: string): string[] {
   return message.includes('Ctrl+Y, then Alt+Y') ? ['C-y', 'M-y'] : ['C-y'];
 }
 
-it('119 — A permission dialog drawn while a send types (a turn the agent began by itself) stops it: wrong-state, no key reaches the dialog, and the draft is where the refusal says — back in the box, or brought back by the keys it names', {
+it('119 — A permission dialog drawn while a send types (a turn the agent began by itself) stops it: wrong-state, no key reaches the dialog; drawn over the box that holds what was typed, it waits for the box, which the driver clears, so that no part of the prompt is ever sent; and the draft is where the refusal says — back in the box, or brought back by the keys it names', {
   timeout: PATIENCE.longContractTest,
 }, async () => {
   const cockpit = await startContractCockpit({ driver: { permissions: { allow: ['Bash'] } } });
@@ -476,6 +476,10 @@ it('119 — A permission dialog drawn while a send types (a turn the agent began
   writeFileSync(release, '');
   const refused = await sending;
   await eventually(async () => expect(await session.screen()).toContain('Do you want'));
+  // What was typed of the prompt cleared from the box, the dialog no longer waits for it.
+  await eventually(async () =>
+    expect(await session.screen()).not.toContain('Send or clear your message to answer'),
+  );
   const unanswered = existsSync(made);
   const from = cockpit.timeline.length;
   await answerYes(session);
@@ -492,6 +496,7 @@ it('119 — A permission dialog drawn while a send types (a turn the agent began
     .map((hook) => String(hook.prompt));
   expect(prompts.at(-1)).toContain('<task-notification>');
   expect(prompts).not.toContain(LONG_PROMPT);
+  expect(prompts.filter((prompt) => prompt.startsWith('w0 '))).toEqual([]);
   await eventually(async () => {
     const box = (await boxOf(session))?.text ?? '';
     // The box wraps the draft's words onto its rows as it wraps any text.

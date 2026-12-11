@@ -212,7 +212,7 @@ export interface Probe {
 }
 
 /** The dialogs a person answers while a mode is measured, and how. */
-const AUTO_MODE_CHECK_GONE = 'Enter to stay in auto mode';
+const AUTO_MODE_CHECK_GONE = 'enter to stay in auto mode';
 const COMMAND_APPROVAL = 'Do you want to proceed?';
 const NETWORK_ASK = 'Network request outside of sandbox';
 /** How long a probe's request may wait, in seconds: far longer than a measure waits to answer. */

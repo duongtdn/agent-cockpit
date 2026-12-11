@@ -266,6 +266,9 @@ it("126 — While a reply streams over a draft in the input box, the screen show
   const eventsWhileStreaming = agent.hooks.events();
   streaming.release();
   await agent.hook('Stop');
+  // A frame of the reply streaming reads as idle (this row's point): the idle screen is one
+  // drawn once the turn is done, its last row saying so, the Stop hook's spinner gone.
+  await agent.eventually(async () => expect(await session.screen()).toMatch(/ for \d+s · done /u));
   await idleScreen(agent.eventually, session, DRAFT, MODE_HINTS.default as string);
   const idle = seen(await session.screen());
 

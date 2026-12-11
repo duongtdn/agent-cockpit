@@ -515,7 +515,7 @@ it('147 — In auto mode, a command that needs the server-side check the scripte
   );
   const session = await startedSession(agent, { permissionMode: 'auto' });
   await submitPrompt(agent, session, 'run python');
-  const panel = 'Enter to stay in auto mode';
+  const panel = 'enter to stay in auto mode';
 
   await agent.eventually(async () => expect(await session.screen()).toContain(panel));
   await notification(agent, 'agent_needs_input');

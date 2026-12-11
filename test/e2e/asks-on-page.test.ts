@@ -148,12 +148,14 @@ async function pressUntil(key: string, keys: string, taken: (screen: string) => 
  * (a check box), Tab to the review, Enter to submit.
  */
 async function answerQuestionsInTerminal(key: string): Promise<void> {
-  const firstAnswered = /☒ Fruit/u;
+  // The tab of an answered question is ticked (`Fruit ✔`; `☒ Fruit` up to 2.1.337).
+  const firstAnswered = /Fruit ✔/u;
   await eventually(() => expect(screenOf(key)).toContain('Which fruit'), undefined, WAIT_MS);
   await pressUntil(key, 'Enter', (screen) => firstAnswered.test(screen));
   await pressUntil(key, 'Enter', (screen) => screen.includes('[✔]'));
-  await pressUntil(key, 'Tab', (screen) => screen.includes('Review your answers'));
-  await pressUntil(key, 'Enter', (screen) => !screen.includes('Review your answers'));
+  // The review's own option (`Review your answers` above it up to 2.1.337).
+  await pressUntil(key, 'Tab', (screen) => screen.includes('Submit answers'));
+  await pressUntil(key, 'Enter', (screen) => !screen.includes('Submit answers'));
 }
 
 describe('asks on the page, against the scripted API', () => {

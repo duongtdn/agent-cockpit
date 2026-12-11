@@ -662,7 +662,7 @@ describe("a background task's asks", () => {
         kind: 'permission',
         tool: 'Bash',
         input: asked.tool_input,
-        description: 'Create inner.txt',
+        description: (asked.tool_input as { description: string }).description,
         task: { id: asked.agent_id, type: asked.agent_type },
       },
       interrupt: 'reply',

@@ -58,7 +58,7 @@ it('89 — A local command as the launch prompt (/help) fires SessionStart only,
   const eventsBeforeEsc = cockpit.hooksRead.map(
     (request) => (request.body as HookPayload).hook_event_name,
   );
-  await pressOnDialog(session, 'Escape', (screen) => !screen?.includes('Esc to close'));
+  await pressOnDialog(session, 'Escape', (screen) => !screen?.includes('esc to close'));
   const idle = await cockpit.sessionIn(SAID_KEY, 'idle');
   const taken = await cockpit.submitInTerminal(SAID_KEY, 'say one line');
   // The session's last moment: the record's facts told after it are the activity's.
@@ -73,7 +73,7 @@ it('89 — A local command as the launch prompt (/help) fires SessionStart only,
   expect(await cockpit.sessionIn(SAID_KEY, 'waiting')).toMatchObject({
     pending: [{ kind: 'terminal' }],
   });
-  expect(panel).toContain('Esc to close');
+  expect(panel).toContain('esc to close');
   expect(eventsBeforeEsc).toEqual(['SessionStart']);
   expect(idle.state).toBe('idle');
   expect(taken).toMatchObject({ prompt: 'say one line' });

@@ -38,7 +38,7 @@ export const TWO_QUESTIONS = { questions: [FRUIT, COLORS] };
 export const PLAN = '# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n';
 
 /** What the question dialog offers below its options, gone once it is answered. */
-export const QUESTION_DIALOG = 'Chat about this';
+export const QUESTION_DIALOG = 'Type something else';
 
 /** What the plan dialog asks when the model wrote its plan file. */
 export const PLAN_DIALOG = 'Would you like to proceed?';

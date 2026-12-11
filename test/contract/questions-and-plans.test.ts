@@ -23,7 +23,7 @@ import {
 } from '../support/questions-and-plans.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
 import { toolResults } from './confinement-probes.ts';
-import { pressOnDialog, selectOnDialog, typeOnDialog } from './dialog-keys.ts';
+import { pressOnDialog, typeOnDialog } from './dialog-keys.ts';
 import {
   type ContractAgent,
   INTERRUPTED_FOR_TOOL_USE,
@@ -239,7 +239,7 @@ it(
 );
 
 it(
-  '46 — In default mode, a question answered in the terminal while its hook is held: an option picked fires PostToolUse with the answers and the call\'s tool_use_id, the hook left open; "Chat about this" fires no hook for the call, leaves the hook open, the turn going on (PostToolBatch, Stop); Esc closes the hook and interrupts (the marker for tool use, no Stop)',
+  '46 — In default mode, a question answered in the terminal while its hook is held: an option picked fires PostToolUse with the answers and the call\'s tool_use_id, the hook left open; the dialog offers no "Chat about this"; Esc closes the hook and interrupts (the marker for tool use, no Stop)',
   async () => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
@@ -256,24 +256,11 @@ it(
     const openAfterPick = pickedAsk.isOpen();
     pickedAsk.answer({});
 
-    agent.api.script(turn(toolUse('AskUserQuestion', ONE_QUESTION)), turn('Chatting.'));
-    await submitPrompt(agent, session, 'ask again');
-    const chat = await nextOf(agent, 'PreToolUse', 'AskUserQuestion');
-    const chatAsk = await nextOf(agent, 'PermissionRequest', 'AskUserQuestion');
-    await untilShown(agent, session, 'Chat about this');
-    await selectOnDialog(session, /❯ 4\. Chat about this/u, 'Down', 4);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(QUESTION_DIALOG));
-    const batch = await nextWhere(agent, 'PostToolBatch', (payload) =>
-      JSON.stringify(payload.tool_calls).includes(String(chat.payload.tool_use_id)),
-    );
-    await agent.hook('Stop');
-    const openAfterChat = chatAsk.isOpen();
-    chatAsk.answer({});
-
     agent.api.script(turn(toolUse('AskUserQuestion', ONE_QUESTION)));
     await submitPrompt(agent, session, 'ask once more');
     const escAsk = await nextOf(agent, 'PermissionRequest', 'AskUserQuestion');
     await untilShown(agent, session, QUESTION_DIALOG);
+    const dialog = await session.screen();
     await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(QUESTION_DIALOG));
     await closed(agent, escAsk);
     await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
@@ -283,12 +270,8 @@ it(
       tool_input: { ...ONE_QUESTION, answers: { [FRUIT.question]: 'Mango' } },
     });
     expect(openAfterPick).toBe(true);
-    expect(endsOf(agent, chat.payload.tool_use_id)).toEqual([]);
-    expect(batch.payload).toMatchObject({
-      tool_calls: [expect.objectContaining({ tool_use_id: chat.payload.tool_use_id })],
-    });
-    expect(openAfterChat).toBe(true);
-    expect(received(agent, 'Stop')).toHaveLength(2);
+    expect(dialog).not.toContain('Chat about this');
+    expect(received(agent, 'Stop')).toHaveLength(1);
   },
   PATIENCE.longContractTest,
 );

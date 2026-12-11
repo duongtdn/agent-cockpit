@@ -80,11 +80,13 @@ describe("the Claude Code driver's reading of the agent's version", () => {
   });
 
   it('reads a suffixed build as untested, and keeps its suffix', async () => {
-    agentPrinting('2.1.340-beta (Claude Code)');
+    // A build of the range's own numbers, its suffix whatever the pin.
+    const suffixed = `${TESTED_RANGE.newest}-beta`;
+    agentPrinting(`${suffixed} (Claude Code)`);
 
     expect(await claudeCode().agentVersion({ PATH: folder })).toEqual({
       found: true,
-      version: '2.1.340-beta',
+      version: suffixed,
       standing: 'untested',
     });
   });

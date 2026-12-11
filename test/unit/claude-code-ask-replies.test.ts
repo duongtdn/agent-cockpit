@@ -152,8 +152,11 @@ describe('what "remember" adds for a file tool', () => {
 
   it('remembers the recorded Read outside the working folder as a rule on that file alone', () => {
     const ask = askOf('Read');
+    const file = String(ask.content.kind === 'permission' ? ask.content.input.file_path : '');
+
+    expect(file.startsWith(`${SAMPLE_VALUES.root}/outside/`)).toBe(true);
     expect(driver.answerReply(ask, REMEMBER)).toEqual(
-      allowRemembering({ toolName: 'Read', ruleContent: `/${SAMPLE_VALUES.root}/outside/o.txt` }),
+      allowRemembering({ toolName: 'Read', ruleContent: `/${file}` }),
     );
   });
 

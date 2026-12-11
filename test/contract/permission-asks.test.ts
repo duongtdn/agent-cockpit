@@ -463,7 +463,7 @@ it("147 — In auto mode through the cockpit, behind an endpoint that does not p
   const ask = await askAt(asking, 0);
   const waiting = await cockpit.sessionIn(SAID_KEY, 'waiting');
   const session = asking.terminal();
-  const panel = 'Enter to stay in auto mode';
+  const panel = 'enter to stay in auto mode';
   await untilShown(session, panel);
   await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(panel));
   await untilShown(session, PERMISSION_DIALOG);

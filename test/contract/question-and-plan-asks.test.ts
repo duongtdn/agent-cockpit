@@ -34,7 +34,7 @@ import {
   sessionAfter,
 } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
-import { pressOnDialog, selectOnDialog, typeOnDialog } from './dialog-keys.ts';
+import { pressOnDialog, typeOnDialog } from './dialog-keys.ts';
 import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
 
 /**
@@ -159,7 +159,7 @@ it(
 );
 
 it(
-  '150 — A question answered in the terminal, each settled by what the agent tells: an option at its PostToolUse, terminal; "Chat about this" at PostToolBatch, terminal; Esc cancelled; the session idle after each turn, no hook left open',
+  '150 — A question answered in the terminal, each settled by what the agent tells: an option at its PostToolUse, terminal; Esc cancelled; the session idle after each turn, no hook left open',
   async () => {
     const asking = await askingCockpit();
     const { cockpit } = asking;
@@ -172,17 +172,9 @@ it(
     await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(QUESTION_DIALOG));
     await turnEnded(cockpit, 'Picked.');
 
-    cockpit.api.script(turn(askQuestion(ONE_QUESTION)), turn('Chatting.'));
-    await cockpit.send(SAID_KEY, 'ask again');
-    const chat = await askAt(asking, 1);
-    await untilShown(session, QUESTION_DIALOG);
-    await selectOnDialog(session, /❯ 4\. Chat about this/u, 'Down', 4);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(QUESTION_DIALOG));
-    await turnEnded(cockpit, 'Chatting.');
-
     cockpit.api.script(turn(askQuestion(ONE_QUESTION)));
     await cockpit.send(SAID_KEY, 'ask once more');
-    const escaped = await askAt(asking, 2);
+    const escaped = await askAt(asking, 1);
     await untilShown(session, QUESTION_DIALOG);
     const beforeEsc = cockpit.timeline.length;
     await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(QUESTION_DIALOG));
@@ -192,10 +184,6 @@ it(
     expect(await settlementOf(asking, picked.id)).toMatchObject({
       by: 'terminal',
       afterHook: 'PostToolUse',
-    });
-    expect(await settlementOf(asking, chat.id)).toMatchObject({
-      by: 'terminal',
-      afterHook: 'PostToolBatch',
     });
     expect(cancelled).toMatchObject({ by: 'cancelled' });
     await noHookLeftOpen(cockpit);

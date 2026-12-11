@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { createHookReader, HTTP_HOOK_EVENTS } from '../../src/claude-code/hook-payloads.ts';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import { HOOKS_PATH } from '../../src/server/driver.ts';
+import { callOutcome } from '../support/hooks/payload-recording.ts';
 import { recordedPayload, SAMPLE_VALUES, type ShapeChoice } from '../support/recorded-hooks.ts';
 
 // Every payload is the pinned Claude Code's, as the contract suite recorded it; a test changes
@@ -93,7 +94,7 @@ describe("what Claude Code's hooks tell the core", () => {
     const pre = payload('PreToolUse', { tool_name: 'Bash' });
     expect(eventsOfPayload(pre)).toEqual([
       { type: 'working' },
-      { type: 'call-started', ref: pre.tool_use_id, tool: 'Bash', summary: 'Run touch after.txt' },
+      { type: 'call-started', ref: pre.tool_use_id, tool: 'Bash', summary: descriptionOf(pre) },
     ]);
     const post = payload('PostToolUse', { tool_name: 'Read' });
     expect(eventsOfPayload(post)).toEqual([
@@ -110,7 +111,7 @@ describe("what Claude Code's hooks tell the core", () => {
         type: 'call-started',
         ref: pre.tool_use_id,
         tool: 'Bash',
-        summary: 'Create inner.txt',
+        summary: descriptionOf(pre),
         task,
       },
     ]);
@@ -441,7 +442,7 @@ describe("the start of a call, which a channel request's task is read from", () 
       type: 'call-started',
       ref: body.tool_use_id,
       tool: 'Bash',
-      summary: 'Run touch after.txt',
+      summary: descriptionOf(body),
     });
   });
 
@@ -546,7 +547,7 @@ describe('what the hooks tell of the activity', () => {
     const helpers = payload('SubagentStop', { agent_type: '' });
 
     expect(eventsOfPayload(stop)).toEqual([
-      { type: 'task-finished', id: stop.agent_id, lastMessage: 'Made.' },
+      { type: 'task-finished', id: stop.agent_id, lastMessage: stop.last_assistant_message },
     ]);
     expect(eventsOfPayload(silent)).toEqual([{ type: 'task-finished', id: stop.agent_id }]);
     expect(eventsOfPayload(helpers)).toEqual([]);
@@ -560,10 +561,12 @@ function batchOf(outcome: string): ShapeChoice {
 
 function shapeIs(each: Readonly<Record<string, unknown>>, outcome: string): boolean {
   const [call] = each.tool_calls as { tool_response?: unknown }[];
-  const response = String(call?.tool_response);
-  if (outcome === 'denied') return response === 'Permission denied by hook';
-  if (outcome === 'refused') return response.startsWith("The user doesn't want to proceed");
-  return response === '(Bash completed with no output)';
+  return callOutcome(call?.tool_response) === outcome;
+}
+
+/** The description a recorded call carries: the summary the driver gives it. */
+function descriptionOf(payload: Readonly<Record<string, unknown>>): unknown {
+  return (payload.tool_input as { description?: unknown }).description;
 }
 
 describe("a background shell's start and a task's finish, from the hooks", () => {

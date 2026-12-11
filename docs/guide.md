@@ -647,7 +647,7 @@ answered in the terminal just before can say so; `unknown-id`,
 `terminal-only` and `invalid-answer` are the other refusals, in that
 order. `on('settled')` tells every settlement once, the app's own answers
 included: `app`, `terminal` when a person answered in the terminal (a Yes,
-or a "No" with a text, a question answered or "Chat about this", a plan
+or a "No" with a text, a question answered, a plan
 approved or "Tell Claude what to change", the agent going on), `cancelled`
 when nobody did (a plain "No" or Esc in the terminal, an interrupt, the
 session's end).

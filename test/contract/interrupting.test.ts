@@ -324,7 +324,7 @@ it('24 — One Esc on an idle session, its input box empty, changes nothing; two
   const menu = await agent.eventually(async () => {
     const screen = await session.screen();
     expect(screen).toContain('Rewind');
-    expect(screen).toContain('Enter to continue · Esc to cancel');
+    expect(screen).toContain('enter to continue · esc to cancel');
     return screen;
   });
 
