@@ -170,6 +170,9 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   // The same dialog over a box that draws nothing: it holds the typing's sentinel, which the
   // agent never draws, put back after a prompt was taken as the dialog came.
   's9-permission-dialog-over-an-undrawn-sentinel': UNNAMED,
+  // A plan, the same way: not drawn at all until the box is sent or cleared (`Claude has a question
+  // for you. It shows once you send or clear what you're typing.`).
+  's9-plan-hidden-over-an-undrawn-sentinel': UNNAMED,
 };
 
 /** The screens of each case in each mode the driver runs, named `s6-<mode>-<case>`. */
@@ -484,6 +487,10 @@ describe("the Claude Code driver's reading of a dialog that waits for the input 
 
     expect(claudeCode().readInputBox(undrawn)?.text.trim()).toBe('');
     expect(waits(undrawn)).toBe(true);
+  });
+
+  it('reads the wait of a dialog hidden until the box is sent or cleared: a plan, over a box that draws nothing', () => {
+    expect(waits(screen('s9-plan-hidden-over-an-undrawn-sentinel'))).toBe(true);
   });
 
   it.each(['s8-permission-dialog', 's6-default-idle-draft', 's9-help-closed', 's1-trust-0'])(

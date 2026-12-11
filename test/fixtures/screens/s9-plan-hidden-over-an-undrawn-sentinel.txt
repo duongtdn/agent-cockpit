@@ -1,0 +1,40 @@
+
+● Updated plan
+  ⎿  /plan to preview
+  ⎿  Rejected Claude's plan:
+     ╭─────────────────────╮
+     │ Plan                │
+     │                     │
+     │ 1. Add greet.txt.   │
+     │ 2. Say hello in it. │
+     ╰─────────────────────╯
+
+● Changing it.
+
+✻ Worked for 0s · done 2:07 AM
+
+❯ plan again
+  ⎿  Rejected Claude's plan:
+     ╭─────────────────────╮
+     │ Plan                │
+     │                     │
+     │ 1. Add greet.txt.   │
+     │ 2. Say hello in it. │
+     ╰─────────────────────╯
+
+❯ plan once more
+  ⎿  Rejected Claude's plan:
+     ╭─────────────────────╮
+     │ Plan                │
+     │                     │
+     │ 1. Add greet.txt.   │
+     │ 2. Say hello in it. │
+     ╰─────────────────────╯
+
+❯ plan at last
+Claude has a question for you. It shows once you send or clear what you're typing.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ plan mode on (shift+tab to cycle)

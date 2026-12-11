@@ -34,7 +34,10 @@ may break.
   it looks empty: a `send` whose prompt was taken as a tool's dialog came
   could leave in the box the driver's own mark, which the agent never
   draws, and the person's keys then went into that box, never the dialog.
-  The driver now takes it out there too.
+  The driver now takes it out there too, and as well where the dialog is
+  not drawn at all until the box is sent or cleared (a question or a plan:
+  `Claude has a question for you. It shows once you send or clear what
+  you're typing.`), which left the plan hidden.
 
 ## 0.1.1 - 2026-12-10
 

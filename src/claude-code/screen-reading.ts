@@ -124,14 +124,19 @@ export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
 };
 
 /**
- * The hint of a dialog drawn while the input box holds text (2.1.341): the
- * box stays under it and keeps the keys until it is sent or cleared.
+ * The hints of a dialog that comes while the input box holds text (2.1.341):
+ * the box keeps the keys until it is sent or cleared, the dialog drawn over
+ * it (a permission), or not drawn at all until then (a question or a plan,
+ * a suggestion).
  */
-const WAITS_FOR_THE_BOX = 'send or clear your message to answer';
+const WAITS_FOR_THE_BOX = [
+  'send or clear your message to answer',
+  'it shows once you send or clear what you',
+] as const;
 
 /**
- * Tells a dialog drawn over Claude Code's input box that waits for it: its
- * hint, and below it the box. Once the box is empty the dialog takes the
+ * Tells a dialog that waits for Claude Code's input box, drawn over it or
+ * hidden until the box is sent or cleared: its hint, and below it the box. Once the box is empty the dialog takes the
  * keys, and the hint goes; while it shows, the box holds something, though
  * it may draw nothing of it: the typing's sentinel, which the agent never
  * draws, put back after a prompt was taken as the dialog came.
@@ -140,7 +145,8 @@ const WAITS_FOR_THE_BOX = 'send or clear your message to answer';
  * @returns `true` while the dialog waits for the box.
  */
 export function dialogWaitsForTheBox(text: string): boolean {
-  if (!matchedForm(text).includes(WAITS_FOR_THE_BOX)) return false;
+  const words = matchedForm(text);
+  if (!WAITS_FOR_THE_BOX.some((hint) => words.includes(hint))) return false;
   return readBoxRows(text.split('\n')) !== undefined;
 }
 
