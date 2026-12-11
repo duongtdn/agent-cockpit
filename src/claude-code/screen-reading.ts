@@ -6,7 +6,7 @@ import type { StartupDialog } from '../shared/session.js';
  * while it waits: words of its question and of the option that goes on,
  * which nothing else on a start-up screen holds together. Matched with
  * every run of blanks as one space, so that a narrower terminal, where the
- * agent wraps its sentences, reads the same.
+ * agent wraps its sentences, reads the same, and whatever their case.
  */
 const DIALOGS: readonly { readonly dialog: StartupDialog; readonly words: readonly string[] }[] = [
   { dialog: 'trust-folder', words: ['Accessing workspace:', 'Yes, I trust this folder'] },
@@ -81,14 +81,24 @@ export function readScreen(text: string): ScreenReading {
   const rows = text.split('\n');
   const box = readBoxRows(rows);
   if (box !== undefined) return isWorking(rows, box) ? NOTHING : { shows: 'input-box' };
-  const words = text.replace(/\s+/g, ' ');
-  const showsAll = (all: readonly string[]) => all.every((word) => words.includes(word));
-  const dialog = DIALOGS.find((known) => showsAll(known.words));
+  const words = matchedForm(text);
+  const shows = (word: string) => words.includes(matchedForm(word));
+  const dialog = DIALOGS.find((known) => known.words.every(shows));
   if (dialog) return { shows: 'dialog', dialog: dialog.dialog };
-  const panel = PANELS.find((known) => showsAll(known.words));
+  const panel = PANELS.find((known) => known.words.every(shows));
   if (panel) return { shows: 'panel', panel: panel.panel };
-  if (UNNAMED_HINTS.some((hint) => words.includes(hint))) return { shows: 'dialog' };
+  if (UNNAMED_HINTS.some(shows)) return { shows: 'dialog' };
   return words.trim() === '' ? NOTHING : { shows: 'unknown' };
+}
+
+/**
+ * Gives a text as the dialogs' and panels' words are matched: every run of
+ * blanks one space, and in lower case, since the agent changes the case of
+ * its key hints between versions (`Esc to close` up to 2.1.337, `esc to
+ * close` from 2.1.341).
+ */
+function matchedForm(text: string): string {
+  return text.replace(/\s+/g, ' ').toLowerCase();
 }
 
 const NOTHING: ScreenReading = { shows: 'nothing' };

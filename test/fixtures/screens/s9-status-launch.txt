@@ -1,0 +1,28 @@
+ ▝▝   ▝▝   /tmp/cockpit-real-agent-TkXx6z/work
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Version:                    2.1.341
+  Session name:               /rename to add a name
+  Session ID:                 fa2470d6-a049-4ab1-bc50-f91052ad3f61
+  Session kind:               interactive
+  Peer address:               uds:/tmp/cockpit-real-agent-TkXx6z/tmp/cc-socks/30575.sock
+  cwd:                        /tmp/cockpit-real-agent-TkXx6z/work
+  Auth token:                 none
+  API key:                    ANTHROPIC_API_KEY
+  Anthropic base URL:         http://127.0.0.1:36743
+
+  Model:                      Default (claude-opus-5-5)
+  Setting sources:            Command line arguments
+  Managed settings (remote):  not fetched — not available with a custom ANTHROPIC_BASE_URL
+  Organization policy:        not fetched with a custom ANTHROPIC_BASE_URL
+  Auto mode server:           Disabled
+  Features:                   some aren't available while CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set, such as
+                              /advisor, /artifact-diagramming, /design, /design-login, /design-sync, /import,
+                              /skill-doctor: https://code.claude.com/docs/en/env-vars
+
+  System diagnostics
+  ⚠ No write permissions for auto-updates
+
+  ←/→ to switch · esc to close

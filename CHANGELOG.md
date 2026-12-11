@@ -6,7 +6,14 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- On Claude Code 2.1.341, whose key hints are in lower case, the driver
+  read the panels a launch prompt opens (`/help`, `/model`) and the
+  question about a custom API key as a screen it does not know: a session
+  launched with `/help` never went `idle` once the panel closed, and one
+  that met the key question ended `unobservable`. The driver now reads
+  their words whatever their case.
 
 ## 0.1.1 - 2026-12-10
 

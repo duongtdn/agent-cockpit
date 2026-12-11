@@ -13,7 +13,8 @@ import type { ScreenReading } from '../../src/server/driver.ts';
  * (`s8-`) an early Esc's screens: the prompt withdrawn into the empty box,
  * the turn interrupted over a draft, the busy screens before it, a prompt
  * glued to a draft, a permission dialog, a prompt taller than the box
- * withdrawn. Named `<case>-<step>`: `-0` after the launch, `-1` after the
+ * withdrawn; (`s9-`) screens of Claude Code 2.1.341, whose key hints are in
+ * lower case. Named `<case>-<step>`: `-0` after the launch, `-1` after the
  * first keys, and so on; the temporary paths in them differ per capture.
  */
 const SCREENS = fileURLToPath(new URL('../fixtures/screens/', import.meta.url));
@@ -151,6 +152,17 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   's8-busy-a-draft-in-the-box': NOTHING,
   's8-prompt-glued-to-a-draft': INPUT_BOX,
   's8-permission-dialog': UNKNOWN,
+  // Claude Code 2.1.341, which writes its key hints in lower case (`esc to close`, `enter to
+  // confirm · esc to cancel`): the API key's question and the folder's trust, the panels a launch
+  // prompt opens, and the box once `/help`'s closed.
+  's9-apikey-0': UNNAMED,
+  's9-trust-0': TRUST,
+  's9-help-launch': panel('help'),
+  's9-help-closed': INPUT_BOX,
+  's9-model-launch': panel('model'),
+  's9-config-launch': panel('config'),
+  's9-cost-launch': panel('cost'),
+  's9-status-launch': panel('status'),
 };
 
 /** The screens of each case in each mode the driver runs, named `s6-<mode>-<case>`. */
