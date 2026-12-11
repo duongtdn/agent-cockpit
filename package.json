@@ -1,6 +1,6 @@
 {
   "name": "@duongtdn/agent-cockpit",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Drive coding agents, in their real terminal UI, from your app's own web UI.",
   "license": "MIT",
   "author": "duongtdn",
