@@ -30,7 +30,11 @@ may break.
   dialog, sent it to the model. The driver now clears what it typed, and
   presses nothing more: the dialog answers at once, and the refusal names
   the keys that bring the person's draft back. Such a screen reads as a
-  dialog, not as an input box ready for a prompt.
+  dialog, not as an input box ready for a prompt, also when the box under
+  it looks empty: a `send` whose prompt was taken as a tool's dialog came
+  could leave in the box the driver's own mark, which the agent never
+  draws, and the person's keys then went into that box, never the dialog.
+  The driver now takes it out there too.
 
 ## 0.1.1 - 2026-12-10
 

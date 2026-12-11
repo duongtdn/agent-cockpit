@@ -131,16 +131,17 @@ const WAITS_FOR_THE_BOX = 'send or clear your message to answer';
 
 /**
  * Tells a dialog drawn over Claude Code's input box that waits for it: its
- * hint, and below it the box, holding text. Once the box is empty the
- * dialog takes the keys, and the hint goes.
+ * hint, and below it the box. Once the box is empty the dialog takes the
+ * keys, and the hint goes; while it shows, the box holds something, though
+ * it may draw nothing of it: the typing's sentinel, which the agent never
+ * draws, put back after a prompt was taken as the dialog came.
  *
  * @param text - The screen, row by row.
- * @returns `true` while the dialog waits and the box holds text.
+ * @returns `true` while the dialog waits for the box.
  */
 export function dialogWaitsForTheBox(text: string): boolean {
   if (!matchedForm(text).includes(WAITS_FOR_THE_BOX)) return false;
-  const box = readBoxRows(text.split('\n'));
-  return box !== undefined && !isEmptyBox(box);
+  return readBoxRows(text.split('\n')) !== undefined;
 }
 
 /**

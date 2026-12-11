@@ -167,6 +167,9 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   // until it is sent or cleared (`Send or clear your message to answer`): a dialog, not a box
   // free to type into.
   's9-permission-dialog-over-a-prompt': UNNAMED,
+  // The same dialog over a box that draws nothing: it holds the typing's sentinel, which the
+  // agent never draws, put back after a prompt was taken as the dialog came.
+  's9-permission-dialog-over-an-undrawn-sentinel': UNNAMED,
 };
 
 /** The screens of each case in each mode the driver runs, named `s6-<mode>-<case>`. */
@@ -476,16 +479,11 @@ describe("the Claude Code driver's reading of a dialog that waits for the input 
     expect(waits(overAPrompt())).toBe(true);
   });
 
-  it('reads no wait once the box is empty: the dialog takes the keys', () => {
-    // The same screen, its box emptied: a plain rule, the prompt arrow alone.
-    const emptied = overAPrompt().replace(
-      /^─── ↑ \d+ more ─+\n(?: {2}w\d.*\n)+/mu,
-      `${'─'.repeat(120)}\n❯ \n`,
-    );
-    const box = claudeCode().readInputBox(emptied);
+  it("reads the wait over a box that draws nothing: its hint shows only while the box holds something, the typing's sentinel too, which the agent never draws", () => {
+    const undrawn = screen('s9-permission-dialog-over-an-undrawn-sentinel');
 
-    expect(box?.text.trim()).toBe('');
-    expect(waits(emptied)).toBe(false);
+    expect(claudeCode().readInputBox(undrawn)?.text.trim()).toBe('');
+    expect(waits(undrawn)).toBe(true);
   });
 
   it.each(['s8-permission-dialog', 's6-default-idle-draft', 's9-help-closed', 's1-trust-0'])(
