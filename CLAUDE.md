@@ -545,6 +545,13 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   such an Esc in the same session: the API double gives each request the
   next answer in order, and an answer left over would go to the next
   prompt.
+- **A test starts one agent at a time.** A row that holds several cases
+  of a behavior, each needing an agent of its own, gives each case a test
+  of its own under the same number, never a `Promise.all` of agents: the
+  suite's workers already run three agents side by side, and a test that
+  starts more at once makes the load its own races meet. The `slow` rows
+  34 and 35 are the one exception: their three calls watch the agent's
+  clock for minutes, and only together does the wait stay one.
 - **A case the agent's timing sets up is checked, not assumed**: a row
   whose case needs the agent to do one thing before another it does not
   order (row 179: its first request before it listed the channel) checks

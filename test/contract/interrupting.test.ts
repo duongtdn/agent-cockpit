@@ -154,11 +154,21 @@ async function interruptWhileAToolRuns(): Promise<void> {
   await expectInterruption(agent, session, { prompt: 'wait', marker: INTERRUPTED_FOR_TOOL_USE });
 }
 
-it("6 — Esc while the agent generates or runs a tool fires Interrupt (a person's stop, in the terminal) and no other hook; the transcript records an interruption marker at once", {
-  tags: ['agent'],
-}, async () => {
-  await Promise.all([interruptWhileGenerating(), interruptWhileAToolRuns()]);
-});
+it(
+  "6 — Esc while the agent generates fires Interrupt (a person's stop, in the terminal) and no other hook; the transcript records an interruption marker at once",
+  {
+    tags: ['agent'],
+  },
+  interruptWhileGenerating,
+);
+
+it(
+  "6 — Esc while the agent runs a tool fires Interrupt (a person's stop, in the terminal) and no other hook; the transcript records an interruption marker at once",
+  {
+    tags: ['agent'],
+  },
+  interruptWhileAToolRuns,
+);
 
 it('22 — Esc while the agent writes: the transcript records [Request interrupted by user] at once and no hook the driver registers fires; the driver reads the marker, and the session is idle until the next prompt', async () => {
   const cockpit = await startContractCockpit();

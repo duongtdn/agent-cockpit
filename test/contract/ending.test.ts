@@ -42,9 +42,9 @@ async function killAndHearNothing(): Promise<void> {
   expect(agent.hooks.events()).toEqual(['SessionStart']);
 }
 
-it('8 — When Claude Code exits, the tmux session is gone; kill -9 sends no SessionEnd', async () => {
-  await Promise.all([exitAndHearTheEnd(), killAndHearNothing()]);
-});
+it('8 — When Claude Code exits, the tmux session is gone', exitAndHearTheEnd);
+
+it('8 — kill -9 sends no SessionEnd', killAndHearNothing);
 
 function isRunning(processId: number): boolean {
   try {
@@ -131,9 +131,15 @@ async function terminateWhileATurnIsHeld(): Promise<void> {
   expect(carried(texts, [unanswered, ASKED_AFTER])).toEqual([unanswered, ASKED_AFTER]);
 }
 
-it('30 — SIGTERM ends Claude Code within seconds, idle or with a turn held at the API: its tmux session goes and its process exits; --resume keeps the conversation', async () => {
-  await Promise.all([terminateIdle(), terminateWhileATurnIsHeld()]);
-});
+it(
+  '30 — SIGTERM ends Claude Code within seconds when idle: its tmux session goes and its process exits; --resume keeps the conversation',
+  terminateIdle,
+);
+
+it(
+  '30 — SIGTERM ends Claude Code within seconds with a turn held at the API: its tmux session goes and its process exits; --resume keeps the conversation',
+  terminateWhileATurnIsHeld,
+);
 
 /**
  * Tells whether a process has exited: it is gone, or a zombie its parent
@@ -262,10 +268,12 @@ async function terminateOnAPanel(command: string): Promise<void> {
   expect((await agent.hook('SessionEnd')).payload.reason).toBe('other');
 }
 
-it('129 — SIGTERM while the trust dialog shows ends Claude Code: its tmux session goes, its process exits, and no SessionEnd fires (no hook does); while a launch command\'s panel shows (/config, /help) it ends it too, with SessionEnd of reason "other"', async () => {
-  await Promise.all([
-    terminateAtTheTrustDialog(),
-    terminateOnAPanel('/config'),
-    terminateOnAPanel('/help'),
-  ]);
-});
+it(
+  '129 — SIGTERM while the trust dialog shows ends Claude Code: its tmux session goes, its process exits, and no SessionEnd fires (no hook does)',
+  terminateAtTheTrustDialog,
+);
+
+it.each(['/config', '/help'])(
+  '129 — SIGTERM while a launch command\'s panel shows (%s) ends Claude Code too, with SessionEnd of reason "other"',
+  terminateOnAPanel,
+);

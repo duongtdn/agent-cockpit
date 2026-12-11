@@ -181,14 +181,25 @@ async function notReadyAtAPermissionDialog(): Promise<void> {
   expect(driver.screenStateSigns.readyForAPrompt(await session.screen())).toBe(false);
 }
 
-it('202 — readyForAPrompt reads the pinned agent waiting for a prompt on a session launched with none, and not while a turn is held, while /compact is held, or at a permission dialog', async () => {
-  await Promise.all([
-    readyWhenLaunchedWithNoPrompt(),
-    notReadyWhileATurnIsHeld(),
-    notReadyWhileACompactionIsHeld(),
-    notReadyAtAPermissionDialog(),
-  ]);
-});
+it(
+  '202 — readyForAPrompt reads the pinned agent waiting for a prompt on a session launched with none',
+  readyWhenLaunchedWithNoPrompt,
+);
+
+it(
+  '202 — readyForAPrompt does not read the pinned agent ready while a turn is held',
+  notReadyWhileATurnIsHeld,
+);
+
+it(
+  '202 — readyForAPrompt does not read the pinned agent ready while /compact is held',
+  notReadyWhileACompactionIsHeld,
+);
+
+it(
+  '202 — readyForAPrompt does not read the pinned agent ready at a permission dialog',
+  notReadyAtAPermissionDialog,
+);
 
 it('203 — a session launched with no prompt, ready, records nothing: readStanding reads nothing, at offset 0', async () => {
   const agent = await startContractAgent();
@@ -233,9 +244,15 @@ async function restingAfterAnEscOnADialog(): Promise<void> {
   });
 }
 
-it("204 — readStanding reads the pinned agent resting: after a turn, with the turn's last text; after an Esc on a permission dialog, with none. 44 — The transcript tells a finished turn", async () => {
-  await Promise.all([restingAfterATurn(), restingAfterAnEscOnADialog()]);
-});
+it(
+  "204 — readStanding reads the pinned agent resting after a turn, with the turn's last text. 44 — The transcript tells a finished turn",
+  restingAfterATurn,
+);
+
+it(
+  '204 — readStanding reads the pinned agent resting after an Esc on a permission dialog, with no text',
+  restingAfterAnEscOnADialog,
+);
 
 it('205 — a turn held on the API, the agent recording only its bookkeeping after the prompt: readStanding reads it in its turn, the prompt withdrawable, no call open', async () => {
   const agent = await startContractAgent();
@@ -297,9 +314,15 @@ async function inTurnAtAPermissionDialog(): Promise<void> {
   expect(driver.readScreen(await session.screen())).toEqual({ shows: 'unknown' });
 }
 
-it("206 — a tool running and a permission dialog no hook holds record alike: readStanding reads the turn with the Bash call open, its input; the screen tells them apart, the spinner's row over the box, or no box. 44 — Only the screen tells a dialog from a running tool", async () => {
-  await Promise.all([inTurnWithAToolRunning(), inTurnAtAPermissionDialog()]);
-});
+it(
+  "206 — a tool running: readStanding reads the turn with the Bash call open, its input; the screen shows the spinner's row over the box. 44 — Only the screen tells a dialog from a running tool",
+  inTurnWithAToolRunning,
+);
+
+it(
+  '206 — a permission dialog no hook holds records as a running tool does: readStanding reads the turn with the Bash call open, its input; the screen shows no box',
+  inTurnAtAPermissionDialog,
+);
 
 it("207 — /compact held on the API records nothing yet: readStanding reads the turn before's rest, its time and its last text", async () => {
   const agent = await startContractAgent();
