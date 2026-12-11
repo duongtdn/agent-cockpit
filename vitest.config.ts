@@ -46,7 +46,7 @@ export default defineConfig({
             {
               name: 'agent',
               description:
-                "A row that runs the pinned agent alone, no code of the cockpit's: it proves nothing of a commit's code, only of the pin.",
+                "A row that runs the pinned agent alone, no code of the cockpit's: it proves nothing of a commit's code, only of the pin: left out of `pnpm check`, run by `pnpm test:contract`, `pnpm check:ci` and the nightly run.",
             },
             {
               name: 'slow',

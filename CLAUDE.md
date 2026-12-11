@@ -54,8 +54,9 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
 
 ## Commands
 
-- `pnpm check` — typecheck, lint, unit, integration and contract tests,
-  build, `npm pack --dry-run`, the end-to-end tests: the whole regression,
+- `pnpm check` — typecheck, lint, unit, integration and contract tests
+  (the rows tagged `agent` left out, below), build, `npm pack --dry-run`,
+  the end-to-end tests: the whole regression,
   run here. Green before every commit that ends a piece of work and before
   every push.
 - CI (`.github/workflows/ci.yml`, every push) is a sanity check, not the
@@ -86,9 +87,10 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   lines and the branches of `src/`, one number. The agent's behavior is the
   contract suite's to test, and the code that follows it is counted there;
   no test is written at a level that does not own its criterion only to
-  raise the number. The contract run leaves out the rows tagged `slow`
-  (`--tags-filter='!slow'`, below), which `pnpm test:contract` and
-  `pnpm check:ci`'s second run take.
+  raise the number. The contract run leaves out the rows tagged `agent`
+  (`--tags-filter='!agent'`, below; the `slow` rows among them), which run
+  no code of `src/`: `pnpm test:contract`, `pnpm check:ci`'s second run
+  and the nightly run take them.
 - `pnpm test` (unit, quick), `pnpm test:smoke` (CI's journeys),
   `pnpm test:integration` (real tmux),
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
@@ -516,17 +518,21 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   screen reader, a reply or a setting it writes) is not one, and an agent
   row waits on what the agent itself shows (its screen's text, a hook).
   They state what the pinned agent does, which only a change of the pin
-  can change: they prove nothing of a commit's code; `pnpm check` runs
-  them before every push and on the commit that moves the pin. A row that drives the
-  cockpit (`startContractCockpit()`) is never tagged.
+  can change: they prove nothing of a commit's code, and `pnpm check`
+  leaves them out. They run on the commit that moves the pin
+  (`pnpm test:contract`, every row), in the nightly run, before a release
+  and in `pnpm check:ci`'s second run; a commit that changes the contract
+  harness, the runner or the API double runs `pnpm test:contract` before
+  it ends. A row that drives the cockpit (`startContractCockpit()`) is
+  never tagged.
 - **An agent row that waits a minute or more on the agent's own clock,
   which no setting shortens, is tagged `slow` too** (`{ tags: ['slow'],
   timeout: PATIENCE.slowContractTest }`): rows 34, 35, 36 and 43 of
   `mcp-calls`, calls with no byte, with headers alone and kept as the
   channel's are kept, watched for minutes; a call's move to the
-  background; a server dead mid-call. `pnpm
-  check` leaves them out; `pnpm check:ci`, `pnpm test:contract` and the
-  nightly run take them. A unit test (`contract-titles.test.ts`) holds the
+  background; a server dead mid-call. As
+  `agent` rows, `pnpm check` leaves them out; `pnpm check:ci`,
+  `pnpm test:contract` and the nightly run take them. A unit test (`contract-titles.test.ts`) holds the
   set, and holds that every behavior has a title clause.
 - **An Esc whose moment the test does not set meets the agent wherever its
   own timing put it.** Pressed as a tool call ends (once `ElicitationResult`

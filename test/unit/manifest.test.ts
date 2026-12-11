@@ -128,8 +128,10 @@ describe('package.json', () => {
       expect(run).toMatch(/--reporter=blob .*--outputFile\.blob=test-results\/coverage-runs\//);
     }
     expect(contract).toContain('--reporter=./test/contract/results-reporter.ts');
+    // The rows of the pinned agent alone (the slow ones among them) run no code of src/:
+    // they run where the pin can change, never in pnpm check.
     expect(manifest.scripts['test:coverage']).toBe(
-      "pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract --tags-filter='!slow' && pnpm test:coverage:merge",
+      "pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract --tags-filter='!agent' && pnpm test:coverage:merge",
     );
     expect(manifest.scripts['test:coverage:merge']).toMatch(
       /^vitest --merge-reports=test-results\/coverage-runs --coverage( |$)/,
