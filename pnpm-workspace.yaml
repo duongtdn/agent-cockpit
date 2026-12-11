@@ -4,3 +4,7 @@
 onlyBuiltDependencies:
   - "@anthropic-ai/claude-code"
   - node-pty
+# The Agent SDK is read for its list of hook events only, never run: its
+# platform builds of the agent are not installed.
+ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-*"

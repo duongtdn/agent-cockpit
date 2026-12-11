@@ -88,11 +88,20 @@ jobs:
       - uses: ./.github/actions/prepare-machine
         with:
           node-version: 24
+      # With it, the Agent SDK published for that release, whose hook events the suite reads: where
+      # none is published yet, the pinned one stays, and the suite's premise fails saying so.
       - name: Install the newest release over the pin, for this run only
         if: matrix.agent == 'newest'
         env:
           NEWEST: ${{ needs.versions.outputs.newest }}
-        run: pnpm add --save-dev --save-exact "@anthropic-ai/claude-code@$NEWEST"
+        run: |
+          pnpm add --save-dev --save-exact "@anthropic-ai/claude-code@$NEWEST"
+          sdk="$(npm view '@anthropic-ai/claude-agent-sdk@*' version claudeCodeVersion --json | node ci/agent-sdk-for.ts "$NEWEST")"
+          if [ -n "$sdk" ]; then
+            pnpm add --save-dev --save-exact "@anthropic-ai/claude-agent-sdk@$sdk"
+          else
+            echo "::warning::No Agent SDK is published for Claude Code $NEWEST yet."
+          fi
       - name: Check the agent the run will drive
         env:
           EXPECTED: ${{ matrix.agent == 'newest' && needs.versions.outputs.newest || needs.versions.outputs.pinned }}

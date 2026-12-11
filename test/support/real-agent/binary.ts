@@ -37,28 +37,31 @@ export function pinnedAgentVersion(): string {
   return version;
 }
 
-/** How the agent's program begins the list of its hook events, wherever it writes it. */
-const HOOK_EVENTS_START = '["PreToolUse","PostToolUse",';
+/** The SDK published with each release of the agent, naming the release it goes with. */
+const AGENT_SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk';
 
 /**
- * Reads the hook events the pinned agent has from its own program, which
- * holds their names as a list: what its settings accept under `hooks`.
+ * Gives the hook events the pinned agent has, as the Agent SDK published
+ * with its release declares them (`HOOK_EVENTS`): from 2.1.341 the agent's
+ * program holds its code as bytecode, where no list can be read. The SDK
+ * is a development dependency at the version whose `claudeCodeVersion` is
+ * the pinned agent's; it is read, never run.
  *
  * @returns The names, each once.
- * @throws Error when the program holds no such list: it is written another
- * way in this version, and the list is to be found again.
+ * @throws Error when the SDK installed goes with another release of the
+ * agent: both move together, in the commit that moves the pin.
  */
-export function pinnedAgentHookEvents(): string[] {
-  const program = readFileSync(pinnedAgentBinary());
-  const events = new Set<string>();
-  let start = program.indexOf(HOOK_EVENTS_START);
-  while (start !== -1) {
-    const end = program.indexOf(']', start);
-    for (const event of JSON.parse(program.toString('utf8', start, end + 1)) as string[]) {
-      events.add(event);
-    }
-    start = program.indexOf(HOOK_EVENTS_START, end);
+export async function pinnedAgentHookEvents(): Promise<string[]> {
+  // Its exports name no `package.json`: it sits beside the entry.
+  const entry = createRequire(import.meta.url).resolve(AGENT_SDK_PACKAGE);
+  const manifestPath = join(dirname(entry), 'package.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { claudeCodeVersion?: string };
+  const agent = pinnedAgentVersion();
+  if (manifest.claudeCodeVersion !== agent) {
+    throw new Error(
+      `The Agent SDK installed goes with Claude Code ${manifest.claudeCodeVersion}, not with the pinned ${agent}.`,
+    );
   }
-  if (events.size === 0) throw new Error('The pinned agent holds no list of its hook events.');
-  return [...events];
+  const { HOOK_EVENTS } = await import(AGENT_SDK_PACKAGE);
+  return [...new Set<string>(HOOK_EVENTS)];
 }

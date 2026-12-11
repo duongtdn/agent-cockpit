@@ -139,7 +139,8 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   nightly.yml --ref <branch>`) runs
   the contract suite, every row, on the pinned agent and, beside it, on the
   version npm's `latest` tag names, installed over the pin for the run
-  only: it never commits or pushes. Beside them, the pinned agent runs the
+  only, with the Agent SDK published for it (`ci/agent-sdk-for.ts`; where
+  none is yet, the premise fails saying so): it never commits or pushes. Beside them, the pinned agent runs the
   integration tests and every contract row on the minimum machine
   (`node ci/check.ts --machine minimum`). Each run keeps its
   `contract.json`, which names the machine it ran on (`machine`: platform,
@@ -168,8 +169,17 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   runs that binary, never the `claude` of the `PATH`. Moving to another
   version is a change of the pin, in a commit of its own:
   `pnpm add --save-dev --save-exact @anthropic-ai/claude-code@<version>`,
-  then `pnpm test:contract` green on it, then `package.json` and
-  `pnpm-lock.yaml` committed together.
+  with it the Agent SDK published for that version
+  (`@anthropic-ai/claude-agent-sdk`, the version whose `claudeCodeVersion`
+  is the pin's: `npm view '@anthropic-ai/claude-agent-sdk@*' version
+  claudeCodeVersion --json | node ci/agent-sdk-for.ts <version>`), then
+  `pnpm test:contract` green on it, then `package.json` and
+  `pnpm-lock.yaml` committed together. The SDK is read for the agent's
+  hook events alone (`HOOK_EVENTS`: the premise test, "the hook receiver
+  registers every hook event the pinned agent has", which fails while the
+  SDK goes with another version), never run: its platform builds are not
+  installed (`ignoredOptionalDependencies`). The agent's program, bytecode
+  from 2.1.341, holds no list of them to read.
 - **It needs no login and no network**: every test gets a temporary `HOME`
   and `CLAUDE_CONFIG_DIR`, a fake API key, a fake API and a hook receiver on
   loopback ports of its own, and its own tmux socket
