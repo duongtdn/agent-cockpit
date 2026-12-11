@@ -114,24 +114,6 @@ export function startArguments(marker: string): string[] {
 }
 
 /**
- * Cuts a text into pieces of at most `length` characters, counted in code
- * points so that no character is cut in two.
- *
- * @throws `RangeError` when `length` is no whole number of one or more.
- */
-export function chunkText(text: string, length: number): string[] {
-  if (!Number.isInteger(length) || length < 1) {
-    throw new RangeError(`A write holds a whole number of characters, one or more: ${length}`);
-  }
-  const characters = Array.from(text);
-  const chunks: string[] = [];
-  for (let start = 0; start < characters.length; start += length) {
-    chunks.push(characters.slice(start, start + length).join(''));
-  }
-  return chunks;
-}
-
-/**
  * A pane in copy-mode takes keys as commands of that mode, so every write
  * leaves it first, in the same tmux call. Leaving does nothing when the pane
  * is in no mode.
@@ -146,22 +128,15 @@ function afterLeavingCopyMode(name: string, sendKeysArguments: readonly string[]
  * written `\;`. How tmux reads backslashes before that `\;` differs between
  * versions, so a final `;` travels as a word of its own.
  */
-function literalWords(chunk: string): string[] {
-  if (!chunk.endsWith(';')) return [chunk];
-  const before = chunk.slice(0, -1);
+function literalWords(text: string): string[] {
+  if (!text.endsWith(';')) return [text];
+  const before = text.slice(0, -1);
   return before === '' ? ['\\;'] : [before, '\\;'];
 }
 
-/**
- * The tmux arguments that type a text literally into a session's pane, one
- * list per write.
- *
- * @param chunkLength - The most characters in one write.
- */
-export function textWrites(name: string, text: string, chunkLength: number): string[][] {
-  return chunkText(text, chunkLength).map((chunk) =>
-    afterLeavingCopyMode(name, ['-l', '--', ...literalWords(chunk)]),
-  );
+/** The tmux arguments that type a text literally into a session's pane, in one write. */
+export function textArguments(name: string, text: string): string[] {
+  return afterLeavingCopyMode(name, ['-l', '--', ...literalWords(text)]);
 }
 
 /**

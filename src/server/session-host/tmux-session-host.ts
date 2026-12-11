@@ -9,7 +9,6 @@ import type {
   SessionProcess,
   StartOptions,
   TerminalSize,
-  TextPacing,
 } from './session-host.js';
 import { SessionHostError } from './session-host-error.js';
 import { type AttachingTerminal, attachTerminal } from './tmux-attachment.js';
@@ -26,7 +25,7 @@ import {
   screenArguments,
   socketNameFor,
   startArguments,
-  textWrites,
+  textArguments,
 } from './tmux-commands.js';
 import {
   parseLines,
@@ -174,12 +173,9 @@ class TmuxSessionHost implements SessionHost {
     return whenAbsent(undefined, async () => parseProcess(await this.#run(processArguments(name))));
   }
 
-  async sendText(name: string, text: string, pacing: TextPacing): Promise<void> {
-    const writes = textWrites(name, text, pacing.chunkLength);
-    for (const [index, write] of writes.entries()) {
-      if (index > 0) await pause(pacing.pauseMs);
-      await this.#run(write);
-    }
+  async sendText(name: string, text: string): Promise<void> {
+    if (text === '') return;
+    await this.#run(textArguments(name, text));
   }
 
   async sendKeys(name: string, keys: readonly string[]): Promise<void> {

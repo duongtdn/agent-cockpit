@@ -197,11 +197,8 @@ export class SessionTypingTerminal implements TypingTerminal {
   }
 
   #typeText(text: string): Promise<void> {
-    return this.#options.host.sendText(this.#options.key, text, {
-      // One write: the driver sizes it, small enough to read as typing.
-      chunkLength: Math.max(1, Array.from(text).length),
-      pauseMs: 0,
-    });
+    // One write: the driver sizes it, small enough to read as typing.
+    return this.#options.host.sendText(this.#options.key, text);
   }
 
   #pressKeys(keys: readonly string[]): Promise<void> {

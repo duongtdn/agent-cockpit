@@ -3,7 +3,6 @@ import {
   attachArguments,
   attachedArguments,
   byteWrites,
-  chunkText,
   connectionArguments,
   keyArguments,
   killArguments,
@@ -14,7 +13,7 @@ import {
   screenArguments,
   socketNameFor,
   startArguments,
-  textWrites,
+  textArguments,
 } from '../../src/server/session-host/tmux-commands.ts';
 
 describe('the socket name of an app', () => {
@@ -124,32 +123,6 @@ describe('a session’s name in a tmux command', () => {
   });
 });
 
-describe('cutting text into writes', () => {
-  it('cuts at the length given, the rest last', () => {
-    expect(chunkText('abcdefg', 3)).toEqual(['abc', 'def', 'g']);
-  });
-
-  it('gives one write for a text that fits, none for an empty one', () => {
-    expect(chunkText('abc', 3)).toEqual(['abc']);
-    expect(chunkText('', 3)).toEqual([]);
-  });
-
-  it('counts code points, so no character is cut in two', () => {
-    expect(chunkText('a😀b😀c', 2)).toEqual(['a😀', 'b😀', 'c']);
-  });
-
-  it('loses nothing', () => {
-    const text = 'x;é漢😀\n'.repeat(101);
-
-    expect(chunkText(text, 200).join('')).toBe(text);
-    expect(chunkText(text, 200).every((chunk) => [...chunk].length <= 200)).toBe(true);
-  });
-
-  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses the length %j', (length) => {
-    expect(() => chunkText('abc', length)).toThrow(RangeError);
-  });
-});
-
 describe('the commands that type text', () => {
   const typed = (...words: string[]) => [
     'copy-mode',
@@ -165,23 +138,19 @@ describe('the commands that type text', () => {
     ...words,
   ];
 
-  it('leave copy-mode, then type each chunk literally, options ended', () => {
-    expect(textWrites('s', '-abc', 2)).toEqual([typed('-a'), typed('bc')]);
-  });
-
-  it('type nothing for an empty text', () => {
-    expect(textWrites('s', '', 2)).toEqual([]);
+  it('leave copy-mode, then type the whole text literally in one write, options ended', () => {
+    expect(textArguments('s', '-abc')).toEqual(typed('-abc'));
   });
 
   it('keep a final semicolon from ending the command: it goes alone, escaped', () => {
-    expect(textWrites('s', 'a;', 5)).toEqual([typed('a', '\\;')]);
-    expect(textWrites('s', ';', 5)).toEqual([typed('\\;')]);
-    expect(textWrites('s', 'a\\;', 5)).toEqual([typed('a\\', '\\;')]);
-    expect(textWrites('s', ';;', 5)).toEqual([typed(';', '\\;')]);
+    expect(textArguments('s', 'a;')).toEqual(typed('a', '\\;'));
+    expect(textArguments('s', ';')).toEqual(typed('\\;'));
+    expect(textArguments('s', 'a\\;')).toEqual(typed('a\\', '\\;'));
+    expect(textArguments('s', ';;')).toEqual(typed(';', '\\;'));
   });
 
   it('leave a semicolon elsewhere as it is', () => {
-    expect(textWrites('s', 'a;b', 5)).toEqual([typed('a;b')]);
+    expect(textArguments('s', 'a;b')).toEqual(typed('a;b'));
   });
 });
 

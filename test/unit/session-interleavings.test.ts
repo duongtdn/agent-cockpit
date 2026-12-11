@@ -3530,10 +3530,10 @@ class World {
       }
     };
     const sendText = host.sendText.bind(host);
-    host.sendText = async (name, text, pacing) => {
+    host.sendText = async (name, text) => {
       this.#write(name, `text:${text}`);
       this.#handedAt.set(name, { heard: this.#toldOf(name), text });
-      await sendText(name, text, pacing);
+      await sendText(name, text);
     };
     const sendKeys = host.sendKeys.bind(host);
     host.sendKeys = async (name, keys) => {

@@ -48,8 +48,21 @@ export interface AgentSession {
   readonly ended: Promise<SessionEnd>;
 }
 
-/** Fast enough for a test, in writes too small to read as a paste. */
-const TYPING = { chunkLength: 100, pauseMs: 5 };
+/**
+ * How a test types as a person does: fast enough for a test, in writes too
+ * small to read as a paste. The host types each write as it is given; the
+ * pacing is the test's.
+ */
+const TYPING = { charactersPerWrite: 100, pauseMs: 5 };
+
+/** Types a text in writes of {@link TYPING}'s size, with its pause between two. */
+async function typeAsAPerson(host: SessionHost, name: string, text: string): Promise<void> {
+  const characters = Array.from(text);
+  for (let start = 0; start < characters.length; start += TYPING.charactersPerWrite) {
+    if (start > 0) await pause(TYPING.pauseMs);
+    await host.sendText(name, characters.slice(start, start + TYPING.charactersPerWrite).join(''));
+  }
+}
 
 /** What tells a session of a host from the others, and where its conversation is written. */
 export interface SessionPlace {
@@ -87,14 +100,11 @@ export function sessionOf(
     id,
     type: (text) => {
       noteKeys(name, `text:${JSON.stringify(text)}`);
-      return host.sendText(name, text, TYPING);
+      return typeAsAPerson(host, name, text);
     },
     typeInOneWrite: (text) => {
       noteKeys(name, `text in one write:${JSON.stringify(text)}`);
-      return host.sendText(name, text, {
-        chunkLength: Math.max(1, Array.from(text).length),
-        pauseMs: 0,
-      });
+      return host.sendText(name, text);
     },
     press: (...keys) => {
       noteKeys(name, keys.join(' '));

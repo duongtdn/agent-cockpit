@@ -32,7 +32,6 @@ const INHERITED = 'COCKPIT_HOST_TEST_INHERITED';
 
 const appName = `host-test-${process.pid}-${Date.now()}`;
 const size: TerminalSize = { columns: 100, rows: 30 };
-const pacing = { chunkLength: 200, pauseMs: 1 };
 
 /** What the panes' programs take their terminal for on this machine. */
 const paneTerminalType =
@@ -267,7 +266,7 @@ describe('before any session', () => {
   });
 
   it('refuses to type into, read or attach to a session that does not live', async () => {
-    await expectFailure(host.sendText('nothing', 'x', pacing), 'no-session');
+    await expectFailure(host.sendText('nothing', 'x'), 'no-session');
     await expectFailure(host.sendKeys('nothing', ['Enter']), 'no-session');
     await expectFailure(host.sendBytes('nothing', Uint8Array.of(0x0d)), 'no-session');
     await expectFailure(host.readScreen('nothing'), 'no-session');
@@ -280,7 +279,7 @@ describe('a name that cannot be a session’s', () => {
   const operations: readonly (readonly [string, () => Promise<unknown>])[] = [
     ['isLive', () => host.isLive('a.b')],
     ['processOf', () => host.processOf('a.b')],
-    ['sendText', () => host.sendText('a.b', 'x', pacing)],
+    ['sendText', () => host.sendText('a.b', 'x')],
     ['sendKeys', () => host.sendKeys('a.b', ['Enter'])],
     ['sendBytes', () => host.sendBytes('a.b', Uint8Array.of(0x0d))],
     ['readScreen', () => host.readScreen('a.b')],
@@ -710,7 +709,7 @@ describe('the sessions of the host', () => {
   it('refuse to type into a session that is gone, others still living', async () => {
     await start('stays', 'cat', []);
 
-    await expectFailure(host.sendText('gone', 'x', pacing), 'no-session');
+    await expectFailure(host.sendText('gone', 'x'), 'no-session');
     await expectFailure(host.readScreen('gone'), 'no-session');
     await expectFailure(host.countAttached('gone'), 'no-session');
     await expectFailure(host.attach('gone', size), 'no-session');
@@ -729,56 +728,27 @@ describe('typing text', () => {
   ])('types %s exactly', async (_what, text) => {
     const file = await startRecorder('typed');
 
-    await host.sendText('typed', text, pacing);
+    await host.sendText('typed', text);
 
     await expectRecorded(file, text);
   });
 
-  it('types a long text exactly, across many writes', async () => {
+  it('types a long text exactly, in one write', async () => {
     const text = Array.from({ length: 400 }, (_, index) => `${index}:é;😀\\;`).join(' ');
     const file = await startRecorder('typed');
 
-    await host.sendText('typed', text, pacing);
+    await host.sendText('typed', text);
 
     await expectRecorded(file, text);
-  });
-
-  it('types exactly when every write ends with a semicolon', async () => {
-    const text = 'ab;'.repeat(20);
-    const file = await startRecorder('typed');
-
-    await host.sendText('typed', text, { chunkLength: 3, pauseMs: 0 });
-
-    await expectRecorded(file, text);
-  });
-
-  it('pauses between two writes, not before the first nor after the last', async () => {
-    const file = await startRecorder('typed');
-    const pauseMs = 300;
-
-    const startedAt = performance.now();
-    await host.sendText('typed', 'abc', { chunkLength: 1, pauseMs });
-    const elapsed = performance.now() - startedAt;
-
-    await expectRecorded(file, 'abc');
-    expect(elapsed).toBeGreaterThanOrEqual(2 * pauseMs - 5);
   });
 
   it('types nothing for an empty text', async () => {
     const file = await startRecorder('typed');
 
-    await host.sendText('typed', '', pacing);
-    await host.sendText('typed', '.', pacing);
+    await host.sendText('typed', '');
+    await host.sendText('typed', '.');
 
     await expectRecorded(file, '.');
-  });
-
-  it('refuses a write of no character', async () => {
-    await start('typed', 'cat', []);
-
-    await expect(host.sendText('typed', 'x', { chunkLength: 0, pauseMs: 0 })).rejects.toThrow(
-      RangeError,
-    );
   });
 });
 
@@ -851,7 +821,7 @@ describe('a session scrolled back by a person', () => {
   });
 
   it.each([
-    ['text', (name: string) => host.sendText(name, 'q', pacing), 'q'],
+    ['text', (name: string) => host.sendText(name, 'q'), 'q'],
     ['keys', (name: string) => host.sendKeys(name, ['Enter']), '\r'],
     ['bytes', (name: string) => host.sendBytes(name, Uint8Array.of(0x71)), 'q'],
   ])(
@@ -1040,7 +1010,7 @@ describe('the host’s settings', () => {
     // Keys that reach the terminal before the program has written are echoed
     // above what it writes: the text is typed once the program has shown its size.
     await expectScreen('whole', '30 80');
-    await host.sendText('whole', 'typed\n', pacing);
+    await host.sendText('whole', 'typed\n');
 
     await expectScreen('whole', '30 80\ntyped\ntyped');
     expect((await screenOf('whole')).split('\n')).toHaveLength(30);

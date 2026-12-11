@@ -38,14 +38,6 @@ export interface StartOptions {
   readonly size: TerminalSize;
 }
 
-/** How literal text is typed: in writes small and slow enough to read as typing. */
-export interface TextPacing {
-  /** The most characters (code points) in one write. */
-  readonly chunkLength: number;
-  /** The pause between two writes, in milliseconds. */
-  readonly pauseMs: number;
-}
-
 /** Where a terminal's cursor is, counted from 0. */
 export interface CursorPosition {
   /** Its row, from the top of the visible screen. */
@@ -181,18 +173,16 @@ export interface SessionHost {
    */
   processOf(name: string): Promise<SessionProcess | undefined>;
   /**
-   * Types text into a session, character for character, after leaving
-   * copy-mode. Line breaks are typed as they are: what key a line break is
-   * for the program is the caller's to decide.
+   * Types text into a session, character for character, in one write,
+   * after leaving copy-mode. Line breaks are typed as they are: what key a
+   * line break is for the program is the caller's to decide.
    *
-   * @throws `TypeError` for a name that cannot be a session's; `RangeError`
-   * for a `chunkLength` that is no whole number, one or more.
+   * @throws `TypeError` for a name that cannot be a session's.
    * @throws `SessionHostError` `no-session` when the session does not live;
-   * `host-failed` when the host failed, or did not answer in time.
-   * Text typed before the failure stays typed; an empty text asks the host
-   * nothing, and so fails for nothing but its `chunkLength`.
+   * `host-failed` when the host failed, or did not answer in time. An empty
+   * text asks the host nothing, and so fails for nothing.
    */
-  sendText(name: string, text: string, pacing: TextPacing): Promise<void>;
+  sendText(name: string, text: string): Promise<void>;
   /**
    * Presses named keys in a session, in order, after leaving copy-mode.
    *
