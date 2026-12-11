@@ -680,8 +680,12 @@ whose assertion is made at its owning level is not written.
   unit — decisions, state machines and their interleavings, refusal tables,
   every edge case; integration — what only real tmux, processes, files and
   sockets show; contract — everything about how the agent behaves (the real
-  agent against the scripted fake API); end to end — one journey per
-  feature, a browser through an example app. A level above the owner adds a
+  agent against the scripted fake API); end to end — one short journey per
+  feature of the package that only a browser on the build shows, a browser
+  through an example app, each test on its own keys, none going on from
+  another's state. The examples are demos: their own code (a page, a
+  store, a route, how one starts and stops) has no test; they are checked
+  by hand when they change. A level above the owner adds a
   test only for what the owner cannot show; the same assertion is not
   repeated up the levels. New lifecycle events of a session join the
   generated test of interleavings (`test/unit/session-interleavings.test.ts`,

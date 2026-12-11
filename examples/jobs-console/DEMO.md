@@ -60,9 +60,10 @@ leave it aside, and which keys bring it back), or the field each issue of
 `invalid-arguments` is in: `topic: Name a topic: at least one letter or
 digit.` What a remove did shows above the cards, its card gone.
 
-The end-to-end tests (`test/e2e/jobs-console.test.ts`) follow these steps in
-a browser; `test/e2e/examples-end.test.ts` checks that it leaves
-nothing behind however it ends.
+The end-to-end test (`test/e2e/jobs-console.test.ts`) takes one journey of
+these steps in a browser, a run, a send, an end and an open, with the
+terminal shown: it checks the package, not this example, which is checked
+by hand when it changes.
 
 ## Start it
 

@@ -87,10 +87,10 @@ or neither (`cancelled`).
   development support, not part of the package: an app runs the person's
   own `claude`.
 
-The end-to-end test (`test/e2e/asks-on-page.test.ts`) follows steps 2, 4,
-9, 10, 11, 12, 13 and 14 in a browser, with its own keys in the session's terminal;
-`test/e2e/examples-end.test.ts` checks that it leaves nothing behind however
-it ends.
+The end-to-end tests (`test/e2e/asks-on-page.test.ts`) take two of these
+steps in a browser, a permission allowed and a question answered on the
+page: they check the package, not this example, which is checked by hand
+when it changes.
 
 ## Start it
 

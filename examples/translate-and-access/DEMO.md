@@ -55,9 +55,10 @@ local.
   the contract suite's guard. It is development support, not part of the
   package.
 
-The end-to-end tests (`test/e2e/translate-and-access.test.ts`) follow these
-steps in a browser, a page of the network included; `test/e2e/examples-end.test.ts`
-checks that it leaves nothing behind however it ends.
+The end-to-end tests (`test/e2e/translate-and-access.test.ts`) take two
+journeys of these steps in a browser, a translation and a renewed token:
+they check the package, not this example, which is checked by hand when it
+changes.
 
 ## Start it
 

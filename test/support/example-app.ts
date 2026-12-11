@@ -5,6 +5,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { expect } from 'vitest';
 import { PATIENCE } from './patience.ts';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -33,33 +34,14 @@ export interface ExampleApp {
    */
   nextLine(pattern: RegExp): Promise<RegExpExecArray>;
   /**
-   * Sends it a signal and returns at once, as a person presses Ctrl+C
-   * (`SIGINT`) without waiting for what it does.
+   * Stops it as a person does with Ctrl+C (`SIGINT`), and waits for it to
+   * exit. Safe to call twice.
    *
-   * @param signal - The signal it is sent.
-   */
-  signal(signal: NodeJS.Signals): void;
-  /**
-   * Stops it with a signal, by default as a person does with Ctrl+C
-   * (`SIGINT`), and waits for it to exit. Safe to call twice: the first
-   * call's signal is the one sent.
-   *
-   * @param signal - The signal it is sent: `SIGHUP` as when its terminal closes.
    * @returns Its exit code.
    * @throws Error when it has not exited in time; it is then killed, and
    * what its scripted agent left (its tmux servers, its temporary folder) removed.
    */
-  stop(signal?: NodeJS.Signals): Promise<number | null>;
-}
-
-/** How an example that ran to its end ended. */
-export interface ExampleExit {
-  /** Its exit code. */
-  readonly code: number | null;
-  /** Everything it printed, its errors included. */
-  readonly printed: string;
-  /** The temporary folder it said its scripted agent keeps everything in; `undefined` when it named none. */
-  readonly temporaryRoot: string | undefined;
+  stop(): Promise<number | null>;
 }
 
 /**
@@ -117,71 +99,27 @@ export async function startExampleApp(name: string, args: readonly string[]): Pr
     printed: () => output,
     temporaryRoot: () => temporaryRootIn(output),
     nextLine,
-    signal: (signal) => {
-      child.kill(signal);
-    },
-    stop: (signal = 'SIGINT') => {
-      stopped ??= stopChild(child, signal, exited, () => output);
+    stop: () => {
+      stopped ??= stopChild(child, exited, () => output);
       return stopped;
     },
   };
 }
 
 /**
- * Runs an example of `examples/` that is expected to end by itself, such as
- * one that cannot start, and waits for it to exit.
+ * Stops an example, as a person does with Ctrl+C, and checks that it left
+ * nothing behind: it exits with status 0 and its temporary folder is gone.
+ * Nothing is done for an example that never started.
  *
- * @param name - The example's folder in `examples/`.
- * @param args - Its command-line arguments.
- * @returns How it ended.
- * @throws Error when it has not exited in time; it is then killed, and what
- * its scripted agent left removed.
+ * @param app - The example, or `undefined` when its start failed.
  */
-export function runExampleToItsEnd(name: string, args: readonly string[]): Promise<ExampleExit> {
-  return runToItsEnd(name, args, () => {});
-}
-
-/**
- * Runs an example of `examples/` and sends it a signal while it starts: as
- * soon as it names its scripted agent's temporary folder, before it prints
- * its link — while it opens the cockpit and its server. Waits for it to exit.
- *
- * @param name - The example's folder in `examples/`.
- * @param args - Its command-line arguments.
- * @param signal - The signal it is sent, as a person's Ctrl+C (`SIGINT`) or a closed terminal (`SIGHUP`).
- * @returns How it ended.
- * @throws Error when it has not exited in time; it is then killed, and what
- * its scripted agent left removed.
- */
-export function interruptExampleWhileStarting(
-  name: string,
-  args: readonly string[],
-  signal: NodeJS.Signals,
-): Promise<ExampleExit> {
-  let sent = false;
-  return runToItsEnd(name, args, (output, child) => {
-    if (sent || temporaryRootIn(output) === undefined) return;
-    sent = true;
-    child.kill(signal);
-  });
-}
-
-async function runToItsEnd(
-  name: string,
-  args: readonly string[],
-  onOutput: (output: string, child: ChildProcess) => void,
-): Promise<ExampleExit> {
-  const child = startChild(name, args);
-  let output = '';
-  const take = (chunk: Buffer) => {
-    output += chunk;
-    onOutput(output, child);
-  };
-  child.stdout?.on('data', take);
-  child.stderr?.on('data', take);
-  const exited = once(child, 'exit').then(([code]) => code as number | null);
-  const code = await withinPatience(child, exited, () => output, 'did not end');
-  return { code, printed: output, temporaryRoot: temporaryRootIn(output) };
+export async function stopLeavingNothing(app: ExampleApp | undefined): Promise<void> {
+  if (app === undefined) return;
+  const root = app.temporaryRoot();
+  const exitCode = await app.stop();
+  expect(exitCode, app.printed()).toBe(0);
+  if (root === undefined) throw new Error(`The example named no folder:\n${app.printed()}`);
+  expect(existsSync(root), 'its temporary folder is removed').toBe(false);
 }
 
 /** The folder the scripted agent's description names: `…, in <folder>.` */
@@ -198,12 +136,11 @@ function startChild(name: string, args: readonly string[]): ChildProcess {
 
 async function stopChild(
   child: ChildProcess,
-  signal: NodeJS.Signals,
   exited: Promise<number | null>,
   output: () => string,
 ): Promise<number | null> {
   if (child.exitCode !== null) return child.exitCode;
-  child.kill(signal);
+  child.kill('SIGINT');
   return withinPatience(child, exited, output, 'did not stop');
 }
 

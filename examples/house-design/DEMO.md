@@ -63,10 +63,10 @@ the session if it ended meanwhile. There is no terminal in the page.
   …". It is development support, not part of the package: an app runs the
   person's own `claude`.
 
-The end-to-end test (`test/e2e/house-design.test.ts`) follows steps 1 to
-7, 9, 10, 11's first half and 12 in a browser, and checks the app's routes'
-refusals; `test/e2e/examples-end.test.ts` checks that it leaves nothing
-behind however it ends.
+The end-to-end test (`test/e2e/house-design.test.ts`) takes one journey of
+these steps in a browser, a model drawn and its review answered on the
+page: it checks the package's channel, not this example, which is checked
+by hand when it changes.
 
 ## Start it
 
