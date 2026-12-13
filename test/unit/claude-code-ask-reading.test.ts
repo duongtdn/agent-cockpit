@@ -43,6 +43,12 @@ const bashAsked = () =>
   recordedPayload('PermissionRequest', (each) => each.tool_name === 'Bash' && ofTheSession(each));
 const writeAsked = () => recordedPayload('PermissionRequest', { tool_name: 'Write' });
 const readAsked = () => recordedPayload('PermissionRequest', { tool_name: 'Read' });
+/** The description a recorded call's input carries, whichever call was recorded. */
+function descriptionOf(call: Payload): string {
+  const { description } = call.tool_input as { readonly description?: unknown };
+  if (typeof description !== 'string') throw new Error('The recorded call has no description.');
+  return description;
+}
 const tasksAsk = () => recordedPayload('PermissionRequest', (each) => 'agent_id' in each);
 
 /** A permission of a `Read` of another file, of the same turn. */
@@ -89,8 +95,8 @@ describe('which PermissionRequests open an ask', () => {
       content: {
         kind: 'permission',
         tool: 'Bash',
-        input: { command: 'touch after.txt', description: 'Run touch after.txt' },
-        description: 'Run touch after.txt',
+        input: asked.tool_input,
+        description: descriptionOf(asked),
       },
       interrupt: 'reply',
       held: { hook: 'PermissionRequest', input: asked.tool_input },
@@ -269,7 +275,7 @@ describe('a permission asked in the terminal only', () => {
               kind: 'permission',
               tool: 'Bash',
               input: call.tool_input,
-              description: 'Run touch after.txt',
+              description: descriptionOf(call),
             },
             interrupt: 'keys',
           },
@@ -634,6 +640,14 @@ const tasksBatchRan = () =>
 const tasksBatchDenied = () =>
   recordedPayload('PostToolBatch', (each) => 'agent_id' in each && denied(each));
 
+/** The calls a recorded `PostToolBatch` lists, as the driver tells them: a response that is no text (an MCP tool's) left out. */
+function callsListed(batch: Readonly<Payload>): { ref: string; response?: string }[] {
+  const calls = batch.tool_calls as { tool_use_id: string; tool_response: unknown }[];
+  return calls.map(({ tool_use_id: ref, tool_response: response }) =>
+    typeof response === 'string' ? { ref, response } : { ref },
+  );
+}
+
 /** Whether a `PostToolBatch` lists a call the person or the hook denied. */
 function denied(batch: Readonly<Payload>): boolean {
   return JSON.stringify(batch.tool_calls).includes('denied');
@@ -727,7 +741,7 @@ describe("a background task's asks", () => {
       expect(read(payload).events).toEqual([
         {
           type: 'batch-ended',
-          calls: [{ ref: expect.any(String), response: expect.any(String) }],
+          calls: callsListed(payload),
           task: payload.agent_id,
         },
       ]);

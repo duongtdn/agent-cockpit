@@ -1,5 +1,5 @@
 {
-  "version": "2.1.341",
+  "version": "2.1.346",
   "payloads": {
     "Elicitation": [
       {
@@ -8,7 +8,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5f972d1c-6610-4443-ae5a-645cc1eed0cc",
+          "prompt_id": "10ec560b-a4b3-49ff-ba08-0aeaaad0a3da",
           "hook_event_name": "Elicitation",
           "mcp_server_name": "elicit",
           "message": "Which roof should the house have?",
@@ -33,7 +33,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2a817c26-8640-4527-8af0-5a3a886d33f3",
+          "prompt_id": "b50e4ab7-5ee3-452a-813d-e8ca5d7b0aa6",
           "hook_event_name": "Elicitation",
           "mcp_server_name": "elicit",
           "message": "Open the page to connect your account.",
@@ -50,7 +50,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1c5bdb6c-ecad-430c-8fad-177774e71948",
+          "prompt_id": "10ec560b-a4b3-49ff-ba08-0aeaaad0a3da",
           "hook_event_name": "ElicitationResult",
           "mcp_server_name": "elicit",
           "mode": "form",
@@ -66,7 +66,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5d569b2a-3155-408f-a522-f5e0ce9fff84",
+          "prompt_id": "12416d77-f35e-4b21-ab73-3d7a5757e650",
           "hook_event_name": "ElicitationResult",
           "mcp_server_name": "elicit",
           "mode": "form",
@@ -79,7 +79,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6af71765-41c0-4736-8f7f-67810d8d9722",
+          "prompt_id": "9c416524-6184-40d1-81db-095831f91930",
           "hook_event_name": "ElicitationResult",
           "mcp_server_name": "elicit",
           "mode": "form",
@@ -92,7 +92,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "c135063a-3dc9-4e19-8775-2d709bfd1b54",
+          "prompt_id": "39d65a5b-4bd3-44e1-aed1-5e4aa3fb1cde",
           "hook_event_name": "ElicitationResult",
           "mcp_server_name": "elicit",
           "elicitation_id": "elic-url-1",
@@ -108,10 +108,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "19fc6461-b50d-400c-82ae-42ed1ae73655",
+          "prompt_id": "515d8c99-f047-4128-9c10-46e8b54117a9",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "Interrupt",
           "source": "system",
@@ -124,10 +128,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "8a62f296-66ef-443a-85e4-a3936d53468f",
+          "prompt_id": "2e9e0e1c-fd66-477d-9b69-f8473ea24531",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "Interrupt",
           "source": "user",
@@ -141,10 +149,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5179ee7f-cd16-4946-bdd1-5398a67c021d",
+          "prompt_id": "04bdf201-d2d4-4351-af28-dd114b36dd2b",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "Interrupt",
           "source": "user",
@@ -160,13 +172,13 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "155c06f9-6e44-419b-8e14-95943d919a1f",
+          "prompt_id": "084fd35e-1ff3-4953-8619-1c243deb8120",
           "hook_event_name": "MessageDisplay",
-          "turn_id": "3b715925-b689-4fab-8e50-b663f878bccb",
-          "message_id": "b2a0667d-8cf0-4aca-96d5-72cb0197aa8e",
+          "turn_id": "a7831cfb-7dcb-48da-b17e-8de0e428bdb9",
+          "message_id": "ecf12763-08fd-4e03-a96b-49c000b8b04d",
           "index": 0,
           "final": true,
-          "delta": "All done."
+          "delta": "First answer."
         }
       }
     ],
@@ -177,7 +189,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "a4a6d8d1-2e5c-40e2-8ec8-dfead279d2a6",
+          "prompt_id": "0b7f7a40-30fc-4564-a1cc-fd3c8ce9e31c",
           "hook_event_name": "Notification",
           "message": "Auto mode can't check actions in this session and needs your choice",
           "notification_type": "agent_needs_input"
@@ -189,7 +201,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1c5bdb6c-ecad-430c-8fad-177774e71948",
+          "prompt_id": "ecd3c606-ebb1-48f4-b450-48aab7d7b00a",
           "hook_event_name": "Notification",
           "message": "Claude Code needs your input",
           "notification_type": "elicitation_dialog"
@@ -201,7 +213,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5f972d1c-6610-4443-ae5a-645cc1eed0cc",
+          "prompt_id": "10ec560b-a4b3-49ff-ba08-0aeaaad0a3da",
           "hook_event_name": "Notification",
           "message": "Elicitation response for server \"elicit\": accept",
           "notification_type": "elicitation_response"
@@ -213,7 +225,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6551a8bf-d134-41e9-b13e-6a14589bb0c0",
+          "prompt_id": "3c7aff97-6e7f-42c5-8298-9f30eae8bd40",
           "hook_event_name": "Notification",
           "message": "Claude needs your permission",
           "notification_type": "permission_prompt"
@@ -227,10 +239,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "155c06f9-6e44-419b-8e14-95943d919a1f",
+          "prompt_id": "158a9c2a-4a8c-4546-a368-c9e57246d7cb",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "AskUserQuestion",
@@ -261,12 +277,16 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5cb1f6df-3b08-4cbd-9191-7a53098d9041",
+          "prompt_id": "1c39ae10-7d3a-4496-b9af-283a33cdcee6",
           "permission_mode": "default",
-          "agent_id": "a7c121afc5ea6eb5f",
+          "agent_id": "aabf9ff6cb8c895f2",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "Bash",
@@ -294,16 +314,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "030fb82b-a315-45ff-96a1-79ad82921d0d",
+          "prompt_id": "07a1bbb0-4f6c-43ae-88c0-5cc166c63db8",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PermissionRequest",
           "tool_name": "Bash",
           "tool_input": {
-            "command": "touch after.txt",
-            "description": "Run touch after.txt"
+            "command": "touch made",
+            "description": "Make a file"
           },
           "permission_suggestions": [
             {
@@ -325,16 +349,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2135de18-14e8-4ba2-a1b2-a8953ba09f5a",
+          "prompt_id": "ba6fed11-e4e6-47f4-bb6f-bbcbc0e41b79",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-sonnet-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "ExitPlanMode",
           "tool_input": {
             "plan": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n",
-            "planFilePath": "{{root}}/config/plans/hi-precious-turing.md"
+            "planFilePath": "{{root}}/config/plans/hi-parsed-quasar.md"
           }
         }
       },
@@ -344,10 +372,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "e6274362-03b1-4964-8415-82cc548b2c08",
+          "prompt_id": "1dc5962b-a41f-4824-9eda-01679c93b302",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "mcp__house__publishModel",
@@ -370,10 +402,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "eb443d28-f6da-46da-bd9b-0c21865f42db",
+          "prompt_id": "86904e95-8348-49f8-9620-f635cee38ca6",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-sonnet-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "mcp__probe__ping",
@@ -390,10 +426,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2b570906-df29-4c02-a6b5-64e14a29bb78",
+          "prompt_id": "2c98cf0a-fec0-448b-a65a-4a88b25bb5c8",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "mcp__probe__ping",
@@ -422,10 +462,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "155c06f9-6e44-419b-8e14-95943d919a1f",
+          "prompt_id": "158a9c2a-4a8c-4546-a368-c9e57246d7cb",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "Read",
@@ -453,16 +497,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "267fac48-0094-4a81-b874-c0480e181020",
+          "prompt_id": "04bdf201-d2d4-4351-af28-dd114b36dd2b",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PermissionRequest",
           "tool_name": "Write",
           "tool_input": {
-            "file_path": "{{cwd}}/in.txt",
-            "content": "w1\n"
+            "file_path": "{{cwd}}/made.txt",
+            "content": "x\n"
           },
           "permission_suggestions": [
             {
@@ -481,7 +529,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "0b1d6e14-769b-4ed7-bdb5-5c5549569710",
+          "prompt_id": "3d9389a8-dd0a-42ed-b414-c2fabbc59f90",
           "hook_event_name": "PostCompact",
           "trigger": "manual",
           "compact_summary": "Summary."
@@ -495,7 +543,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1f92db65-9ba2-41d3-bef5-bc08b551c78a",
+          "prompt_id": "9ca3fe32-49c7-4ce8-8ae5-c7905460c9e4",
           "hook_event_name": "PostModelSwitch",
           "from_model": "claude-sonnet-5-5",
           "to_model": "claude-haiku-5-5",
@@ -516,20 +564,24 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6a08fb17-673d-40e2-805d-92de66aa4414",
+          "prompt_id": "10749a1e-41a7-45aa-808d-f8b3b610de73",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolBatch",
           "tool_calls": [
             {
               "tool_name": "Bash",
               "tool_input": {
-                "command": "touch second.txt",
-                "description": "Run touch second.txt"
+                "command": "touch denied.txt",
+                "description": "Create denied.txt"
               },
-              "tool_use_id": "toolu_fake_3_0",
+              "tool_use_id": "toolu_fake_5_0",
               "tool_response": "Permission denied by hook"
             }
           ]
@@ -541,12 +593,16 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "ad2456d3-8314-4636-8b03-4738590d6f4d",
+          "prompt_id": "fe65da31-7058-4005-a964-1a9f7b6cf8da",
           "permission_mode": "default",
-          "agent_id": "aab39ba8b32cf8918",
+          "agent_id": "ade713f4165ceadd1",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolBatch",
           "tool_calls": [
@@ -568,21 +624,25 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "02840a13-74a8-49a9-8049-4aa1056871ac",
+          "prompt_id": "109f4df0-d1a6-4528-99ba-c1e09c05c1c8",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolBatch",
           "tool_calls": [
             {
               "tool_name": "Bash",
               "tool_input": {
-                "command": "curl -s -m 30 -x \"$HTTP_PROXY\" --noproxy '' http://127.0.0.1:40113/probe-0",
-                "description": "probe 0"
+                "command": "true",
+                "description": "Nothing"
               },
-              "tool_use_id": "toolu_fake_2_0",
-              "tool_response": "Connection blocked by network allowlist\n<sandbox_violations>\ndeny network-outbound 127.0.0.1:40113 (user denied)\n</sandbox_violations>"
+              "tool_use_id": "toolu_fake_1_0",
+              "tool_response": "(Bash completed with no output)"
             }
           ]
         }
@@ -593,23 +653,31 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
+          "prompt_id": "0c664ff9-43f5-4bd1-82a2-62bfd9bd6173",
           "permission_mode": "default",
-          "agent_id": "ae3b4df27ddfe16f6",
+          "agent_id": "ad5f48f722431bdb4",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolBatch",
           "tool_calls": [
             {
-              "tool_name": "Bash",
+              "tool_name": "mcp__contract-cockpit-50e358e3-4a95-4b8f-94e1-5debe6c597cf__awaitReview",
               "tool_input": {
-                "command": "true",
-                "description": "Count"
+                "summary": "Two floors, four rooms."
               },
-              "tool_use_id": "toolu_fake_3_1",
-              "tool_response": "(Bash completed with no output)"
+              "tool_use_id": "toolu_fake_5_0",
+              "tool_response": [
+                {
+                  "type": "text",
+                  "text": "{\"approved\":true,\"note\":\"Fine.\"}"
+                }
+              ]
             }
           ]
         }
@@ -620,10 +688,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "327b1a1a-b6fa-4214-9163-4306f05b3bbd",
+          "prompt_id": "0eca18b1-c297-41f0-a54d-22c797ade059",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolBatch",
           "tool_calls": [
@@ -631,7 +703,7 @@
               "tool_name": "ExitPlanMode",
               "tool_input": {
                 "plan": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n",
-                "planFilePath": "{{root}}/config/plans/hi-stateless-aho.md"
+                "planFilePath": "{{root}}/config/plans/hi-concurrent-hollerith.md"
               },
               "tool_use_id": "toolu_fake_3_0",
               "tool_response": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\nKeep the old API."
@@ -647,31 +719,35 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
+          "prompt_id": "08f76ead-0798-468b-97a7-c3f86e7fd122",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolUse",
           "tool_name": "Agent",
           "tool_input": {
-            "description": "Count files",
-            "prompt": "Count the files.",
+            "description": "Review",
+            "prompt": "Ask the app for a review through its channel.",
             "subagent_type": "general-purpose"
           },
           "tool_response": {
             "isAsync": true,
             "status": "async_launched",
-            "agentId": "ae3b4df27ddfe16f6",
-            "description": "Count files",
+            "agentId": "a7d1c61efa70ddf66",
+            "description": "Review",
             "resolvedModel": "claude-opus-5-5",
-            "prompt": "Count the files.",
-            "outputFile": "{{root}}/tmp/claude-1000/-tmp-{{root_name}}-work/{{session_id}}/tasks/ae3b4df27ddfe16f6.output",
+            "prompt": "Ask the app for a review through its channel.",
+            "outputFile": "{{root}}/tmp/claude-1000/-tmp-{{root_name}}-work/{{session_id}}/tasks/a7d1c61efa70ddf66.output",
             "canReadOutputFile": true,
             "canContinueAgent": true
           },
-          "tool_use_id": "toolu_fake_2_1",
-          "duration_ms": 4
+          "tool_use_id": "toolu_fake_4_0",
+          "duration_ms": 3
         }
       },
       {
@@ -680,10 +756,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "155c06f9-6e44-419b-8e14-95943d919a1f",
+          "prompt_id": "158a9c2a-4a8c-4546-a368-c9e57246d7cb",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "AskUserQuestion",
@@ -706,7 +786,7 @@
               }
             ],
             "answers": {
-              "Which fruit should the demo use?": "Kiwi"
+              "Which fruit should the demo use?": "Mango"
             }
           },
           "tool_response": {
@@ -728,7 +808,7 @@
               }
             ],
             "answers": {
-              "Which fruit should the demo use?": "Kiwi"
+              "Which fruit should the demo use?": "Mango"
             }
           },
           "tool_use_id": "toolu_fake_2_1",
@@ -741,46 +821,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "02840a13-74a8-49a9-8049-4aa1056871ac",
+          "prompt_id": "109f4df0-d1a6-4528-99ba-c1e09c05c1c8",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
-          "hook_event_name": "PostToolUse",
-          "tool_name": "Bash",
-          "tool_input": {
-            "command": "curl -s -m 30 -x \"$HTTP_PROXY\" --noproxy '' http://127.0.0.1:40113/probe-0",
-            "description": "probe 0"
-          },
-          "tool_response": {
-            "stdout": "Connection blocked by network allowlist",
-            "stderr": "<sandbox_violations>\ndeny network-outbound 127.0.0.1:40113 (user denied)\n</sandbox_violations>",
-            "interrupted": false,
-            "isImage": false,
-            "noOutputExpected": false
-          },
-          "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 3232
-        }
-      },
-      {
-        "shape": "tool_name=Bash +agent_id +agent_type",
-        "payload": {
-          "session_id": "{{session_id}}",
-          "transcript_path": "{{transcript_path}}",
-          "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
-          "permission_mode": "default",
-          "agent_id": "ae3b4df27ddfe16f6",
-          "agent_type": "general-purpose",
-          "effort": {
-            "level": "medium"
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "Bash",
           "tool_input": {
             "command": "true",
-            "description": "Count"
+            "description": "Nothing"
           },
           "tool_response": {
             "stdout": "",
@@ -789,8 +843,42 @@
             "isImage": false,
             "noOutputExpected": false
           },
-          "tool_use_id": "toolu_fake_3_1",
-          "duration_ms": 14
+          "tool_use_id": "toolu_fake_1_0",
+          "duration_ms": 17
+        }
+      },
+      {
+        "shape": "tool_name=Bash +agent_id +agent_type",
+        "payload": {
+          "session_id": "{{session_id}}",
+          "transcript_path": "{{transcript_path}}",
+          "cwd": "{{cwd}}",
+          "prompt_id": "1c39ae10-7d3a-4496-b9af-283a33cdcee6",
+          "permission_mode": "default",
+          "agent_id": "aabf9ff6cb8c895f2",
+          "agent_type": "general-purpose",
+          "effort": {
+            "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
+          "hook_event_name": "PostToolUse",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "touch inner.txt",
+            "description": "Make inner"
+          },
+          "tool_response": {
+            "stdout": "",
+            "stderr": "",
+            "interrupted": false,
+            "isImage": false,
+            "noOutputExpected": true
+          },
+          "tool_use_id": "toolu_fake_3_0",
+          "duration_ms": 12
         }
       },
       {
@@ -799,10 +887,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1ee5da39-e234-4dae-bf74-32afa2f87a53",
+          "prompt_id": "564f4a82-739f-4c9e-952f-2d6d838c6b0f",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "Bash",
@@ -817,11 +909,11 @@
             "interrupted": false,
             "isImage": false,
             "noOutputExpected": false,
-            "backgroundTaskId": "b8lf710tb",
-            "backgroundOutputPath": "{{root}}/tmp/claude-1000/-tmp-{{root_name}}-work/{{session_id}}/tasks/b8lf710tb.output"
+            "backgroundTaskId": "b1tashzpt",
+            "backgroundOutputPath": "{{root}}/tmp/claude-1000/-tmp-{{root_name}}-work/{{session_id}}/tasks/b1tashzpt.output"
           },
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 14
+          "duration_ms": 18
         }
       },
       {
@@ -830,38 +922,42 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "267fac48-0094-4a81-b874-c0480e181020",
+          "prompt_id": "a2ec6609-43a8-4656-84ea-0caccd3613cc",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolUse",
           "tool_name": "Edit",
           "tool_input": {
-            "file_path": "{{cwd}}/in.txt",
-            "old_string": "w2",
-            "new_string": "e2",
+            "file_path": "{{cwd}}/a.txt",
+            "old_string": "alpha",
+            "new_string": "beta",
             "replace_all": false
           },
           "tool_response": {
-            "filePath": "{{cwd}}/in.txt",
-            "oldString": "w2",
-            "newString": "e2",
-            "originalFile": "w2\n",
+            "filePath": "{{cwd}}/a.txt",
+            "oldString": "alpha",
+            "newString": "beta",
+            "originalFile": "alpha\n",
             "structuredPatch": [
               {
                 "oldStart": 1,
                 "oldLines": 1,
                 "newStart": 1,
                 "newLines": 1,
-                "lines": ["-w2", "+e2"]
+                "lines": ["-alpha", "+beta"]
               }
             ],
             "userModified": false,
             "replaceAll": false
           },
-          "tool_use_id": "toolu_fake_4_0",
-          "duration_ms": 11
+          "tool_use_id": "toolu_fake_5_0",
+          "duration_ms": 10
         }
       },
       {
@@ -870,10 +966,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1f92db65-9ba2-41d3-bef5-bc08b551c78a",
+          "prompt_id": "9ca3fe32-49c7-4ce8-8ae5-c7905460c9e4",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-sonnet-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "ExitPlanMode",
@@ -881,10 +981,10 @@
           "tool_response": {
             "plan": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n",
             "isAgent": false,
-            "filePath": "{{root}}/config/plans/hi-precious-turing.md"
+            "filePath": "{{root}}/config/plans/hi-parsed-quasar.md"
           },
           "tool_use_id": "toolu_fake_5_0",
-          "duration_ms": 1
+          "duration_ms": 2
         }
       },
       {
@@ -893,12 +993,16 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "7c22cd9f-8c11-4947-8eb7-cd45e018ee28",
+          "prompt_id": "10ec560b-a4b3-49ff-ba08-0aeaaad0a3da",
           "permission_mode": "default",
-          "agent_id": "ac832ee1b98478ada",
+          "agent_id": "adefc7ecd99b382c6",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__elicit__choose_roof",
@@ -906,11 +1010,11 @@
           "tool_response": [
             {
               "type": "text",
-              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"pitched\"}}"
+              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"flat\"}}"
             }
           ],
           "tool_use_id": "toolu_fake_3_0",
-          "duration_ms": 17,
+          "duration_ms": 10106,
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -923,10 +1027,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5f972d1c-6610-4443-ae5a-645cc1eed0cc",
+          "prompt_id": "44f4f572-5f30-4427-9972-64445e499dd3",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__elicit__choose_roof",
@@ -934,11 +1042,11 @@
           "tool_response": [
             {
               "type": "text",
-              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"flat\"}}"
+              "text": "The person answered: {\"action\":\"accept\",\"content\":{\"roof\":\"pitched\"}}"
             }
           ],
-          "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 1681,
+          "tool_use_id": "toolu_fake_3_0",
+          "duration_ms": 1609,
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -951,10 +1059,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "65f8157e-fe49-45c9-8ef0-479a669f8d30",
+          "prompt_id": "cd7d43ed-df48-45fb-84d3-f36e15c6078c",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__elicit__choose_roof_given_up",
@@ -966,7 +1078,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_3_0",
-          "duration_ms": 57,
+          "duration_ms": 56,
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -979,10 +1091,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "7e4e5eca-48e4-431c-8ba7-4669983a5c78",
+          "prompt_id": "06aa2185-ff04-4767-87b9-1c3b4fc21180",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__elicit__nested",
@@ -994,7 +1110,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 11,
+          "duration_ms": 7,
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -1007,10 +1123,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6b07cbc4-50ff-470c-8227-357dc254df48",
+          "prompt_id": "c085a3bd-3b17-4f0d-982f-43a4659b012a",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__elicit__odd",
@@ -1022,7 +1142,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_5_0",
-          "duration_ms": 7,
+          "duration_ms": 6,
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -1035,10 +1155,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2a817c26-8640-4527-8af0-5a3a886d33f3",
+          "prompt_id": "b50e4ab7-5ee3-452a-813d-e8ca5d7b0aa6",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__elicit__open_link",
@@ -1049,8 +1173,8 @@
               "text": "The person answered: {\"action\":\"accept\"}"
             }
           ],
-          "tool_use_id": "toolu_fake_3_0",
-          "duration_ms": 9,
+          "tool_use_id": "toolu_fake_2_0",
+          "duration_ms": 12,
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -1063,12 +1187,16 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "d2b66ae8-3e0e-43c1-af9e-9e82ba1d7d02",
+          "prompt_id": "f2a5b609-c938-4085-ae26-c7aefdb39c28",
           "permission_mode": "default",
-          "agent_id": "aa89ae5bdc6b1e9b2",
+          "agent_id": "a4b54be03e8807465",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__house__awaitReview",
@@ -1082,7 +1210,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_3_0",
-          "duration_ms": 1552,
+          "duration_ms": 1535,
           "mcp_server": {
             "name": "house",
             "source": "dynamic"
@@ -1095,10 +1223,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "e6274362-03b1-4964-8415-82cc548b2c08",
+          "prompt_id": "1dc5962b-a41f-4824-9eda-01679c93b302",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__house__publishModel",
@@ -1116,7 +1248,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 14,
+          "duration_ms": 13,
           "mcp_server": {
             "name": "house",
             "source": "dynamic"
@@ -1129,10 +1261,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "b5dca2c7-6c40-43ff-abf3-704de6cd9193",
+          "prompt_id": "025a0d87-6eb5-4ce4-96de-480090848f22",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__plugin_forms_elicit__choose_roof",
@@ -1144,7 +1280,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 13,
+          "duration_ms": 10,
           "mcp_server": {
             "name": "plugin:forms:elicit",
             "source": "plugin"
@@ -1157,10 +1293,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "b2a6114d-264d-4b07-b4b6-20ea382664cd",
+          "prompt_id": "f464d33a-0576-4210-aa3d-6632b8252633",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__probe__call",
@@ -1172,7 +1312,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 360022,
+          "duration_ms": 360018,
           "mcp_server": {
             "name": "probe",
             "source": "dynamic"
@@ -1185,10 +1325,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "cbc6a620-ad84-40af-999b-51742d41bb1f",
+          "prompt_id": "4697823b-9443-4d77-85ab-9bff2fb94735",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__probe__long",
@@ -1200,7 +1344,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 135019,
+          "duration_ms": 135013,
           "mcp_server": {
             "name": "probe",
             "source": "dynamic"
@@ -1213,10 +1357,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6082cef5-e8ea-4a85-a7ef-f66a57b0ae7a",
+          "prompt_id": "9c660112-e82f-4528-930d-64a7623a59e2",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "mcp__probe__ping",
@@ -1228,7 +1376,7 @@
             }
           ],
           "tool_use_id": "toolu_fake_1_0",
-          "duration_ms": 9,
+          "duration_ms": 5,
           "mcp_server": {
             "name": "probe",
             "source": "dynamic"
@@ -1241,28 +1389,32 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "04ac2e36-f200-479b-bdd3-a0781074d00a",
+          "prompt_id": "158a9c2a-4a8c-4546-a368-c9e57246d7cb",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolUse",
           "tool_name": "Read",
           "tool_input": {
-            "file_path": "{{cwd}}/mode.txt"
+            "file_path": "{{root}}/outside/second.txt"
           },
           "tool_response": {
             "type": "text",
             "file": {
-              "filePath": "{{cwd}}/mode.txt",
-              "content": "mode\n",
+              "filePath": "{{root}}/outside/second.txt",
+              "content": "second.txt read\n",
               "numLines": 2,
               "startLine": 1,
               "totalLines": 2
             }
           },
-          "tool_use_id": "toolu_fake_7_0",
-          "duration_ms": 5
+          "tool_use_id": "toolu_fake_2_2",
+          "duration_ms": 34
         }
       },
       {
@@ -1271,27 +1423,31 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2135de18-14e8-4ba2-a1b2-a8953ba09f5a",
-          "permission_mode": "plan",
+          "prompt_id": "15b553b4-3da6-47e5-8d71-21778caa155f",
+          "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "Write",
           "tool_input": {
-            "file_path": "{{root}}/config/plans/hi-precious-turing.md",
-            "content": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n"
+            "file_path": "{{cwd}}/written.txt",
+            "content": "w\n"
           },
           "tool_response": {
             "type": "create",
-            "filePath": "{{root}}/config/plans/hi-precious-turing.md",
-            "content": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n",
+            "filePath": "{{cwd}}/written.txt",
+            "content": "w\n",
             "structuredPatch": [],
             "originalFile": null,
             "userModified": false
           },
           "tool_use_id": "toolu_fake_2_0",
-          "duration_ms": 20
+          "duration_ms": 24
         }
       }
     ],
@@ -1302,10 +1458,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "82fb59c9-6809-405b-80fb-1f523b71d145",
+          "prompt_id": "b72360ab-11da-4677-be6e-a8b5b4943da2",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "Bash",
@@ -1316,7 +1476,7 @@
           "tool_use_id": "toolu_fake_4_0",
           "error": "Exit code 1\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nFileNotFoundError: [Errno 2] No such file or directory: '{{root}}/state/app-token'",
           "is_interrupt": false,
-          "duration_ms": 227
+          "duration_ms": 226
         }
       },
       {
@@ -1325,10 +1485,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1471fde6-d8d4-4ef0-b0b7-dc5f9afb6064",
+          "prompt_id": "27da292a-f969-43d5-a671-ed7621a046d4",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "Bash",
@@ -1336,10 +1500,10 @@
             "command": "exit 3",
             "description": "Fail on purpose"
           },
-          "tool_use_id": "toolu_fake_2_1",
+          "tool_use_id": "toolu_fake_1_0",
           "error": "Exit code 3",
           "is_interrupt": false,
-          "duration_ms": 9
+          "duration_ms": 21
         }
       },
       {
@@ -1348,22 +1512,26 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "ff318b94-3964-4995-9ede-197dc9fa63f2",
+          "prompt_id": "224394fb-aa99-4d8d-953d-5f6baf78fb42",
           "permission_mode": "bypassPermissions",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "Bash",
           "tool_input": {
-            "command": "curl -s -m 3 --noproxy '*' -o /dev/null -w 'status %{http_code}' http://127.0.0.1:44653/",
+            "command": "curl -s -m 3 --noproxy '*' -o /dev/null -w 'status %{http_code}' http://127.0.0.1:44601/",
             "description": "a command of the test",
             "dangerouslyDisableSandbox": true
           },
           "tool_use_id": "toolu_fake_3_0",
           "error": "Exit code 7\nstatus 000",
           "is_interrupt": false,
-          "duration_ms": 131
+          "duration_ms": 99
         }
       },
       {
@@ -1372,15 +1540,19 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5d48263e-c5da-4e43-9881-48f7686a639b",
+          "prompt_id": "1df90a74-f9b4-462b-bd2c-4edacd99ee37",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "WebFetch",
           "tool_input": {
-            "url": "http://cockpit:NSIkkz5scdEHxw0gDXdH7CMhoIsw-hYV8X40fjzLsyc@127.0.0.1:39441/",
+            "url": "http://cockpit:U2RE9TNo9l8QI5G1zt5gd0CrwimMVB8MstF66YAvcds@127.0.0.1:36769/",
             "prompt": "Say what the page holds."
           },
           "tool_use_id": "toolu_fake_4_0",
@@ -1395,10 +1567,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "ab8e12af-2ba0-4ace-8b22-35031d51f0a6",
+          "prompt_id": "86b84b82-7dae-45be-93da-33a4362a9cc7",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "mcp__probe__dying",
@@ -1419,10 +1595,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "06ef183a-012c-4456-8ede-00c50ef39a04",
+          "prompt_id": "201374ea-3101-47d3-855c-81fa9670abb3",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "mcp__probe__progressing",
@@ -1443,21 +1623,25 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5d48263e-c5da-4e43-9881-48f7686a639b",
+          "prompt_id": "1df90a74-f9b4-462b-bd2c-4edacd99ee37",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PostToolUseFailure",
           "tool_name": "WebFetch",
           "tool_input": {
-            "url": "http://127.0.0.1:39441/page",
+            "url": "http://127.0.0.1:36769/page",
             "prompt": "Say what the page holds."
           },
           "tool_use_id": "toolu_fake_2_0",
           "error": "Socket is closed",
           "is_interrupt": false,
-          "duration_ms": 7
+          "duration_ms": 9
         }
       }
     ],
@@ -1468,7 +1652,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "0b1d6e14-769b-4ed7-bdb5-5c5549569710",
+          "prompt_id": "1f6b73c3-af72-4bd5-993f-77c526ba00c8",
           "hook_event_name": "PreCompact",
           "trigger": "manual",
           "custom_instructions": null
@@ -1482,19 +1666,23 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
+          "prompt_id": "08f76ead-0798-468b-97a7-c3f86e7fd122",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "Agent",
           "tool_input": {
-            "description": "Count files",
-            "prompt": "Count the files.",
+            "description": "Review",
+            "prompt": "Ask the app for a review through its channel.",
             "subagent_type": "general-purpose"
           },
-          "tool_use_id": "toolu_fake_2_1"
+          "tool_use_id": "toolu_fake_4_0"
         }
       },
       {
@@ -1503,10 +1691,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "155c06f9-6e44-419b-8e14-95943d919a1f",
+          "prompt_id": "158a9c2a-4a8c-4546-a368-c9e57246d7cb",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "AskUserQuestion",
@@ -1538,16 +1730,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "02840a13-74a8-49a9-8049-4aa1056871ac",
-          "permission_mode": "default",
+          "prompt_id": "05f252c2-b322-4372-bd23-a0b767390b12",
+          "permission_mode": "plan",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "Bash",
           "tool_input": {
-            "command": "curl -s -m 30 -x \"$HTTP_PROXY\" --noproxy '' http://127.0.0.1:40113/probe-0",
-            "description": "probe 0"
+            "command": "touch made-by-the-tool",
+            "description": "Make a file"
           },
           "tool_use_id": "toolu_fake_2_0"
         }
@@ -1558,20 +1754,24 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
+          "prompt_id": "1c39ae10-7d3a-4496-b9af-283a33cdcee6",
           "permission_mode": "default",
-          "agent_id": "ae3b4df27ddfe16f6",
+          "agent_id": "aabf9ff6cb8c895f2",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "Bash",
           "tool_input": {
-            "command": "true",
-            "description": "Count"
+            "command": "touch inner.txt",
+            "description": "Make inner"
           },
-          "tool_use_id": "toolu_fake_3_1"
+          "tool_use_id": "toolu_fake_3_0"
         }
       },
       {
@@ -1580,20 +1780,24 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "267fac48-0094-4a81-b874-c0480e181020",
+          "prompt_id": "a2ec6609-43a8-4656-84ea-0caccd3613cc",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "Edit",
           "tool_input": {
-            "file_path": "{{cwd}}/in.txt",
-            "old_string": "w2",
-            "new_string": "e2",
+            "file_path": "{{cwd}}/a.txt",
+            "old_string": "alpha",
+            "new_string": "beta",
             "replace_all": false
           },
-          "tool_use_id": "toolu_fake_4_0"
+          "tool_use_id": "toolu_fake_5_0"
         }
       },
       {
@@ -1602,16 +1806,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2135de18-14e8-4ba2-a1b2-a8953ba09f5a",
+          "prompt_id": "ba6fed11-e4e6-47f4-bb6f-bbcbc0e41b79",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-sonnet-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "ExitPlanMode",
           "tool_input": {
             "plan": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n",
-            "planFilePath": "{{root}}/config/plans/hi-precious-turing.md"
+            "planFilePath": "{{root}}/config/plans/hi-parsed-quasar.md"
           },
           "tool_use_id": "toolu_fake_3_0"
         }
@@ -1622,12 +1830,16 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "7c22cd9f-8c11-4947-8eb7-cd45e018ee28",
+          "prompt_id": "10ec560b-a4b3-49ff-ba08-0aeaaad0a3da",
           "permission_mode": "default",
-          "agent_id": "ac832ee1b98478ada",
+          "agent_id": "adefc7ecd99b382c6",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__elicit__choose_roof",
@@ -1645,15 +1857,19 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5f972d1c-6610-4443-ae5a-645cc1eed0cc",
+          "prompt_id": "44f4f572-5f30-4427-9972-64445e499dd3",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__elicit__choose_roof",
           "tool_input": {},
-          "tool_use_id": "toolu_fake_2_0",
+          "tool_use_id": "toolu_fake_3_0",
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -1666,10 +1882,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "65f8157e-fe49-45c9-8ef0-479a669f8d30",
+          "prompt_id": "cd7d43ed-df48-45fb-84d3-f36e15c6078c",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__elicit__choose_roof_given_up",
@@ -1687,10 +1907,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "7e4e5eca-48e4-431c-8ba7-4669983a5c78",
+          "prompt_id": "06aa2185-ff04-4767-87b9-1c3b4fc21180",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__elicit__nested",
@@ -1708,10 +1932,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6b07cbc4-50ff-470c-8227-357dc254df48",
+          "prompt_id": "c085a3bd-3b17-4f0d-982f-43a4659b012a",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__elicit__odd",
@@ -1729,15 +1957,19 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2a817c26-8640-4527-8af0-5a3a886d33f3",
+          "prompt_id": "b50e4ab7-5ee3-452a-813d-e8ca5d7b0aa6",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__elicit__open_link",
           "tool_input": {},
-          "tool_use_id": "toolu_fake_3_0",
+          "tool_use_id": "toolu_fake_2_0",
           "mcp_server": {
             "name": "elicit",
             "source": "user"
@@ -1750,12 +1982,16 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "d2b66ae8-3e0e-43c1-af9e-9e82ba1d7d02",
+          "prompt_id": "f2a5b609-c938-4085-ae26-c7aefdb39c28",
           "permission_mode": "default",
-          "agent_id": "aa89ae5bdc6b1e9b2",
+          "agent_id": "a4b54be03e8807465",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__house__awaitReview",
@@ -1775,10 +2011,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "715e9d9c-9dfb-4f8f-b37d-4208985d0fbf",
+          "prompt_id": "f188887d-ffda-4866-9e70-c42ec9d3ee2f",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__house__awaitReview",
@@ -1798,10 +2038,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "e6274362-03b1-4964-8415-82cc548b2c08",
+          "prompt_id": "1dc5962b-a41f-4824-9eda-01679c93b302",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__house__publishModel",
@@ -1825,10 +2069,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "b5dca2c7-6c40-43ff-abf3-704de6cd9193",
+          "prompt_id": "025a0d87-6eb5-4ce4-96de-480090848f22",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__plugin_forms_elicit__choose_roof",
@@ -1846,10 +2094,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "4cf6c062-b666-4bf7-bbb6-e19b3048bfde",
+          "prompt_id": "f464d33a-0576-4210-aa3d-6632b8252633",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__probe__call",
@@ -1867,10 +2119,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "ab8e12af-2ba0-4ace-8b22-35031d51f0a6",
+          "prompt_id": "86b84b82-7dae-45be-93da-33a4362a9cc7",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__probe__dying",
@@ -1888,10 +2144,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "cbc6a620-ad84-40af-999b-51742d41bb1f",
+          "prompt_id": "4697823b-9443-4d77-85ab-9bff2fb94735",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__probe__long",
@@ -1909,10 +2169,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "6082cef5-e8ea-4a85-a7ef-f66a57b0ae7a",
+          "prompt_id": "9c660112-e82f-4528-930d-64a7623a59e2",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__probe__ping",
@@ -1930,10 +2194,14 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "06ef183a-012c-4456-8ede-00c50ef39a04",
+          "prompt_id": "201374ea-3101-47d3-855c-81fa9670abb3",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "mcp__probe__progressing",
@@ -1951,17 +2219,21 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "04ac2e36-f200-479b-bdd3-a0781074d00a",
+          "prompt_id": "158a9c2a-4a8c-4546-a368-c9e57246d7cb",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "Read",
           "tool_input": {
-            "file_path": "{{cwd}}/mode.txt"
+            "file_path": "{{root}}/outside/first.txt"
           },
-          "tool_use_id": "toolu_fake_7_0"
+          "tool_use_id": "toolu_fake_2_0"
         }
       },
       {
@@ -1970,15 +2242,19 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "5d48263e-c5da-4e43-9881-48f7686a639b",
+          "prompt_id": "1df90a74-f9b4-462b-bd2c-4edacd99ee37",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "PreToolUse",
           "tool_name": "WebFetch",
           "tool_input": {
-            "url": "http://127.0.0.1:39441/page",
+            "url": "http://127.0.0.1:36769/page",
             "prompt": "Say what the page holds."
           },
           "tool_use_id": "toolu_fake_2_0"
@@ -1990,18 +2266,22 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "2135de18-14e8-4ba2-a1b2-a8953ba09f5a",
-          "permission_mode": "plan",
+          "prompt_id": "04bdf201-d2d4-4351-af28-dd114b36dd2b",
+          "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "Write",
           "tool_input": {
-            "file_path": "{{root}}/config/plans/hi-precious-turing.md",
-            "content": "# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n"
+            "file_path": "{{cwd}}/made.txt",
+            "content": "x\n"
           },
-          "tool_use_id": "toolu_fake_2_0"
+          "tool_use_id": "toolu_fake_1_0"
         }
       }
     ],
@@ -2012,7 +2292,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "90ab775d-6d24-4ef0-ad60-0d55c0ece44d",
+          "prompt_id": "3cbd7538-014e-4ee7-b20d-7974160e4394",
           "hook_event_name": "SessionEnd",
           "reason": "clear"
         }
@@ -2033,7 +2313,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "155c06f9-6e44-419b-8e14-95943d919a1f",
+          "prompt_id": "04bdf201-d2d4-4351-af28-dd114b36dd2b",
           "hook_event_name": "SessionEnd",
           "reason": "other"
         }
@@ -2044,7 +2324,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "37ee1b2b-0494-4f28-a6be-68d3b46aa924",
+          "prompt_id": "03d32d73-abe0-4ada-b91b-094d8f570a4f",
           "hook_event_name": "SessionEnd",
           "reason": "prompt_input_exit"
         }
@@ -2067,7 +2347,7 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "0b1d6e14-769b-4ed7-bdb5-5c5549569710",
+          "prompt_id": "3d9389a8-dd0a-42ed-b414-c2fabbc59f90",
           "hook_event_name": "SessionStart",
           "source": "compact",
           "model": "claude-opus-5-5"
@@ -2116,14 +2396,18 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "02840a13-74a8-49a9-8049-4aa1056871ac",
+          "prompt_id": "084fd35e-1ff3-4953-8619-1c243deb8120",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "Stop",
           "stop_hook_active": false,
-          "last_assistant_message": "Measured.",
+          "last_assistant_message": "First answer.",
           "background_tasks": [],
           "session_crons": []
         }
@@ -2134,17 +2418,21 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "3515abd8-99ca-43da-a038-bf6fea1a4e36",
+          "prompt_id": "7dbf75d6-0a55-4bb4-b7bd-9a6e94fba956",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-haiku-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "Stop",
           "stop_hook_active": false,
           "last_assistant_message": "Done.",
           "background_tasks": [
             {
-              "id": "kgnb6wopi",
+              "id": "k4pdni39k",
               "type": "MCP task",
               "status": "running",
               "description": "probe/long",
@@ -2161,17 +2449,21 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "1ee5da39-e234-4dae-bf74-32afa2f87a53",
+          "prompt_id": "564f4a82-739f-4c9e-952f-2d6d838c6b0f",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "Stop",
           "stop_hook_active": false,
           "last_assistant_message": "Waiting in the background.",
           "background_tasks": [
             {
-              "id": "b8lf710tb",
+              "id": "b1tashzpt",
               "type": "shell",
               "status": "running",
               "description": "Wait for the release",
@@ -2187,20 +2479,24 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
+          "prompt_id": "08f76ead-0798-468b-97a7-c3f86e7fd122",
           "permission_mode": "default",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "Stop",
           "stop_hook_active": false,
-          "last_assistant_message": "Started.",
+          "last_assistant_message": "Started a task.",
           "background_tasks": [
             {
-              "id": "ae3b4df27ddfe16f6",
+              "id": "a7d1c61efa70ddf66",
               "type": "subagent",
               "status": "running",
-              "description": "Count files",
+              "description": "Review",
               "agent_type": "general-purpose"
             }
           ],
@@ -2213,8 +2509,12 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "a5345788-1209-44ef-816c-d0bcf3ab60a7",
+          "prompt_id": "3941bd4c-8e4b-4955-8b46-5411db0e3d88",
           "permission_mode": "default",
+          "model": "claude-sonnet-4-5",
+          "context_window": {
+            "context_window_size": 200000
+          },
           "hook_event_name": "Stop",
           "stop_hook_active": false,
           "last_assistant_message": "Plugged in.",
@@ -2230,13 +2530,17 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "ed306a98-3889-4d8b-b1b0-51176c759b8f",
+          "prompt_id": "002da678-e7d5-4531-879f-c9d330b9d909",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "StopFailure",
           "error": "authentication_failed",
-          "last_assistant_message": "Please run /login · API Error: 403 Scripted permission_error of the fake API"
+          "last_assistant_message": "API Error: 403 Scripted permission_error of the fake API"
         }
       },
       {
@@ -2245,9 +2549,13 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "80dba980-c8b4-4c5d-bf5f-312468d348a4",
+          "prompt_id": "da9ae7bd-9a00-4e6c-b7d0-b5c2c9a7de7c",
           "effort": {
             "level": "medium"
+          },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
           },
           "hook_event_name": "StopFailure",
           "error": "rate_limit",
@@ -2260,13 +2568,17 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "202d0abb-8a36-41ba-a080-caad420d8346",
+          "prompt_id": "e8f87530-222a-4080-9ca0-ee37e0bec6f1",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "StopFailure",
           "error": "server_error",
-          "last_assistant_message": "API Error: 500 Scripted api_error of the fake API. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:40163)."
+          "last_assistant_message": "API Error: 529 Scripted overloaded_error of the fake API. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:42531)."
         }
       },
       {
@@ -2275,14 +2587,18 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "3f383363-c349-4321-9daf-732956c35738",
-          "agent_id": "a5a4bcc5abf0de020",
+          "prompt_id": "7c450bbc-e160-45ac-943f-58b38b293887",
+          "agent_id": "ab7a10a4a606f76e8",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "StopFailure",
           "error": "server_error",
-          "last_assistant_message": "API Error: 500 Scripted api_error of the fake API. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:35983)."
+          "last_assistant_message": "API Error: 500 Scripted api_error of the fake API. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:35213)."
         }
       }
     ],
@@ -2293,8 +2609,8 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
-          "agent_id": "ae3b4df27ddfe16f6",
+          "prompt_id": "08f76ead-0798-468b-97a7-c3f86e7fd122",
+          "agent_id": "a7d1c61efa70ddf66",
           "agent_type": "general-purpose",
           "hook_event_name": "SubagentStart"
         }
@@ -2307,23 +2623,27 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "16d5303a-bdaf-478b-ae13-22212c5f3506",
+          "prompt_id": "0c664ff9-43f5-4bd1-82a2-62bfd9bd6173",
           "permission_mode": "default",
-          "agent_id": "ae3b4df27ddfe16f6",
+          "agent_id": "ad5f48f722431bdb4",
           "agent_type": "general-purpose",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "SubagentStop",
           "stop_hook_active": false,
-          "agent_transcript_path": "{{root}}/config/projects/-tmp-{{root_name}}-work/{{session_id}}/subagents/agent-ae3b4df27ddfe16f6.jsonl",
-          "last_assistant_message": "Counted.",
+          "agent_transcript_path": "{{root}}/config/projects/-tmp-{{root_name}}-work/{{session_id}}/subagents/agent-ad5f48f722431bdb4.jsonl",
+          "last_assistant_message": "Task done.",
           "background_tasks": [
             {
-              "id": "ae3b4df27ddfe16f6",
+              "id": "ad5f48f722431bdb4",
               "type": "subagent",
               "status": "running",
-              "description": "Count files",
+              "description": "Review",
               "agent_type": "general-purpose"
             }
           ],
@@ -2336,16 +2656,20 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "0b1d6e14-769b-4ed7-bdb5-5c5549569710",
+          "prompt_id": "3d9389a8-dd0a-42ed-b414-c2fabbc59f90",
           "permission_mode": "default",
-          "agent_id": "a7e513fcc7f3a8ade",
+          "agent_id": "a132d381625898df3",
           "agent_type": "",
           "effort": {
             "level": "medium"
           },
+          "model": "claude-opus-5-5",
+          "context_window": {
+            "context_window_size": 1000000
+          },
           "hook_event_name": "SubagentStop",
           "stop_hook_active": false,
-          "agent_transcript_path": "{{root}}/config/projects/-tmp-{{root_name}}-work/{{session_id}}/subagents/agent-a7e513fcc7f3a8ade.jsonl",
+          "agent_transcript_path": "{{root}}/config/projects/-tmp-{{root_name}}-work/{{session_id}}/subagents/agent-a132d381625898df3.jsonl",
           "last_assistant_message": "Summary.",
           "background_tasks": [],
           "session_crons": []
@@ -2359,10 +2683,10 @@
           "session_id": "{{session_id}}",
           "transcript_path": "{{transcript_path}}",
           "cwd": "{{cwd}}",
-          "prompt_id": "02840a13-74a8-49a9-8049-4aa1056871ac",
+          "prompt_id": "04bdf201-d2d4-4351-af28-dd114b36dd2b",
           "permission_mode": "default",
           "hook_event_name": "UserPromptSubmit",
-          "prompt": "try each address"
+          "prompt": "write it"
         }
       }
     ]

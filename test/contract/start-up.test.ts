@@ -172,7 +172,7 @@ for (const { prompt, panel } of [
       .map(entryText)
       .filter((text) => text !== undefined && COMMAND_END.test(text));
     await pressOnDialog(session, 'Escape', (screen) =>
-      screen === undefined ? false : driver.readScreen(screen).shows !== 'panel',
+      screen === undefined ? false : driver.screenStateSigns.launchPanelClosed(screen),
     );
     const idle = await cockpit.sessionIn(SAID_KEY, 'idle');
     const closed = await eventually(async () => {

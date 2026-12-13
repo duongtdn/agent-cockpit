@@ -6,6 +6,12 @@ may break.
 
 ## Unreleased
 
+### Changed
+
+- The Claude Code driver follows Claude Code 2.1.346, the version the
+  contract tests are now pinned to: the next release's tested range starts
+  there, and an older agent is then refused (`agent-too-old`).
+
 ### Fixed
 
 - On Claude Code 2.1.346, a `/compact` interrupted by an Esc left its

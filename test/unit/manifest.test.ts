@@ -66,7 +66,7 @@ describe('package.json', () => {
   });
 
   it('pins the agent the contract suite runs to one exact version', () => {
-    expect(manifest.devDependencies['@anthropic-ai/claude-code']).toBe('2.1.341');
+    expect(manifest.devDependencies['@anthropic-ai/claude-code']).toBe('2.1.346');
   });
 
   it('lets pnpm run the install scripts of node-pty and of the pinned agent, and no other', () => {
