@@ -6,7 +6,11 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- `activity` told a conversation a fresh run or open began as `cleared`,
+  not `fresh` or `fresh-on-request`, when its agent ended before it spoke
+  and a later resume of it failed to start.
 
 ## 0.3.0 - 2026-12-13
 

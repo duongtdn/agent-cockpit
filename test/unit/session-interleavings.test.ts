@@ -1462,10 +1462,10 @@ class World {
           this.#noteTold(key, held);
           activity.launched(key);
         },
-        launchFailed: (key, conversation) => {
+        launchFailed: (key, began) => {
           // The activity drops what a launch that failed told: none of it counts.
           this.#launchingFacts.delete(key);
-          activity.launchFailed(key, conversation);
+          activity.launchFailed(key, began);
         },
         told: (key, facts) => {
           this.#seeToldOfAFoundSession(cockpit(), key, facts);

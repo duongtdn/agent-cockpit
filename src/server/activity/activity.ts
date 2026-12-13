@@ -55,8 +55,12 @@ export interface SessionsActivity {
    * The key's launch failed: the facts held are dropped, with the launch's
    * note of its prompt and of the conversation it began, so that its
    * context never reaches the key's mapping.
+   *
+   * @param began - The new conversation the launch was to begin; `undefined`
+   * for a resume, which noted none: a note of the conversation it resumed is
+   * an earlier launch's, and stays.
    */
-  launchFailed(key: string, conversation: string): void;
+  launchFailed(key: string, began: string | undefined): void;
   /** Tells the facts a key's session heard, once the session took them. */
   told(key: string, facts: readonly DriverEvent[]): void;
   /** Tells that the key's typed prompt was seen withdrawn: its turn was interrupted. */
@@ -392,10 +396,10 @@ export function createActivity({
       launching.delete(key);
       if (held !== undefined) feed(key, held);
     },
-    launchFailed(key, conversation) {
+    launchFailed(key, began) {
       launching.delete(key);
       notes.delete(key);
-      beginnings.get(key)?.delete(conversation);
+      if (began !== undefined) beginnings.get(key)?.delete(began);
     },
     told: (key, facts) => feed(key, facts),
     withdrawn: (key) => feed(key, [{ type: 'prompt-withdrawn' }]),

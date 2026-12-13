@@ -460,6 +460,31 @@ describe("a key's move to a new conversation, told live", () => {
     ]);
   });
 
+  it('keeps, when a resume fails, the note of the earlier launch that began the conversation: its agent ended before naming it', () => {
+    const events = followed();
+    activity.launching(KEY);
+    activity.beginning(KEY, 'c2', note);
+    activity.launched(KEY);
+    activity.gone(KEY);
+
+    activity.launching(KEY);
+    activity.beginning(KEY, 'c2', undefined);
+    activity.launchFailed(KEY, undefined);
+
+    activity.launching(KEY);
+    activity.beginning(KEY, 'c2', undefined);
+    activity.launched(KEY);
+    activity.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'conversation-began',
+        conversation: 'c2',
+        reason: 'fresh-on-request',
+      }),
+    ]);
+  });
+
   it("tells a launching session's facts, in order, once its start is confirmed", () => {
     const events = followed();
     activity.launching(KEY);

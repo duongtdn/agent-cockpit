@@ -1025,7 +1025,10 @@ class SessionRegistry implements Sessions {
       this.#denyChannel(entry, command.channelDenied);
     } catch (error) {
       this.#launchFailed(entry);
-      this.#options.activity?.launchFailed(key, launch.conversationId);
+      this.#options.activity?.launchFailed(
+        key,
+        launch.began === undefined ? undefined : launch.conversationId,
+      );
       throw error;
     }
     this.#options.activity?.launched(key);

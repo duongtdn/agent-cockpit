@@ -1050,7 +1050,9 @@ export function createRecordingHookAccess(url = 'http://127.0.0.1:4000'): Record
     grant(key) {
       granted.push(key);
       const ofKey = tokens.get(key) ?? [];
-      const token = `token-of-${key}-${ofKey.length + 1}`;
+      // Past every number given: a token accepted from an earlier process is never granted again.
+      const last = Math.max(0, ...ofKey.map((each) => Number(/-(\d+)$/.exec(each)?.[1] ?? 0)));
+      const token = `token-of-${key}-${last + 1}`;
       tokens.set(key, [...ofKey, token]);
       current.set(key, token);
       return { url, token };
