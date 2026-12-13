@@ -1242,6 +1242,29 @@ describe('a channel request the new cockpit opened while the session was rebuilt
   });
 });
 
+describe('a channel call the agent recorded once the new cockpit began, on its way to it', () => {
+  it('is not settled lost: the session is busy until it arrives, then waits on it', async () => {
+    const at = new Date(Date.now() + 1).toISOString();
+    await leftAt(
+      'the tool at work',
+      openCall('toolu_c', at, 'mcp__demo__awaitReview', 'awaitReview'),
+    );
+
+    await adopted();
+
+    expect(lost).toEqual([]);
+    expect(sessionOf()).toEqual({ key: KEY, state: 'busy', since: ENTRY_AT });
+
+    const connection = sessions.connectionOf(launchFile().address.token) ?? '';
+    sessions.requestOpened(connection, REQUEST_ID, 'toolu_c');
+
+    expect(sessionOf()).toMatchObject({
+      state: 'waiting',
+      pending: [{ kind: 'request', id: REQUEST_ID }],
+    });
+  });
+});
+
 describe('an ask and a channel request both pending when the earlier process stopped', () => {
   it('lists both, waiting since the older call, each settled by its own call’s end', async () => {
     await leftAt(stubScreen('unknown'), openCall('toolu_stub', LATER_CALL_AT), channelCall);

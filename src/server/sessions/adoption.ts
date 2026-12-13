@@ -88,7 +88,7 @@ export interface Rebuilt {
   readonly watch: RebuiltWatch;
   /** The one call of its own open behind a dialog, whose ask the core takes back. */
   readonly reopen?: OpenCall;
-  /** The channel's calls open, oldest first, whose requests the core settles lost and waits on; absent for none. */
+  /** The channel's calls open since before the start, oldest first, whose requests the core settles lost and waits on; absent for none. */
   readonly lostRequests?: readonly LostRequest[];
 }
 
@@ -149,18 +149,21 @@ function mayBeAnAsksDialog(screen: ScreenSeen): boolean {
  * @param read - Where its agent stands and its tasks; `undefined` when its record could not be read.
  * @param screen - What was read of its screen.
  * @param launch - How its launch gave its first prompt, and when.
+ * @param startedAt - When this process began to take its sessions back: a
+ * channel call recorded later is on its way to it, not lost.
  */
 export function rebuiltCourse(
   key: string,
   read: RecordStanding | undefined,
   screen: ScreenSeen,
   launch: LaunchFacts,
+  startedAt: string,
 ): Rebuilt {
   const standing = read?.standing;
   if (standing?.kind === 'resting') {
     return heard({ session: restingSession(key, standing, read, screen) });
   }
-  if (standing?.kind === 'in-turn') return inTurnRebuilt(key, standing, read, screen);
+  if (standing?.kind === 'in-turn') return inTurnRebuilt(key, standing, read, screen, startedAt);
   return nothingRecorded(key, screen, launch);
 }
 
@@ -208,7 +211,7 @@ function idleOf(
  * A turn open: `busy`; `waiting` in the terminal when the screen shows no
  * input box — on the one call of its own open, whose ask is handed on, on
  * several, or on a dialog the record does not explain; `waiting` on the
- * channel's calls open, whose requests are handed on, whatever the screen
+ * channel's calls lost, whose requests are handed on, whatever the screen
  * shows. The prompt stays withdrawable only while nothing else of the
  * turn is recorded.
  */
@@ -217,6 +220,7 @@ function inTurnRebuilt(
   standing: Extract<AgentStanding, { kind: 'in-turn' }>,
   read: RecordStanding | undefined,
   screen: ScreenSeen,
+  startedAt: string,
 ): Rebuilt {
   const tasks = read?.tasks ?? [];
   const turn = {
@@ -224,7 +228,7 @@ function inTurnRebuilt(
     ...(tasks.length === 0 ? {} : { tasksDuringTurn: tasks }),
   };
   const calls = ownCallsOf(standing);
-  const lostRequests = lostRequestsOf(standing);
+  const lostRequests = lostRequestsOf(standing, startedAt);
   const atADialog = showsNoInputBox(screen);
   if (atADialog || lostRequests.length > 0) {
     const waitedOn = [...(atADialog ? calls : []), ...lostRequests];
@@ -253,10 +257,20 @@ function inTurnRebuilt(
   });
 }
 
-/** The channel's calls open, oldest first, as the requests lost with the stopped server. */
-function lostRequestsOf(standing: Extract<AgentStanding, { kind: 'in-turn' }>): LostRequest[] {
+/**
+ * The channel's calls open that the agent recorded by the start, oldest
+ * first, as the requests lost with the stopped server. The agent records a
+ * call before it sends it: one recorded since is on its way to this
+ * process, which opens its request as it arrives.
+ */
+function lostRequestsOf(
+  standing: Extract<AgentStanding, { kind: 'in-turn' }>,
+  startedAt: string,
+): LostRequest[] {
   return byTime(standing.calls).flatMap(({ ref, at, channel }) =>
-    channel === undefined ? [] : [{ ref, at, message: channel }],
+    channel === undefined || Date.parse(at) > Date.parse(startedAt)
+      ? []
+      : [{ ref, at, message: channel }],
   );
 }
 

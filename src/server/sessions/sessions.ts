@@ -2021,7 +2021,7 @@ class SessionRegistry implements Sessions {
     const observable = launch?.address.url === listenerUrl;
     if (observable) this.#options.hooks.accept(key, launch.address.token);
     this.#watch.watch(key);
-    await this.#rebuild(entry, facts, launch?.launchedAt);
+    await this.#rebuild(entry, facts, launch?.launchedAt, startedAt);
     if (entry.lifecycle.phase !== 'live') {
       // Gone meanwhile: taken back once its end is told. Closed: `adopt` has settled.
       if (!this.#closing.signal.aborted) await entry.lifecycle.ended;
@@ -2036,7 +2036,12 @@ class SessionRegistry implements Sessions {
    * channel; its screen; its course from those.
    * Nothing is done for one gone or closed meanwhile.
    */
-  async #rebuild(entry: Entry, launch: LaunchFacts, since: string | undefined): Promise<void> {
+  async #rebuild(
+    entry: Entry,
+    launch: LaunchFacts,
+    since: string | undefined,
+    startedAt: string,
+  ): Promise<void> {
     // A record that cannot be read is no record: the session is observed by its hooks alone, as a launch.
     let read = await this.#readStanding(entry, since).catch(() => undefined);
     if (!this.#isAdopting(entry)) return;
@@ -2061,7 +2066,7 @@ class SessionRegistry implements Sessions {
       if (seen.seen !== 'unreadable') screen = seen;
     }
     if (!this.#isAdopting(entry)) return;
-    this.#goLive(entry, rebuiltCourse(entry.key, read, screen, launch), read?.offset);
+    this.#goLive(entry, rebuiltCourse(entry.key, read, screen, launch, startedAt), read?.offset);
   }
 
   /** Reads where the agent of a session being taken back stands, since its launch, with the app's channel. */

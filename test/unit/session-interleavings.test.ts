@@ -96,7 +96,8 @@
  * calls open in the record of a found session is settled `lost` by the new
  * cockpit under the id the app was given, once per cockpit, no other
  * request is, and every answer to it after is refused (`unknown-id` or
- * `already-settled`); (R-i) a session lists a request settled `lost` only
+ * `already-settled`); a call recorded after the new cockpit began is on
+ * its way to it, and not lost; (R-i) a session lists a request settled `lost` only
  * while its call is open in the record. The agent records its calls, the
  * channel's among them, and their ends; its record may lag a dialog it
  * shows, a reading then read again.
@@ -751,6 +752,8 @@ interface Cockpit {
 /** A session a restarted cockpit found live, as the world follows its taking back. */
 interface Adoption {
   readonly found: FoundSession;
+  /** When the cockpit that takes it back began. */
+  readonly startedAt: string;
   /** Whether its agent reports to another address than the cockpit's, or it left no launch: none of its hooks reaches it. */
   readonly unobservable: boolean;
   /** The last reading of its record the cockpit was given, once given: a reading read again replaces it. */
@@ -860,10 +863,18 @@ function ownCallsOf(standing: RecordStanding['standing']): readonly OpenCall[] {
     : [];
 }
 
-/** The channel's calls open in a reading, oldest first: the requests a rebuild settles lost. */
-function lostCallsOf(standing: RecordStanding['standing']): OpenCall[] {
+/**
+ * The channel's calls open in a reading, oldest first, that the agent
+ * recorded by the cockpit's start: the requests a rebuild settles lost. One
+ * recorded since is on its way to the cockpit.
+ */
+function lostCallsOf(standing: RecordStanding['standing'], startedAt: string): OpenCall[] {
   return standing.kind === 'in-turn'
-    ? byTime(standing.calls.filter((call) => call.channel !== undefined))
+    ? byTime(
+        standing.calls.filter(
+          (call) => call.channel !== undefined && Date.parse(call.at) <= Date.parse(startedAt),
+        ),
+      )
     : [];
 }
 
@@ -885,10 +896,11 @@ function promptTaken(event: DriverEvent): string[] {
 function coursesOf(
   { standing }: RecordStanding,
   screen: Screen | undefined,
+  startedAt: string,
 ): readonly Session['state'][] {
   if (standing.kind === 'resting') return showsADialog(screen) ? ['idle', 'waiting'] : ['idle'];
   if (standing.kind === 'in-turn') {
-    const waits = showsADialog(screen) || lostCallsOf(standing).length > 0;
+    const waits = showsADialog(screen) || lostCallsOf(standing, startedAt).length > 0;
     return waits ? ['waiting'] : ['busy'];
   }
   return ['starting', 'idle', 'waiting'];
@@ -902,12 +914,13 @@ function coursesOf(
 function sinceOf(
   standing: RecordStanding['standing'],
   screen: Screen | undefined,
+  startedAt: string,
 ): string | undefined {
   if (standing.kind === 'resting') return standing.at;
   if (standing.kind !== 'in-turn') return undefined;
   const waitedOn = [
     ...(showsADialog(screen) ? ownCallsOf(standing) : []),
-    ...lostCallsOf(standing),
+    ...lostCallsOf(standing, startedAt),
   ];
   return byTime(waitedOn)[0]?.at ?? standing.at;
 }
@@ -1595,6 +1608,7 @@ class World {
       if (each.conversationId === undefined) continue;
       cockpit.adoptions.set(each.key, {
         found: each,
+        startedAt: new Date().toISOString(),
         unobservable: this.#lostAgents.has(each.key),
         heardMeanwhile: false,
         promptsKept: [],
@@ -1617,6 +1631,8 @@ class World {
         },
         (error: unknown) => this.#failedToStart(cockpit, error),
       );
+    // What an agent does from here on, it does after the cockpit began.
+    await vi.advanceTimersByTimeAsync(1);
   }
 
   /**
@@ -1862,7 +1878,7 @@ class World {
    * meanwhile.
    */
   #checkTheCourse(cockpit: Cockpit, adoption: Adoption, session: Session): void {
-    const { standing, heardMeanwhile, screenAtReading } = adoption;
+    const { standing, heardMeanwhile, screenAtReading, startedAt } = adoption;
     const { key, state } = session;
     const gone = state === 'ended' && this.host.pidOf(key) === undefined;
     if (standing === undefined) {
@@ -1871,14 +1887,14 @@ class World {
     }
     if (state !== 'ended') this.#checkTheRequestLost(cockpit, adoption);
     if (heardMeanwhile || gone) return;
-    const courses = coursesOf(standing, screenAtReading);
+    const courses = coursesOf(standing, screenAtReading, startedAt);
     if (!courses.includes(state)) {
       this.restartBreaches.push(
         `R-a ${key} told ${state} for ${JSON.stringify(standing.standing)} at ${screenAtReading}`,
       );
       return;
     }
-    const since = sinceOf(standing.standing, screenAtReading);
+    const since = sinceOf(standing.standing, screenAtReading, startedAt);
     if (courses.length === 1 && since !== undefined && session.since !== since) {
       this.restartBreaches.push(`R-a ${key} ${state} since ${session.since}, its reading ${since}`);
     }
@@ -1924,7 +1940,7 @@ class World {
   #checkTheRequestLost(cockpit: Cockpit, adoption: Adoption): void {
     const { key, conversationId } = adoption.found;
     if (adoption.standing === undefined || conversationId === undefined) return;
-    for (const lost of lostCallsOf(adoption.standing.standing)) {
+    for (const lost of lostCallsOf(adoption.standing.standing, adoption.startedAt)) {
       const id = requestIdOf(key, conversationId, lost.ref);
       const { pending, settled } = cockpit.channels.snapshot();
       if (pending.some((each) => each.id === id)) continue;
@@ -1947,7 +1963,7 @@ class World {
     const lost =
       adoption?.standing === undefined || conversationId === undefined
         ? undefined
-        : lostCallsOf(adoption.standing.standing).find(
+        : lostCallsOf(adoption.standing.standing, adoption.startedAt).find(
             (call) => requestIdOf(key, conversationId, call.ref) === id,
           );
     if (lost === undefined || conversationId === undefined) {

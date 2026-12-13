@@ -11,6 +11,10 @@ may break.
 - `activity` told a conversation a fresh run or open began as `cleared`,
   not `fresh` or `fresh-on-request`, when its agent ended before it spoke
   and a later resume of it failed to start.
+- A channel request the agent made as a restarted server was taking its
+  session back was first told `lost`, then opened under another id; after
+  one more restart the app was never told that one was lost. It now opens
+  once, under the id every later server settles it by.
 
 ## 0.3.0 - 2026-12-13
 

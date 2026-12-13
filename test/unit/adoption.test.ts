@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentStanding, OpenCall, RecordStanding } from '../../src/server/driver.ts';
 import {
   type LaunchFacts,
-  rebuiltCourse,
+  rebuiltCourse as rebuiltCourseAt,
   recordLags,
   type ScreenSeen,
   screenNeeded,
@@ -26,11 +26,24 @@ const T3 = '2026-12-07T10:00:12.000Z';
 /** The time of the next event. */
 const LATER = '2026-12-07T10:05:00.000Z';
 
+/** The start of the process that takes the session back. */
+const STARTED_AT = '2026-12-07T10:01:00.000Z';
+
 const TASK: BackgroundTask = { id: 'a1', type: 'general-purpose' };
 const COMMAND_LINE: LaunchFacts = { prompt: 'command-line', launchedAt: T0 };
 const NO_PROMPT: LaunchFacts = { prompt: 'none', launchedAt: T0 };
 const TYPED: LaunchFacts = { prompt: 'typed', launchedAt: T0 };
 const UNREADABLE: ScreenSeen = { seen: 'unreadable' };
+
+function rebuiltCourse(
+  key: string,
+  read: RecordStanding | undefined,
+  screen: ScreenSeen,
+  launch: LaunchFacts,
+  startedAt = STARTED_AT,
+) {
+  return rebuiltCourseAt(key, read, screen, launch, startedAt);
+}
 
 function read(
   shows: 'input-box' | 'nothing' | 'unknown' | 'panel' | 'dialog',
@@ -389,6 +402,31 @@ describe("a session in a turn with the app channel's call open", () => {
       state: 'waiting',
       pending: [{ kind: 'terminal' }],
     });
+  });
+
+  it('is busy, nothing lost, when the agent recorded the call after the start: it is on its way', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing(inTurn([channelCall])),
+      read('nothing'),
+      COMMAND_LINE,
+      T1,
+    );
+
+    expect(rebuilt.lostRequests).toBeUndefined();
+    expect(rebuilt.course.session).toEqual({ key: KEY, state: 'busy', since: T1 });
+  });
+
+  it('hands on only the calls recorded by the start, one of its very time among them', () => {
+    const rebuilt = rebuiltCourse(
+      KEY,
+      standing(inTurn([channelCall, call('toolu_4', T3, 'awaitAnswer')])),
+      read('nothing'),
+      COMMAND_LINE,
+      T2,
+    );
+
+    expect(rebuilt.lostRequests).toEqual([{ ref: 'toolu_1', at: T2, message: 'awaitReview' }]);
   });
 
   it('is idle, nothing lost, once the turn whose channel call ended is over', () => {
