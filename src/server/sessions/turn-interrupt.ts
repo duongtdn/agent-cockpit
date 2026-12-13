@@ -66,7 +66,7 @@ export interface InterruptedSession {
    * the interrupt adds itself while it waits.
    */
   readonly changeListeners: Set<(session: Session) => void>;
-  /** Tells whether the session is `idle` since the screen showed the turn's prompt withdrawn. */
+  /** Tells whether the session is `idle` since the screen showed its prompt or compaction withdrawn. */
   readonly withdrawal: Pick<WithdrawnWatch, 'isIdleSinceWithdrawn'>;
   /** Whether keys may be pressed into it: the cockpit is not ending it, and the core is open. */
   takesKeys(): boolean;
@@ -176,7 +176,7 @@ export interface InterruptOptions {
  *
  * The session's own turn then has the driver's bound to be over (`idle`):
  * the turn ended, the transcript recorded the interruption, or the screen
- * showed the prompt withdrawn, which is then cleared from the input box,
+ * showed the prompt (or a `/compact`'s command) withdrawn, which is then cleared from the input box,
  * since the app asked to stop, when the target can clear it (an end's
  * interrupt leaves it). A turn stopped by the reply and not confirmed in
  * time gets the busy plan's keys once, and the bound again, unless the

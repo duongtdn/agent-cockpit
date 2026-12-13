@@ -563,13 +563,14 @@ export type DriverEvent =
        * `/compact`, an unknown one): it took the input and waits for the
        * next. A launch prompt that was such a command is done (`idle`),
        * whichever entry tells it; a compaction begun while `idle` is over
-       * only at a caveat recorded once it began.
+       * only at a caveat recorded once it began, when the agent writes one
+       * (else {@link ScreenStateSigns.compactionWithdrawn} tells it).
        */
       readonly type: 'command-done';
       /**
        * The entry that told it: `caveat`, the note a command's record opens
-       * with and all that an interrupted command writes (Claude Code's
-       * `<local-command-caveat>`); `result`, the command's output, its
+       * with, written for an interrupted command too when it records one
+       * (Claude Code's `<local-command-caveat>`); `result`, the command's output, its
        * error, or the entry of a command the agent does not know.
        */
       readonly entry: 'caveat' | 'result';
@@ -906,6 +907,22 @@ export interface ScreenStateSigns {
    */
   promptWithdrawn(text: string, prompt: string): boolean;
   /**
+   * Tells that an Esc interrupted the compaction a person began at an
+   * `idle` session: the agent put its command back into its empty input
+   * box, and waits for a prompt, with no hook and no transcript entry. The
+   * box holds that command, with what was typed after it, and the screen
+   * shows no sign above the box that the agent works. An idle box alone is
+   * not it, whatever else it holds: over a draft the box keeps the draft,
+   * and the transcript tells the interruption (`command-done`). Nor is a
+   * box under a dialog, in shell mode, an entry recalled from the history,
+   * one scrolled past the command's start, or a screen the driver cannot
+   * read.
+   *
+   * @param text - The screen, row by row, read while such a compaction runs.
+   * @returns `true` when the box holds the interrupted compaction's command.
+   */
+  compactionWithdrawn(text: string): boolean;
+  /**
    * Tells that the agent waits for a prompt: its input box, with no sign
    * above it that the agent works (the spinner's row, never the footer's
    * hint); the box may hold a person's draft. Read only for a live session
@@ -1235,8 +1252,8 @@ export interface Driver {
   typePrompt(prompt: string, terminal: TypingTerminal): Promise<TypingOutcome>;
   /**
    * Clears the agent's input box, the cursor at the end of its text: what
-   * an early Esc put back there once {@link ScreenStateSigns.promptWithdrawn}
-   * read it. It presses nothing on a box already empty, or where no box
+   * an Esc put back there once {@link ScreenStateSigns.promptWithdrawn} or
+   * {@link ScreenStateSigns.compactionWithdrawn} read it. It presses nothing on a box already empty, or where no box
    * shows. It stops, and says so, after two keys in a row that change
    * nothing, or after up to two keys that change the box for each row it
    * holds, shown or scrolled out. Each write goes through the terminal,

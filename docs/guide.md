@@ -382,8 +382,8 @@ compaction never does (Claude Code runs one inside a turn, or writes its
 summary in the background, beside a turn, after it or while idle, and
 applies it at a later request); a `/compact` begun
 while `idle` is `busy`, then the same `idle` again, its `since` kept, also
-when it fails or the person interrupts it (the agent's conversation tells
-the interruption, since no hook the cockpit reads does). A conversation the agent moves to (Claude Code's `/clear` starts one
+when it fails or the person interrupts it (the agent's screen or its
+conversation tells the interruption, since no hook the cockpit reads does). A conversation the agent moves to (Claude Code's `/clear` starts one
 under a new id) is the one the session follows from then on, and the one
 an ended session's `canResume` tells of, and a resume will take up. `cockpit.sessions.follow` and the client's
 `sessions.follow` give the whole list at once, then at every change.
@@ -531,7 +531,11 @@ that Stop waits cannot be told from the cockpit's, and its prompt is
 cleared too. An Esc a person presses at any other time leaves the prompt
 in the box, theirs to edit or send. Over a draft in the box the same Esc
 interrupts instead, and the draft is kept as it was: the cockpit never
-clears a box that holds anything but the prompt.
+clears a box that holds anything but what that Esc put back.
+
+A `/compact` begun while `idle` goes the same way: an Esc puts the command
+back into the empty box, the session is the `idle` it was before, and the
+cockpit's own Stop clears the command.
 
 **End** (`end`) stops the agent's process: the session is `ended`
 (`reason: 'app'`), and keeps its conversation and record, which the next

@@ -22,6 +22,7 @@ import {
   type StubDriver,
   stubFolders,
   stubScreen,
+  WITHDRAWN_COMPACTION,
   withdrawnScreen,
 } from '../support/sessions-doubles.ts';
 
@@ -540,6 +541,22 @@ describe('an interrupt confirmed by the withdrawn prompt', () => {
     await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
     expect(writes()).toEqual(['Escape', 'C-u']);
     expect(pageTerminal).toEqual(['held', 'released']);
+  });
+
+  it('resolves `interrupted` on a compaction begun idle, and clears its command from the box', async () => {
+    await idleSession();
+    const before = sessions.session(KEY);
+    hook('/compaction-began');
+    host.show(KEY, 'the agent at work');
+
+    const result = interrupting();
+    await settle();
+    host.show(KEY, WITHDRAWN_COMPACTION);
+    await nextRead();
+
+    await expect(result).resolves.toEqual({ action: 'interrupted', state: 'idle' });
+    expect(writes()).toEqual(['Escape', 'C-u']);
+    expect(sessions.session(KEY)).toEqual(before);
   });
 
   it('tells the idle session before the box is cleared', async () => {

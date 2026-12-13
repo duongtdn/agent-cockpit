@@ -91,6 +91,7 @@ import {
   type SessionCourse,
   tasksKnown,
   waitsOnAnAsk,
+  withdrawableOf,
 } from './session-states.js';
 import {
   type DialogShown,
@@ -516,7 +517,8 @@ export interface Sessions {
    * ending is first awaited ended, then read again. Background tasks go
    * on: the `idle` session lists those it listed before the turn and the
    * subagents the turn started; a shell or a monitor the turn started
-   * fires no hook as it starts, and is listed from the next end of a turn. A prompt withdrawn into the input box is cleared once
+   * fires no hook as it starts, and is listed from the next end of a turn. A prompt withdrawn into the input box, or the
+   * command of a compaction begun `idle`, is cleared once
    * the screen showed it, whoever pressed the Esc: a person's Esc in the
    * terminal while the interrupt waits cannot be told from the cockpit's.
    *
@@ -759,7 +761,7 @@ interface Entry {
    * unsubscribe.
    */
   readonly changeListeners: Set<(session: Session) => void>;
-  /** Reads the screen for the open turn's prompt withdrawn by an early Esc, which nothing else tells. */
+  /** Reads the screen for what an Esc put back into the box (the open turn's prompt, a compaction's command), which nothing else tells. */
   readonly withdrawal: WithdrawnWatch;
   /** Where its launch and life stand: what the core may do with it. */
   readonly lifecycle: SessionLifecycle;
@@ -1819,7 +1821,7 @@ class SessionRegistry implements Sessions {
     if (ownTurnMoved) this.#ownTurnChanged(entry);
     const own = this.#ownTurn(entry);
     if (!isInTurn(own)) void stopFollowingTheConversationsLeft(entry);
-    entry.withdrawal.follow(own.state === 'busy' ? told.withdrawablePrompt : undefined);
+    entry.withdrawal.follow(withdrawableOf(courseOf(entry), own));
     this.#watchWhileHeld(entry);
   }
 
@@ -2399,12 +2401,15 @@ class SessionRegistry implements Sessions {
         read: () => this.#readScreenText(key),
         signs: this.#options.driver.screenStateSigns,
         // Not while the cockpit kills it: its hooks are not heard either.
-        onWithdrawn: () => {
+        onWithdrawn: (what) => {
           if (!entry.lifecycle.isListened) return;
           const course = courseOf(entry);
           const withdrawn = courseWithdrawn(course, now());
           this.#take(entry, withdrawn);
-          if (withdrawn !== course) this.#options.activity?.withdrawn(key);
+          // A compaction is no turn: its interruption is none of the activity's.
+          if (withdrawn !== course && what !== 'compaction') {
+            this.#options.activity?.withdrawn(key);
+          }
         },
       }),
       lifecycle: new SessionLifecycle(start, () => this.#closeChannel(entry)),

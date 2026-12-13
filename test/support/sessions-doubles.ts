@@ -725,6 +725,9 @@ export function turnPromptPath(turn: string, prompt: string): string {
   return `${TURN_PROMPT_PATH}${turn}:${prompt}`;
 }
 
+/** The command a stub driver's compaction is begun by, back in the input box once interrupted. */
+const COMPACT = '/compact';
+
 /** The start of a screen a stub driver reads as an input box holding a prompt an early Esc withdrew. */
 const WITHDRAWN = 'withdrawn:';
 
@@ -751,6 +754,12 @@ export function dialogOverTheBox(text: string): string {
 export function withdrawnScreen(prompt: string): string {
   return `${WITHDRAWN}${prompt}`;
 }
+
+/**
+ * The screen a stub driver reads as the input box holding the command of a
+ * compaction an Esc interrupted: its `compactionWithdrawn`.
+ */
+export const WITHDRAWN_COMPACTION = withdrawnScreen(COMPACT);
 
 /** The input box a stub driver reads: on the `input-box` screen, empty; on a withdrawn one, the prompt. */
 function readStubInputBox(text: string): InputBox | undefined {
@@ -929,6 +938,7 @@ export function createStubDriver(): StubDriver {
       ...DRIVER_DEFAULTS.screenStateSigns,
       launchPanelClosed: (text) => text === 'input-box',
       promptWithdrawn: (text, prompt) => text === withdrawnScreen(prompt),
+      compactionWithdrawn: (text) => text === WITHDRAWN_COMPACTION,
       readyForAPrompt: (text) => text === 'input-box',
     },
     readInputBox: readStubInputBox,

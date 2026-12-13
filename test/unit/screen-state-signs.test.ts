@@ -32,10 +32,11 @@ function coreFilesWith(pattern: RegExp): string[] {
 }
 
 describe("the screen's signs of the agent's state", () => {
-  it("are the whole list: a launch panel's close, a prompt an early Esc withdrew, and a live session found waiting for a prompt as the cockpit starts", () => {
+  it("are the whole list: a launch panel's close, a prompt an early Esc withdrew, a /compact an Esc interrupted, and a live session found waiting for a prompt as the cockpit starts", () => {
     expect(Object.keys(claudeCode().screenStateSigns)).toEqual([
       'launchPanelClosed',
       'promptWithdrawn',
+      'compactionWithdrawn',
       'readyForAPrompt',
     ]);
   });
@@ -43,6 +44,12 @@ describe("the screen's signs of the agent's state", () => {
   it('are read in one place of the core: the watch of a launch prompt that opened a panel', () => {
     expect(coreFilesWith(/launchPanelClosed/)).toEqual(['server/sessions/launch-prompt-watch.ts']);
     expect(coreFilesWith(/screenStateSigns/)).toEqual(['server/sessions/sessions.ts']);
+  });
+
+  it('reads what an Esc put back into the input box in one watch', () => {
+    expect(coreFilesWith(/promptWithdrawn|compactionWithdrawn/)).toEqual([
+      'server/sessions/withdrawn-watch.ts',
+    ]);
   });
 
   it("reads the wait for a prompt in the sessions' core alone: a live session's rebuild as the cockpit starts", () => {

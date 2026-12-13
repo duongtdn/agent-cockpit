@@ -24,8 +24,9 @@ const INTERRUPTION_MARKERS: ReadonlySet<unknown> = new Set([
 /**
  * How Claude Code begins the entries it writes once a local command (one
  * run with no turn and no hook: `/clear`, `/context`, `/compact`) has run:
- * the caveat that opens its record (an interrupted `/compact` writes it
- * alone), then its output or its error.
+ * the caveat that opens its record, then its output or its error (a
+ * `/compact` interrupted over an empty input box writes none of them from
+ * 2.1.346, the caveat alone before it).
  */
 const COMMAND_END_TAGS: readonly { readonly tag: string; readonly entry: CommandEntry }[] = [
   { tag: '<local-command-caveat>', entry: 'caveat' },

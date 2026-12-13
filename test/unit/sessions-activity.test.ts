@@ -23,6 +23,7 @@ import {
   stubFolders,
   stubScreen,
   TYPING_PATIENCE_MS,
+  WITHDRAWN_COMPACTION,
   withdrawnScreen,
 } from '../support/sessions-doubles.ts';
 
@@ -227,6 +228,19 @@ describe('what else the sessions hand the activity', () => {
 
     expect(sessions.session(KEY)?.state).toBe('idle');
     expect(told.map((event) => event.type)).toEqual(['prompt', 'interrupted']);
+  });
+
+  it('a /compact withdrawn by an Esc interrupts no turn: the activity tells nothing of it', async () => {
+    await launched();
+    hook('/turn-ended');
+    hook('/compaction-began');
+    told.length = 0;
+    host.show(KEY, WITHDRAWN_COMPACTION);
+
+    await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS);
+
+    expect(sessions.session(KEY)?.state).toBe('idle');
+    expect(told).toEqual([]);
   });
 
   it("tells a hook's facts once the session took them: a follower sees the session idle before the turn's end", async () => {

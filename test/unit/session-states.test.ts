@@ -487,6 +487,13 @@ describe('a prompt withdrawn, as the screen shows it', () => {
     });
   });
 
+  it('returns from a compaction begun while idle to that idle session, its since, message and tasks kept', () => {
+    const compacting = afterEvents({ session: idleWithTasks }, [{ type: 'compaction-began' }]);
+
+    expect(compacting.session.state).toBe('busy');
+    expect(courseWithdrawn(compacting, NOW)).toEqual({ session: idleWithTasks });
+  });
+
   it('changes nothing of a session not busy: the same course', () => {
     const course: SessionCourse = { session: idle };
 

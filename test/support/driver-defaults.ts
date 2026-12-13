@@ -46,6 +46,7 @@ export const DRIVER_DEFAULTS: Pick<
   screenStateSigns: {
     launchPanelClosed: () => false,
     promptWithdrawn: () => false,
+    compactionWithdrawn: () => false,
     readyForAPrompt: () => false,
   },
   follow: () => async () => {},

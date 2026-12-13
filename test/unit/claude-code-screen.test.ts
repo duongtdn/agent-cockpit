@@ -14,7 +14,8 @@ import type { ScreenReading } from '../../src/server/driver.ts';
  * the turn interrupted over a draft, the busy screens before it, a prompt
  * glued to a draft, a permission dialog, a prompt taller than the box
  * withdrawn; (`s9-`) screens of Claude Code 2.1.341, whose key hints are in
- * lower case. Named `<case>-<step>`: `-0` after the launch, `-1` after the
+ * lower case; (`s10-`) a `/compact` of Claude Code 2.1.346 running, and once an
+ * Esc interrupted it. Named `<case>-<step>`: `-0` after the launch, `-1` after the
  * first keys, and so on; the temporary paths in them differ per capture.
  */
 const SCREENS = fileURLToPath(new URL('../fixtures/screens/', import.meta.url));
@@ -173,6 +174,15 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   // A plan, the same way: not drawn at all until the box is sent or cleared (`Claude has a question
   // for you. It shows once you send or clear what you're typing.`).
   's9-plan-hidden-over-an-undrawn-sentinel': UNNAMED,
+  // Claude Code 2.1.346: a `/compact` running, then interrupted by an Esc, which puts the command
+  // back into an empty box (the agent's own hint after it, or the instructions given), and leaves
+  // a draft as it was.
+  's10-compacting-plain': NOTHING,
+  's10-compacting-instructions': NOTHING,
+  's10-compacting-draft': NOTHING,
+  's10-compact-interrupted-plain': INPUT_BOX,
+  's10-compact-interrupted-instructions': INPUT_BOX,
+  's10-compact-interrupted-draft': INPUT_BOX,
 };
 
 /** The screens of each case in each mode the driver runs, named `s6-<mode>-<case>`. */
@@ -447,6 +457,65 @@ describe("the Claude Code driver's sign on screen that an early Esc withdrew the
   });
 });
 
+describe("the Claude Code driver's sign on screen that an Esc interrupted a /compact", () => {
+  const withdrawn = (text: string) => claudeCode().screenStateSigns.compactionWithdrawn(text);
+  const INTERRUPTED = 's10-compact-interrupted-plain';
+  /** The interrupted screen, its box's row holding another text (the last row a `❯` starts). */
+  const boxHolding = (row: string) => {
+    const rows = screen(INTERRUPTED).split('\n');
+    rows[rows.findLastIndex((shown) => shown.startsWith('❯'))] = row;
+    return rows.join('\n');
+  };
+
+  it.each([INTERRUPTED, 's10-compact-interrupted-instructions'])(
+    'reads %s: the command back in the box, no spinner above it',
+    (name) => {
+      expect(withdrawn(screen(name))).toBe(true);
+    },
+  );
+
+  it.each([
+    's10-compacting-plain',
+    's10-compacting-instructions',
+    's10-compacting-draft',
+    's6-default-after-compact',
+  ])('reads no interruption on %s: it runs, or the box holds no command', (name) => {
+    expect(withdrawn(screen(name))).toBe(false);
+  });
+
+  it('reads no interruption from a draft alone in the box: the transcript tells that one', () => {
+    expect(withdrawn(screen('s10-compact-interrupted-draft'))).toBe(false);
+  });
+
+  it('reads no interruption while the spinner shows, the command typed again in the box', () => {
+    const running = screen('s10-compacting-draft').replace('my draft', '/compact');
+
+    expect(running).not.toBe(screen('s10-compacting-draft'));
+    expect(withdrawn(running)).toBe(false);
+  });
+
+  it.each(['❯ /compactor', '❯ please /compact', '! /compact', '❯ /context', '❯ '])(
+    'reads no interruption from a box holding %j',
+    (row) => {
+      expect(withdrawn(boxHolding('❯ /compact'))).toBe(true);
+      expect(withdrawn(boxHolding(row))).toBe(false);
+    },
+  );
+
+  it('reads no interruption from the command recalled from the history', () => {
+    const rows = boxHolding('❯ /compact').split('\n');
+    const top = rows.findLastIndex((row) => row.startsWith('❯')) - 1;
+    rows[top] = `${'─'.repeat(100)} History 1/2 ${'─'.repeat(7)}`;
+
+    expect(withdrawn(rows.join('\n'))).toBe(false);
+  });
+
+  it('reads no interruption where no input box shows', () => {
+    expect(withdrawn('')).toBe(false);
+    expect(withdrawn(screen('s9-help-launch'))).toBe(false);
+  });
+});
+
 describe("the Claude Code driver's sign on screen that the agent waits for a prompt", () => {
   const ready = (name: string) => claudeCode().screenStateSigns.readyForAPrompt(screen(name));
   const MODES = ['default', 'acceptEdits', 'plan', 'bypassPermissions'];
@@ -508,5 +577,6 @@ describe("the Claude Code driver's reading of a dialog that waits for the input 
     expect(signs.launchPanelClosed(overAPrompt())).toBe(false);
     expect(signs.readyForAPrompt(overAPrompt())).toBe(false);
     expect(signs.promptWithdrawn(overAPrompt(), typed)).toBe(false);
+    expect(signs.compactionWithdrawn(overAPrompt().replace(typed, '/compact'))).toBe(false);
   });
 });

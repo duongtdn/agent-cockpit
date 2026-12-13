@@ -108,10 +108,33 @@ function ownCourseAfter(
 }
 
 /**
- * Gives the course once the screen showed the turn's prompt withdrawn by an
- * early Esc: `idle`, listing the background tasks it listed before the
- * turn, the prompt no longer withdrawable. A session not `busy` has no
- * turn to withdraw, and keeps its course.
+ * What an Esc may put back into the input box, which only the screen then
+ * tells: the open turn's prompt, or the command of a compaction begun
+ * `idle`.
+ */
+export type Withdrawable = { readonly prompt: string } | 'compaction';
+
+/**
+ * Tells what of a session an Esc may put back into the input box now.
+ *
+ * @param course - The course as it is.
+ * @param own - The session as its own turn has it, its tasks' asks set aside.
+ * @returns It; `undefined` for a session not `busy`, or past it.
+ */
+export function withdrawableOf(course: SessionCourse, own: Session): Withdrawable | undefined {
+  if (own.state !== 'busy') return undefined;
+  if (course.compactingFrom !== undefined) return 'compaction';
+  const prompt = course.withdrawablePrompt;
+  return prompt === undefined ? undefined : { prompt };
+}
+
+/**
+ * Gives the course once the screen showed withdrawn what the session is
+ * `busy` with ({@link withdrawableOf}). A prompt an early Esc withdrew:
+ * `idle`, listing the background tasks it listed before the turn, the
+ * prompt no longer withdrawable. A compaction begun `idle`: the `idle`
+ * session it left. A session not `busy` has nothing to withdraw, and keeps
+ * its course.
  *
  * @param course - The course as it is.
  * @param now - The time the screen was read, as `since` holds it.
@@ -121,6 +144,7 @@ export function courseWithdrawn(course: SessionCourse, now: string): SessionCour
   return underTheAsks(course, (own) => {
     const { key, state } = own.session;
     if (state !== 'busy') return own;
+    if (own.compactingFrom !== undefined) return withSession(own, own.compactingFrom);
     return withSession(own, withTasks({ key, state: 'idle', since: now }, tasksSetAside(own)));
   });
 }
@@ -543,8 +567,8 @@ function endsAnEarlierTurn(course: SessionCourse, recordedAt: string | undefined
 
 /**
  * Whether a command's end the transcript recorded interrupts the compaction
- * begun while `idle`: only its caveat, all that an interrupted compaction
- * writes, and only one not recorded before the compaction began (an earlier
+ * begun while `idle`: only its caveat, the first entry an interrupted
+ * compaction writes when it writes any, and only one not recorded before the compaction began (an earlier
  * command's, written late). A command's result never does: a compaction
  * that is done or failed ends at its hooks.
  */

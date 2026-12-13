@@ -508,11 +508,14 @@ applied at a later request, where its `PostCompact` tells it done. A
 the `idle` it left when it ends (`PostCompact`), when it fails (Claude
 Code's `StopFailure` of the compaction's own agent, told from a
 background task's by the tasks the session's hooks named), and when a
-person interrupts it, which no hook the cockpit reads tells: the agent then writes the
-command's caveat alone into its conversation, where the cockpit reads it.
+person interrupts it, which no hook the cockpit reads tells: the agent
+puts the command back into its input box, where the cockpit reads it on
+the screen, or, when the box held a draft, records the command in its
+conversation, its caveat first, where the cockpit reads that.
 Only a caveat the agent recorded once the compaction began ends it; an
 earlier command's entries, written late (a `/compact` sent right after
-`/context`), never do. No screen is read for a compaction. An interruption the agent recorded
+`/context`), never do. The screen is read for a `/compact` begun while `idle` only, and
+only the command back in the box, no sign of work above it, ends one. An interruption the agent recorded
 before the next prompt was taken ended the turn before, and leaves the
 new one `busy`.
 
@@ -774,7 +777,7 @@ the reply was honored and only slow to show, the Esc reaches an idle
 session, where it changes nothing. The asks the reply settled stay
 `cancelled`. The call resolves once the driver confirms the session `idle`
 (for Claude Code, the interruption recorded in the conversation, or the
-prompt withdrawn into the input box): `interrupted`, `state: 'idle'`, the
+prompt, or a `/compact`, withdrawn into the input box): `interrupted`, `state: 'idle'`, the
 `idle` it confirmed, or `state: 'waiting'` when a background task's ask
 was still pending as the session's own turn stopped (a turn may have
 begun since: the sessions' list tells the state now). Not confirmed within the driver's bound (5 seconds for
@@ -784,7 +787,8 @@ pressed, the asks still settled `cancelled`. A prompt the agent had taken
 but not begun on, withdrawn by the
 interrupt into an empty input box, is cleared from the box, and so is one
 a person's Esc in the terminal withdrew while the interrupt waited (the
-two cannot be told apart); a draft the person had there is never touched.
+two cannot be told apart); the command of a `/compact` it interrupted is
+cleared the same way; a draft the person had there is never touched.
 The background tasks go on: the `idle` session lists those it listed
 before the turn and the subagents the turn started; a shell or a monitor
 the turn started fires no hook as it starts, and is listed only from the

@@ -106,6 +106,13 @@ function matchedForm(text: string): string {
 const NOTHING: ScreenReading = { shows: 'nothing' };
 
 /**
+ * The command of a compaction, at the start of what the input box holds:
+ * alone, before the agent's own hint (`/compact  <optional custom
+ * summarization instructions>`), or before the instructions given.
+ */
+const COMPACT_COMMAND = /^\/compact(?:\s|$)/u;
+
+/**
  * The places Claude Code's screen tells its state where nothing else does,
  * each read from the spinner's row alone (never the footer's hint, which a
  * draft in the box changes).
@@ -113,12 +120,12 @@ const NOTHING: ScreenReading = { shows: 'nothing' };
 export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
   launchPanelClosed: showsAnIdleBox,
   promptWithdrawn(text, prompt) {
-    if (dialogWaitsForTheBox(text)) return false;
-    const rows = text.split('\n');
-    const box = readBoxRows(rows);
-    // A withdrawn prompt is never in shell mode: the driver types a leading `!` after a space.
-    if (box === undefined || box.recalled || box.sign === '!') return false;
-    return !showsSpinner(rows, box) && showsWholeOrEnd(box, prompt);
+    const box = readBoxPutBack(text);
+    return box !== undefined && showsWholeOrEnd(box, prompt);
+  },
+  compactionWithdrawn(text) {
+    const box = readBoxPutBack(text);
+    return box !== undefined && box.hiddenAbove === 0 && COMPACT_COMMAND.test(box.text);
   },
   readyForAPrompt: showsAnIdleBox,
 };
@@ -148,6 +155,21 @@ export function dialogWaitsForTheBox(text: string): boolean {
   const words = matchedForm(text);
   if (!WAITS_FOR_THE_BOX.some((hint) => words.includes(hint))) return false;
   return readBoxRows(text.split('\n')) !== undefined;
+}
+
+/**
+ * Reads the input box where an Esc may have put a text back: the agent
+ * waits for a prompt, no spinner's row above the box. `undefined` under a
+ * dialog, for an entry the person recalled from the history, and in shell
+ * mode, in which nothing is ever put back (the driver types a leading `!`
+ * after a space).
+ */
+function readBoxPutBack(text: string): InputBoxView | undefined {
+  if (dialogWaitsForTheBox(text)) return undefined;
+  const rows = text.split('\n');
+  const box = readBoxRows(rows);
+  if (box === undefined || box.recalled || box.sign === '!') return undefined;
+  return showsSpinner(rows, box) ? undefined : box;
 }
 
 /**

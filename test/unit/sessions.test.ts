@@ -29,6 +29,7 @@ import {
   type StubDriver,
   stubFolders,
   stubScreen,
+  WITHDRAWN_COMPACTION,
 } from '../support/sessions-doubles.ts';
 
 const T0 = new Date('2026-11-26T10:00:00.000Z');
@@ -1337,12 +1338,43 @@ describe("a session's states, from the driver's events", () => {
     expect(sessionOf()).toBe(compacting);
   });
 
-  it('reads no screen while a compaction begun idle runs: its end is told by a hook or the transcript', async () => {
+  it('returns from a compaction begun while idle to that idle session once the screen shows its command back in the input box', async () => {
     await busy();
     hook('/turn-ended');
+    const ended = sessionOf();
+    vi.advanceTimersByTime(1000);
+    hook('/compaction-began');
+    host.show(KEY, 'the agent at work');
+    await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS * 4);
+    expect(sessionOf()?.state).toBe('busy');
+
+    host.show(KEY, WITHDRAWN_COMPACTION);
+    await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS);
+
+    expect(sessionOf()).toEqual(ended);
+    expect(host.writes).toEqual([]);
+  });
+
+  it('goes on compacting over an idle input box that does not hold the command', async () => {
+    await busy();
+    hook('/turn-ended');
+    hook('/compaction-began');
+    const compacting = sessionOf();
+    host.show(KEY, stubScreen('input-box'));
+
+    await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS * 4);
+
+    expect(sessionOf()).toBe(compacting);
+  });
+
+  it('reads no more of the screen once a compaction begun idle ended', async () => {
+    await busy();
+    hook('/turn-ended');
+    hook('/compaction-began');
+    await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS * 2);
+    hook('/compaction-ended');
     const reads = host.screenReads;
 
-    hook('/compaction-began');
     await vi.advanceTimersByTimeAsync(SCREEN_INTERVAL_MS * 4);
 
     expect(host.screenReads).toBe(reads);

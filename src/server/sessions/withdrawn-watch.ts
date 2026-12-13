@@ -1,6 +1,7 @@
 import type { Session } from '../../shared/session.js';
 import type { ScreenStateSigns } from '../driver.js';
 import { ScreenWatch } from './screen-watch.js';
+import type { Withdrawable } from './session-states.js';
 
 /** What a session's withdrawn-prompt watch works with. */
 export interface WithdrawnWatchOptions {
@@ -9,14 +10,14 @@ export interface WithdrawnWatchOptions {
    * shows a person's scrolling back, which is skipped.
    */
   readonly read: () => Promise<string | undefined>;
-  /** The driver's signs of the agent's state, of which only a withdrawn prompt is read here. */
-  readonly signs: Pick<ScreenStateSigns, 'promptWithdrawn'>;
+  /** The driver's signs of the agent's state, of which only a withdrawn prompt or compaction is read here. */
+  readonly signs: Pick<ScreenStateSigns, 'promptWithdrawn' | 'compactionWithdrawn'>;
   /**
-   * Called once the screen shows the prompt withdrawn: the watch has
+   * Called once the screen shows what it watches withdrawn: the watch has
    * stopped, and the agent waits for a prompt. The `idle` session it makes
    * begins the stretch {@link WithdrawnWatch.isIdleSinceWithdrawn} tells.
    */
-  readonly onWithdrawn: () => void;
+  readonly onWithdrawn: (what: Withdrawable) => void;
 }
 
 /**
@@ -24,7 +25,8 @@ export interface WithdrawnWatchOptions {
  * for the one fact nothing else tells: an Esc pressed before the model
  * answered put the prompt back into the empty input box, and the turn is
  * over. It serves an Esc a person pressed in the terminal and the
- * cockpit's own interrupt alike. The core says which prompt may be
+ * cockpit's own interrupt alike. An Esc on a compaction begun `idle` puts
+ * its command back the same way. The core says what may be
  * withdrawn as the session's course changes, and none once the turn told
  * anything else, ended, or the session is not `busy`. The first read of a
  * prompt is one interval after it was taken: the agent redraws the
@@ -32,11 +34,11 @@ export interface WithdrawnWatchOptions {
  */
 export class WithdrawnWatch {
   readonly #options: WithdrawnWatchOptions;
-  #prompt: string | undefined;
+  #what: Withdrawable | undefined;
   #screen: ScreenWatch<string> | undefined;
   /** Whether {@link WithdrawnWatchOptions.onWithdrawn} runs: the change it makes is the withdrawn idle. */
   #withdrawing = false;
-  /** Whether the session is `idle` since the screen showed the prompt withdrawn. */
+  /** Whether the session is `idle` since the screen showed it withdrawn. */
   #idleSinceWithdrawn = false;
 
   /** @param options - See {@link WithdrawnWatchOptions}. */
@@ -45,26 +47,26 @@ export class WithdrawnWatch {
   }
 
   /**
-   * Watches for this prompt withdrawn: goes on for the prompt it watches
-   * already, starts anew for another, stops for none.
+   * Watches for this withdrawn: goes on for what it watches already, starts
+   * anew for another, stops for none.
    *
-   * @param prompt - The open turn's prompt while it may be withdrawn; `undefined` for none.
+   * @param what - What may be withdrawn now; `undefined` for nothing.
    */
-  follow(prompt: string | undefined): void {
-    if (prompt !== undefined && prompt === this.#prompt) return;
+  follow(what: Withdrawable | undefined): void {
+    if (what !== undefined && isSame(what, this.#what)) return;
     this.stop();
-    if (prompt === undefined) return;
-    this.#prompt = prompt;
+    if (what === undefined) return;
+    this.#what = what;
     this.#screen = new ScreenWatch({
       read: this.#options.read,
-      onReading: (text) => this.#take(text, prompt),
+      onReading: (text) => this.#take(text, what),
     });
     this.#screen.start();
   }
 
   /**
    * Takes the session at each of its changes: the `idle` session made as
-   * the prompt was read withdrawn begins an idle stretch that lasts until
+   * the screen was read withdrawn begins an idle stretch that lasts until
    * the session leaves `idle` (a task finishing changes it, and keeps it so).
    *
    * @param session - The session as it is now.
@@ -74,7 +76,7 @@ export class WithdrawnWatch {
     else if (this.#withdrawing) this.#idleSinceWithdrawn = true;
   }
 
-  /** Whether the session is `idle` since the screen showed the turn's prompt withdrawn. */
+  /** Whether the session is `idle` since the screen showed its prompt or compaction withdrawn. */
   isIdleSinceWithdrawn(): boolean {
     return this.#idleSinceWithdrawn;
   }
@@ -83,17 +85,28 @@ export class WithdrawnWatch {
   stop(): void {
     this.#screen?.stop();
     this.#screen = undefined;
-    this.#prompt = undefined;
+    this.#what = undefined;
   }
 
-  #take(text: string, prompt: string): void {
-    if (!this.#options.signs.promptWithdrawn(text, prompt)) return;
+  #take(text: string, what: Withdrawable): void {
+    if (!this.#shows(text, what)) return;
     this.stop();
     this.#withdrawing = true;
     try {
-      this.#options.onWithdrawn();
+      this.#options.onWithdrawn(what);
     } finally {
       this.#withdrawing = false;
     }
   }
+  #shows(text: string, what: Withdrawable): boolean {
+    const { signs } = this.#options;
+    return what === 'compaction'
+      ? signs.compactionWithdrawn(text)
+      : signs.promptWithdrawn(text, what.prompt);
+  }
+}
+
+function isSame(what: Withdrawable, other: Withdrawable | undefined): boolean {
+  if (what === 'compaction' || other === 'compaction') return what === other;
+  return what.prompt === other?.prompt;
 }

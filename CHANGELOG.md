@@ -6,7 +6,16 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- On Claude Code 2.1.346, a `/compact` interrupted by an Esc left its
+  session `busy`: the agent no longer records the interruption when the
+  input box was empty. Sends were refused and `interrupt` rejected
+  `interrupt-unconfirmed` until a person typed in the terminal. The cockpit
+  now reads the command back in the input box, on the agent's screen, and
+  the session returns to the `idle` it left. An `interrupt` from the app
+  also clears the command from the box; after an Esc in the terminal it
+  stays there.
 
 ## 0.2.0 - 2026-12-11
 
