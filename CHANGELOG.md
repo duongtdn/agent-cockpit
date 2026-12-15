@@ -6,6 +6,14 @@ may break.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.4.0 - 2026-12-15
+
+The Claude Code driver's tested range is 2.1.346 to 2.1.347.
+
+Tested on Ubuntu 26.04.1 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
+
 ### Changed
 
 - `node-pty` is no longer a dependency: it is an optional peer
