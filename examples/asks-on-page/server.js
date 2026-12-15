@@ -95,8 +95,10 @@ async function start() {
     directory: agent.directory,
     driver: agent.driver(claudeCode({ pluginDir: agent.plugin(FORMS_PLUGIN) })),
     jobs: jobsOf(),
-    // The page mounts no terminal: an MCP server's form is the page's to answer.
+    // The page mounts no terminal: an MCP server's form is the page's to answer, and the
+    // cockpit's terminal is off, needing no node-pty.
     elicitations: 'app',
+    terminal: 'off',
     ...(agent.stateDirectory === undefined ? {} : { stateDirectory: agent.stateDirectory }),
   });
   app = Fastify();

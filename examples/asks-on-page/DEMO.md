@@ -18,7 +18,8 @@ or neither (`cancelled`).
   terminal. The page mounts no terminal, so the cockpit takes the MCP
   servers' input requests for it (`elicitations: 'app'`): with the default
   (`'terminal'`) the form would be the session's terminal's, and the page
-  could only say where to answer it.
+  could only say where to answer it. The cockpit's terminal is off
+  (`terminal: 'off'`), so the app needs no `node-pty`.
 - `forms-plugin/` — the app's own plugin (`claudeCode({ pluginDir })`):
   its `.mcp.json` gives the sessions the MCP server `house`
   (`house-server.js`, no dependency), whose tool `describe_house` asks the

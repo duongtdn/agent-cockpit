@@ -53,8 +53,6 @@ It works through drivers; Claude Code is the first.
   job's own driver part, the agent's version checked before each launch,
   start-up dialogs, failed turns, background tasks and compaction.
 
-Nothing is published to npm so far.
-
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"
 names the agent the first driver drives.
 
@@ -62,8 +60,9 @@ names the agent the first driver drives.
 
 - Linux (WSL2 included), with tmux 3.2a or later.
 - Node 22 or later.
-- A C/C++ toolchain, `make` and Python 3, to compile `node-pty` as it is
-  installed.
+- Only for an app that mounts a terminal, and only on Linux and WSL: a
+  C/C++ toolchain, `make` and Python 3, to compile `node-pty`, which that
+  app installs. An app with no terminal needs none of them.
 - The coding agent, installed and logged in: Claude Code for the first
   driver, at a version within its tested range
   ([docs/machines.md](docs/machines.md#the-agents-tested-range)) or newer.
@@ -74,17 +73,20 @@ names the agent the first driver drives.
 
 ## Installing
 
-Not possible yet: nothing is published. Once it is:
-
 ```sh
-npm install @duongtdn/agent-cockpit zod fastify
+npm install @duongtdn/agent-cockpit zod fastify node-pty
 ```
 
-zod 4 is a peer dependency; Fastify is an optional one, for apps that mount
-the cockpit with the Fastify adapter, as the page below does. npm compiles
-`node-pty` as it installs; with pnpm, allow its build script
-(`pnpm approve-builds`). [docs/machines.md](docs/machines.md#installing-on-linux)
-has the details.
+zod 4 is a peer dependency. Fastify is an optional one, for apps that mount
+the cockpit with the Fastify adapter, as the page below does. `node-pty` is
+an optional one too, for apps that mount a terminal, as the page below
+does: the cockpit loads it as it starts, and refuses to start
+(`terminal-unavailable`) when it cannot. On Linux and WSL npm compiles it
+as it installs; with pnpm, allow its build script (`pnpm approve-builds`).
+An app that mounts no terminal leaves `node-pty` out and sets
+`terminal: 'off'` in `createCockpit`'s options: it installs with no build
+tools. [docs/machines.md](docs/machines.md#installing-on-linux) has the
+details.
 
 ## A first working page
 

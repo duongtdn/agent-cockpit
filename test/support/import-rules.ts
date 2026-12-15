@@ -23,6 +23,12 @@ export interface FolderRule {
   folders: readonly string[];
   /** The packages it may import: names, or a whole scope as `@scope/*`. */
   packages: readonly string[];
+  /**
+   * The packages it may reach only by an `import()` call, at one place in
+   * the whole source: never by a static import, a type import, an `import()`
+   * type, a re-export or `require`.
+   */
+  loadedOnce: readonly string[];
   /** Whether it may import Node's built-in modules. */
   nodeBuiltins: boolean;
 }
@@ -34,6 +40,10 @@ export interface FolderRule {
  *
  * - The core (`server/`) serves the channel through its runtime and knows no
  *   driver and no adapter; they import it, never the reverse.
+ * - node-pty is an optional peer, there only for an app that mounts a
+ *   terminal: the core loads it at one place, by `import()`, when the
+ *   terminal is on, so that no module of the package needs it to load and
+ *   no declaration names it.
  * - The channel's runtime stays separable from the core: it needs only the
  *   declaration, the shared code, zod and Node.
  * - The channel declaration and the shared code are imported on both sides,
@@ -47,16 +57,37 @@ export interface FolderRule {
 export const IMPORT_RULES: Readonly<Record<string, FolderRule>> = {
   server: {
     folders: ['channel-server', 'channel', 'shared'],
-    packages: ['node-pty', 'ws', 'zod'],
+    packages: ['ws', 'zod'],
+    loadedOnce: ['node-pty'],
     nodeBuiltins: true,
   },
-  fastify: { folders: ['server', 'shared'], packages: ['fastify'], nodeBuiltins: true },
-  'claude-code': { folders: ['server', 'shared'], packages: [], nodeBuiltins: true },
-  'channel-server': { folders: ['channel', 'shared'], packages: ['zod'], nodeBuiltins: true },
-  channel: { folders: ['shared'], packages: ['zod'], nodeBuiltins: false },
-  shared: { folders: [], packages: [], nodeBuiltins: false },
-  client: { folders: ['shared'], packages: [], nodeBuiltins: false },
-  terminal: { folders: ['client', 'shared'], packages: ['@xterm/*'], nodeBuiltins: false },
+  fastify: {
+    folders: ['server', 'shared'],
+    packages: ['fastify'],
+    loadedOnce: [],
+    nodeBuiltins: true,
+  },
+  'claude-code': {
+    folders: ['server', 'shared'],
+    packages: [],
+    loadedOnce: [],
+    nodeBuiltins: true,
+  },
+  'channel-server': {
+    folders: ['channel', 'shared'],
+    packages: ['zod'],
+    loadedOnce: [],
+    nodeBuiltins: true,
+  },
+  channel: { folders: ['shared'], packages: ['zod'], loadedOnce: [], nodeBuiltins: false },
+  shared: { folders: [], packages: [], loadedOnce: [], nodeBuiltins: false },
+  client: { folders: ['shared'], packages: [], loadedOnce: [], nodeBuiltins: false },
+  terminal: {
+    folders: ['client', 'shared'],
+    packages: ['@xterm/*'],
+    loadedOnce: [],
+    nodeBuiltins: false,
+  },
 };
 
 const TYPESCRIPT_SOURCE = /\.(ts|tsx|mts|cts)$/;
@@ -75,10 +106,13 @@ const DOT_SEGMENT = /(^|\/)\.{1,2}(\/|$)/;
  * that break the import rules, in the order found. What the rules cannot
  * cover is a violation too: a file outside the folders they name (a new
  * folder needs a rule), a symbolic link, a file that is no TypeScript source,
- * and an import whose specifier is no literal or names nothing they know.
+ * and an import whose specifier is no literal or names nothing they know. A
+ * package loaded once is loaded at the first `import()` of it in path order;
+ * every later one is reported.
  */
 export function findImportViolations(sourceRoot: string): ImportViolation[] {
   const entries = listEntries(sourceRoot);
+  const loadedAt = new Map<string, string>();
   const references = readModuleReferences(
     entries.filter((entry) => entry.isFile() && TYPESCRIPT_SOURCE.test(entry.name)).map(pathOf),
   );
@@ -101,7 +135,7 @@ export function findImportViolations(sourceRoot: string): ImportViolation[] {
       return [aboutFile(file, 'the file is in no folder the import rules name')];
     }
     return referencesOfFile.flatMap((reference) => {
-      const reason = reasonAgainst(reference, { path, sourceRoot, folder, rule });
+      const reason = reasonAgainst(reference, { path, file, sourceRoot, folder, rule, loadedAt });
       return reason === undefined ? [] : [{ file, specifier: reference.text, reason }];
     });
   });
@@ -129,9 +163,13 @@ function topFolder(file: string): string | undefined {
 
 interface Importer {
   path: string;
+  /** The importing file, relative to the source root, with forward slashes. */
+  file: string;
   sourceRoot: string;
   folder: string;
   rule: FolderRule;
+  /** Where each package loaded once was loaded first, by its name. */
+  loadedAt: Map<string, string>;
 }
 
 function reasonAgainst(reference: ModuleReference, importer: Importer): string | undefined {
@@ -151,7 +189,21 @@ function reasonAgainst(reference: ModuleReference, importer: Importer): string |
     return 'the specifier is no path, package or Node built-in, so the import cannot be checked';
   }
   const name = packageName(specifier);
+  if (rule.loadedOnce.includes(name)) return reasonAgainstLoad(name, reference, importer);
   return allowsPackage(rule, name) ? undefined : `${folder}/ must not import the package ${name}`;
+}
+
+/** A package loaded once: by an `import()` call, and the first one in the whole source. */
+function reasonAgainstLoad(
+  name: string,
+  reference: ModuleReference,
+  { file, folder, loadedAt }: Importer,
+): string | undefined {
+  if (!reference.dynamic) return `${folder}/ loads ${name} only by import()`;
+  const first = loadedAt.get(name);
+  if (first !== undefined) return `${name} is loaded at one place only: ${first}`;
+  loadedAt.set(name, file);
+  return undefined;
 }
 
 function reasonAgainstPath(specifier: string, importer: Importer): string | undefined {

@@ -91,9 +91,19 @@ so the cockpit refuses a state folder there with `invalid-options` (see
 
 ## Installing on Linux
 
-The cockpit depends on `node-pty`, a native module that ships prebuilt
-binaries for macOS and Windows only. On Linux its install script compiles it
-with `node-gyp`, so the machine that installs needs:
+The cockpit itself installs with no build tools: its dependencies are
+JavaScript. The terminal it mounts in a page needs `node-pty`, a native
+module, which is an optional peer: an app that mounts a terminal declares
+it (`npm install node-pty`), at a version the cockpit's range takes; an app
+that mounts none leaves it out and sets `terminal: 'off'` in
+`createCockpit`'s options. Unless the terminal is `'off'`, the cockpit loads
+`node-pty` as it starts, and when it cannot (not installed, or not built),
+`createCockpit` rejects with `terminal-unavailable`, the loader's error as
+its `cause`, before it opens anything.
+
+`node-pty` ships prebuilt binaries for macOS and Windows only. On Linux its
+install script compiles it with `node-gyp`, so the machine that installs an
+app with a terminal needs:
 
 - a C/C++ toolchain and `make` (on Debian or Ubuntu, `build-essential`);
 - Python 3.
@@ -101,8 +111,8 @@ with `node-gyp`, so the machine that installs needs:
 pnpm runs a dependency's install script only when the app allows it: run
 `pnpm approve-builds` and pick `node-pty`, or list it under
 `onlyBuiltDependencies` in the app's `pnpm-workspace.yaml`. Without that,
-the install succeeds but `node-pty` is not compiled, and loading it fails.
-npm runs the script by default.
+the install succeeds but `node-pty` is not compiled, and the cockpit's
+start fails `terminal-unavailable`. npm runs the script by default.
 
 ## The agent's sandbox
 

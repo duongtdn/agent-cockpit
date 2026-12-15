@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { loadPty } from '../../src/server/session-host/pty.ts';
 import type {
   Attachment,
   SessionHost,
@@ -40,11 +41,12 @@ const paneTerminalType =
 let host: SessionHost;
 let folder: string;
 const attachments: Attachment[] = [];
+const spawnPty = await loadPty();
 const restorations: (() => void)[] = [];
 
 beforeAll(() => {
   process.env[INHERITED] = 'inherited';
-  host = createTmuxSessionHost({ appName });
+  host = createTmuxSessionHost({ appName, spawnPty });
   folder = realpathSync(mkdtempSync(join(tmpdir(), 'cockpit-session-host-')));
 });
 

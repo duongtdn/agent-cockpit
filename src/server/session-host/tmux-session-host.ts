@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rm, stat } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
 import { CockpitError } from '../../shared/cockpit-error.js';
+import type { SpawnPty } from './pty.js';
 import type {
   Attachment,
   Screen,
@@ -61,6 +62,11 @@ export interface TmuxSessionHostOptions {
    * in `/proc/<pid>/environ`, and that of a server started with them.
    */
   readonly hiddenVariables?: readonly string[];
+  /**
+   * node-pty's `spawn`, loaded by the cockpit's start when its terminal is
+   * on; without it the host attaches no terminal.
+   */
+  readonly spawnPty?: SpawnPty;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -87,8 +93,8 @@ const TERMINAL_DATABASE_PROGRAM = 'infocmp';
  * session, on a tmux server of the app's own, apart from the person's. It is
  * the only code of the cockpit that runs tmux.
  *
- * @param options - The app's name, and optionally the tmux program and how
- * long it may take.
+ * @param options - The app's name, and optionally the tmux program, how
+ * long it may take, the variables it hides and node-pty's `spawn`.
  * @returns The host. Creating it runs nothing.
  */
 export function createTmuxSessionHost(options: TmuxSessionHostOptions): SessionHost {
@@ -102,6 +108,7 @@ export function createTmuxSessionHost(options: TmuxSessionHostOptions): SessionH
     ),
     timeoutMs,
     options.hiddenVariables ?? [],
+    options.spawnPty,
   );
 }
 
@@ -109,13 +116,20 @@ class TmuxSessionHost implements SessionHost {
   readonly #tmux: TmuxClient;
   readonly #timeoutMs: number;
   readonly #hiddenVariables: readonly string[];
+  readonly #spawnPty: SpawnPty | undefined;
   /** Asked of the machine once: its terminal database does not change under a running app. */
   #terminalType: Promise<string> | undefined;
 
-  constructor(tmux: TmuxClient, timeoutMs: number, hiddenVariables: readonly string[]) {
+  constructor(
+    tmux: TmuxClient,
+    timeoutMs: number,
+    hiddenVariables: readonly string[],
+    spawnPty: SpawnPty | undefined,
+  ) {
     this.#tmux = tmux;
     this.#timeoutMs = timeoutMs;
     this.#hiddenVariables = hiddenVariables;
+    this.#spawnPty = spawnPty;
   }
 
   async checkMachine(): Promise<void> {
@@ -191,10 +205,17 @@ class TmuxSessionHost implements SessionHost {
   }
 
   async attach(name: string, size: TerminalSize): Promise<Attachment> {
+    const spawnPty = this.#spawnPty;
+    if (spawnPty === undefined) {
+      throw new SessionHostError(
+        'host-failed',
+        'No terminal can attach: the host was made without node-pty.',
+      );
+    }
     // A client that finds no session would start, print tmux's complaint as
     // if it were the session's output, and end.
     if (!(await this.isLive(name))) throw noSession(`No session ${name} lives.`);
-    const terminal = attachTerminal(this.#tmux, name, size);
+    const terminal = attachTerminal(spawnPty, this.#tmux, name, size);
     try {
       await this.#attached(name, terminal);
     } catch (error) {

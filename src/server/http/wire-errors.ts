@@ -34,6 +34,7 @@ export const STATUS_OF_CODE: Readonly<Record<CockpitErrorCode, number>> = {
   'unsupported-machine': 500,
   'cockpit-locked': 500,
   'host-unavailable': 500,
+  'terminal-unavailable': 500,
   'unknown-job': 404,
   'invalid-arguments': 400,
   'not-a-choice': 400,

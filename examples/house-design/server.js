@@ -110,6 +110,8 @@ async function start() {
     driver: agent.driver(claudeCode()),
     jobs: jobsOf(),
     channel,
+    // The page mounts no terminal: the cockpit's is off, and needs no node-pty.
+    terminal: 'off',
     ...(agent.stateDirectory === undefined ? {} : { stateDirectory: agent.stateDirectory }),
   });
   keepWhatTheAgentPublishes(cockpit);

@@ -123,7 +123,7 @@ describe('the import rules, on planted files', () => {
         "import { handler } from '../channel-server/handler.js';",
         "import { declare } from '../channel/index.js';",
         "import { CockpitError } from '../shared/cockpit-error.js';",
-        "import { spawn } from 'node-pty';",
+        "const { spawn } = await import('node-pty');",
         "import { WebSocketServer } from 'ws';",
         "import { createServer } from 'node:http';",
       ].join('\n'),
@@ -179,7 +179,7 @@ describe('the import rules, on planted files', () => {
     plant('terminal/x.ts', "import '@xterm/xterm';\nimport '@xterm/addon-fit';\n");
     plant(
       'server/x.ts',
-      "import 'node:fs';\nimport 'fs';\nimport 'ws';\nimport 'node-pty';\nimport 'zod';\n",
+      "import 'node:fs';\nimport 'fs';\nimport 'ws';\nawait import('node-pty');\nimport 'zod';\n",
     );
     plant('claude-code/x.ts', "import 'node:child_process';\nimport 'child_process';\n");
     plant('fastify/x.ts', "import 'node:http';\nimport 'fastify';\n");
@@ -274,7 +274,10 @@ describe('the import rules, on planted files', () => {
   it('names only packages the manifest declares, and every one of them', () => {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     const declared = Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies });
-    const named = Object.values(IMPORT_RULES).flatMap((rule) => rule.packages);
+    const named = Object.values(IMPORT_RULES).flatMap((rule) => [
+      ...rule.packages,
+      ...rule.loadedOnce,
+    ]);
     const namedBy = (name: string) =>
       named.filter((allowed) =>
         allowed.endsWith('/*') ? name.startsWith(allowed.slice(0, -1)) : name === allowed,
@@ -408,6 +411,75 @@ describe('the import rules, on every way to write an import', () => {
 
     expect(findImportViolations(root)).toEqual([]);
   });
+});
+
+describe('the import rules, on node-pty, loaded only by one import() in all of src/', () => {
+  it.each([
+    ['a named import', "import { spawn } from 'node-pty';"],
+    ['an import for its effects', "import 'node-pty';"],
+    ['a type-only import', "import type { IPty } from 'node-pty';"],
+    ['an inline type import', "import { type IPty } from 'node-pty';"],
+    ['an import type', "export type P = typeof import('node-pty');"],
+    ['a re-export', "export { spawn } from 'node-pty';"],
+    ['a re-export of everything', "export * from 'node-pty';"],
+    ['a require call', "const pty = require('node-pty');"],
+    ['an import by require', "import pty = require('node-pty');"],
+  ])('reports %s of node-pty in server/', (_form, content) => {
+    plant('server/x.ts', `${content}\n`);
+
+    expect(findImportViolations(root)).toEqual([
+      {
+        file: 'server/x.ts',
+        specifier: 'node-pty',
+        reason: 'server/ loads node-pty only by import()',
+      },
+    ]);
+  });
+
+  it('accepts one import() of node-pty in server/', () => {
+    plant('server/x.ts', "export const load = () => import('node-pty');\n");
+
+    expect(findImportViolations(root)).toEqual([]);
+  });
+
+  it('reports a second import() of node-pty, in another file, once, on the later one', () => {
+    plant('server/a.ts', "export const load = () => import('node-pty');\n");
+    plant('server/b.ts', "export const load = () => import('node-pty');\n");
+
+    expect(findImportViolations(root)).toEqual([
+      {
+        file: 'server/b.ts',
+        specifier: 'node-pty',
+        reason: 'node-pty is loaded at one place only: server/a.ts',
+      },
+    ]);
+  });
+
+  it('reports a second import() of node-pty in the same file', () => {
+    plant(
+      'server/a.ts',
+      "export const load = () => import('node-pty');\nexport const again = () => import('node-pty');\n",
+    );
+
+    expect(findImportViolations(root)).toEqual([
+      {
+        file: 'server/a.ts',
+        specifier: 'node-pty',
+        reason: 'node-pty is loaded at one place only: server/a.ts',
+      },
+    ]);
+  });
+
+  it.each(['fastify/x.ts', 'claude-code/x.ts', 'channel-server/x.ts'])(
+    'reports %s loading node-pty by import(): a package it must not import',
+    (file) => {
+      plant(file, "export const load = () => import('node-pty');\n");
+
+      expect(findImportViolations(root)).toEqual([
+        { file, specifier: 'node-pty', reason: expect.stringMatching(/package node-pty/) },
+      ]);
+    },
+  );
 });
 
 describe('the import rules, on triple-slash references', () => {

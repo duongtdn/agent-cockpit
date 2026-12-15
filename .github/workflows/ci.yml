@@ -44,7 +44,11 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm build
+      # What `npm pack` ships, then that tarball installed by npm on a machine with no build tools
+      # (Node's slim image of this leg's major, in Docker), started with the terminal off and
+      # refused with it on.
       - run: pnpm test:pack
+      - run: pnpm test:install
       # The main journeys once each, on the pinned agent against the scripted API. Node does not
       # change what the agent does: one Node runs them.
       - if: matrix.node == 24

@@ -85,6 +85,15 @@ export default defineConfig({
       },
       { test: { name: 'pack', include: ['test/pack/**/*.test.ts'] } },
       {
+        // The packed build installed by npm on a machine with no build tools, in a
+        // container (after `pnpm build`): `pnpm test:install`, never in `pnpm check`.
+        test: {
+          name: 'install',
+          include: ['test/install/**/*.test.ts'],
+          testTimeout: PATIENCE.install,
+        },
+      },
+      {
         // A real Chromium (Playwright's): what only a browser shows of the
         // terminal, its keys, its fit and its copy.
         test: {

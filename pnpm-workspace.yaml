@@ -1,4 +1,6 @@
-# node-pty ships no prebuilt binary for Linux: its install script compiles it.
+# node-pty, a development dependency here (an optional peer of the package, for
+# the terminal), ships no prebuilt binary for Linux: its install script compiles
+# it for the repository's own tests.
 # The agent's package holds a placeholder until its install script puts the
 # platform's binary in place.
 onlyBuiltDependencies:

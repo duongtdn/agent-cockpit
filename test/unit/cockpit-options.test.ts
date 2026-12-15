@@ -15,6 +15,7 @@ import {
 import type { Job } from '../../src/server/jobs.ts';
 import { type Issue, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import { HOUSE } from '../support/channel-client.ts';
+import { pretend, refusalOfStart as refusal, restorePretended } from '../support/start-refusal.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'cockpit-options-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -576,35 +577,10 @@ describe('the machine', () => {
 });
 
 describe("the machine's checks in createCockpit", () => {
-  const replaced: [object, string, PropertyDescriptor][] = [];
-
-  /** Gives a property of the process another value until the test ends. */
-  function pretend(owner: object, name: string, value: unknown): void {
-    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
-    if (descriptor === undefined) throw new Error(`No property ${name} to replace.`);
-    replaced.push([owner, name, descriptor]);
-    Object.defineProperty(owner, name, { ...descriptor, value });
-  }
-
   afterEach(() => {
-    for (const [owner, name, descriptor] of replaced.splice(0).reverse()) {
-      Object.defineProperty(owner, name, descriptor);
-    }
+    restorePretended();
     vi.unstubAllEnvs();
   });
-
-  /** What createCockpit rejects with; a cockpit it wrongly gave is closed first. */
-  async function refusal(options: object): Promise<unknown> {
-    const outcome = await createCockpit(options as Parameters<typeof createCockpit>[0]).then(
-      async (cockpit) => {
-        await cockpit.close();
-        return undefined;
-      },
-      (error: unknown) => error,
-    );
-    if (outcome === undefined) throw new Error('createCockpit resolved: a cockpit was opened.');
-    return outcome;
-  }
 
   it("refuses a Node older than the package's, before any tmux or state folder", async () => {
     const stateDirectory = join(folder, 'state-of-an-old-node');

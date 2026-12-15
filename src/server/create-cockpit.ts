@@ -53,6 +53,7 @@ import { type Job, jobOf } from './jobs.js';
 import { makeOneShot, type OneShotOptions, type OneShotResult } from './one-shot.js';
 import { PACKAGE_VERSION } from './package-version.js';
 import { runProgram } from './program-run.js';
+import { loadPty, type SpawnPty } from './session-host/pty.js';
 import type { SessionHost } from './session-host/session-host.js';
 import { SessionHostError } from './session-host/session-host-error.js';
 import { createTmuxSessionHost } from './session-host/tmux-session-host.js';
@@ -571,12 +572,13 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
 }
 
 /**
- * Creates the cockpit: checks the options and the machine, opens the state
- * folder, takes the app's lock (waiting a few seconds for a predecessor to
- * exit), opens the app's token and the agent-facing listener, reads the
- * agent's version for `status()` (no agent is no failure here: a launch
- * refuses it), loads the units of work's records (each key with no live
- * session listed `ended`), then resolves.
+ * Creates the cockpit: checks the options and the machine, loads `node-pty`
+ * unless the terminal is `'off'`, opens the state folder, takes the app's
+ * lock (waiting a few seconds for a predecessor to exit), opens the app's
+ * token and the agent-facing listener, reads the agent's version for
+ * `status()` (no agent is no failure here: a launch refuses it), loads the
+ * units of work's records (each key with no live session listed `ended`),
+ * then resolves.
  *
  * @param options - See {@link CockpitOptions}.
  * @returns The cockpit.
@@ -593,8 +595,10 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
  * or the home's `.claude`, or the home, `HOME`, itself, that is relative
  * or holds such a character);
  * `unsupported-machine` when the machine is not Linux, its Node is older
- * than 22, or its tmux is missing or too old; `cockpit-locked` when
- * another process of the app runs a cockpit.
+ * than 22, or its tmux is missing or too old; `terminal-unavailable` when
+ * the terminal is not `'off'` and `node-pty` could not be loaded (not
+ * installed, or its build failed), before anything is opened;
+ * `cockpit-locked` when another process of the app runs a cockpit.
  */
 export async function createCockpit<C extends ChannelShape | undefined = ChannelShape | undefined>(
   options: CockpitOptions<C>,
@@ -602,9 +606,11 @@ export async function createCockpit<C extends ChannelShape | undefined = Channel
   const checked = await checkCockpitOptions(options);
   checkPlatform(process.platform);
   checkNode(process.versions.node);
+  const spawnPty = await loadTerminal(checked.terminal);
   const host = createTmuxSessionHost({
     appName: checked.name,
     hiddenVariables: checked.hiddenEnv,
+    ...(spawnPty === undefined ? {} : { spawnPty }),
   });
   await host.checkMachine();
   const statePath = stateFolderPath(checked.name, checked.stateDirectory);
@@ -1049,6 +1055,29 @@ export function checkNode(version: string): void {
     `The cockpit needs Node ${MINIMUM_NODE_MAJOR} or later; this machine has ${version}.`,
     { what: 'node', found: version, required: `${MINIMUM_NODE_MAJOR} or later` },
   );
+}
+
+/**
+ * Loads what the terminal needs, `node-pty`, unless the terminal is off. It
+ * comes before tmux and every step that opens something: a machine whose
+ * install lacks it is told so before anything is run on it, and a refusal
+ * leaves nothing to release.
+ *
+ * @param terminal - The terminal's switch.
+ * @returns node-pty's `spawn`; nothing when the terminal is off.
+ * @throws `CockpitError` `terminal-unavailable`, the load's error its `cause`.
+ */
+async function loadTerminal(terminal: 'on' | 'loopback' | 'off'): Promise<SpawnPty | undefined> {
+  if (terminal === 'off') return undefined;
+  try {
+    return await loadPty();
+  } catch (cause) {
+    throw new CockpitError(
+      'terminal-unavailable',
+      "The cockpit's terminal needs node-pty, which could not be loaded: install node-pty in the app (on Linux and WSL it compiles, with python3, make and a C++ compiler), or set terminal: 'off' if the app mounts no terminal.",
+      { cause },
+    );
+  }
 }
 
 /**

@@ -15,6 +15,7 @@ const everyField: { [C in CockpitErrorCode]: Required<CockpitErrorFields[C]> } =
   'unsupported-machine': { what: 'tmux', found: '3.0', required: '3.2a' },
   'cockpit-locked': { holder: 4242 },
   'host-unavailable': {},
+  'terminal-unavailable': {},
   'unknown-job': { jobId: 'draft-chapter' },
   'invalid-arguments': { issues },
   'not-a-choice': { field: 'book', value: { id: 7 } },

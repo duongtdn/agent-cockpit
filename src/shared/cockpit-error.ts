@@ -49,6 +49,12 @@ export interface CockpitErrorFields {
    * host's error is the `cause`.
    */
   'host-unavailable': Record<never, never>;
+  /**
+   * The terminal is on, and `node-pty`, which it needs, could not be loaded
+   * as the cockpit started: it is not installed, or its build failed. The
+   * loader's error is the `cause`.
+   */
+  'terminal-unavailable': Record<never, never>;
   /** Another process of the app already runs a cockpit with sessions. */
   'cockpit-locked': {
     /**

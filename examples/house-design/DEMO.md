@@ -7,7 +7,9 @@ which the page draws as a plan; then it either waits in its turn for the
 person's review (a request), answered on the page, or asks for the review
 later (a notice) and ends its turn, and the person's review goes through
 the app's own route, which sends it to the session as a prompt, resuming
-the session if it ended meanwhile. There is no terminal in the page.
+the session if it ended meanwhile. There is no terminal in the page: the
+cockpit's terminal is off (`terminal: 'off'`), so the app needs no
+`node-pty`.
 
 - `server.js` — the app: the cockpit with the channel, the Fastify
   server, the app's own routes and the page's files. It keeps what the

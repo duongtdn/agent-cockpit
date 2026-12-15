@@ -20,6 +20,8 @@ export interface ModuleReference {
   text: string;
   /** Whether the specifier is a string literal, so that it can be checked. */
   literal: boolean;
+  /** Whether it is an `import()` call, which loads the module when it runs, not when the file loads. */
+  dynamic: boolean;
 }
 
 /**
@@ -53,7 +55,7 @@ function referenceDirectivesOf(sourceFile: SourceFile): ModuleReference[] {
   return [
     ...sourceFile.typeReferenceDirectives.map(({ fileName }) => fileName),
     ...sourceFile.referencedFiles.map(asRelativePath),
-  ].map((text) => ({ text, literal: true }));
+  ].map((text) => ({ text, literal: true, dynamic: false }));
 }
 
 /** A `path` reference is read from the file's own folder, with or without a leading dot. */
@@ -63,7 +65,7 @@ function asRelativePath({ fileName }: { fileName: string }): string {
 
 function referencesIn(node: Node): ModuleReference[] {
   const named = moduleNamedBy(node);
-  const references = named === undefined ? [] : [toReference(named)];
+  const references = named === undefined ? [] : [toReference(named, isImportCall(node))];
   node.forEachChild((child) => {
     references.push(...referencesIn(child));
   });
@@ -81,6 +83,11 @@ function moduleNamedBy(node: Node): Node | undefined {
   return undefined;
 }
 
+/** Whether the node is an `import()` call. */
+function isImportCall(node: Node): boolean {
+  return isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword;
+}
+
 /** Whether a call's callee is `import` or `require`. */
 function loadsAModule(callee: Node): boolean {
   return (
@@ -88,8 +95,8 @@ function loadsAModule(callee: Node): boolean {
   );
 }
 
-function toReference(named: Node): ModuleReference {
+function toReference(named: Node, dynamic: boolean): ModuleReference {
   return isStringLiteral(named) || isNoSubstitutionTemplateLiteral(named)
-    ? { text: named.text, literal: true }
-    : { text: named.getText(), literal: false };
+    ? { text: named.text, literal: true, dynamic }
+    : { text: named.getText(), literal: false, dynamic };
 }

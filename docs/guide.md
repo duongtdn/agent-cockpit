@@ -27,6 +27,10 @@ does it on Fastify, in its `server.js`: `createCockpit`, then
 
 `createCockpit` takes the app's lock: a second process of the same app
 waits 5 seconds for the first to exit, then rejects with `cockpit-locked`.
+Unless its `terminal` option is `'off'`, it first loads `node-pty`, which
+the terminal needs and the app declares (see [the terminal](#the-terminal)):
+an app whose page mounts no terminal sets `terminal: 'off'` and installs no
+`node-pty`.
 On a stop, `await cockpit.close()` before closing the server: it closes the
 page's WebSockets, which would hold the server open. It refuses new calls
 first, before it waits for anything, and kills nothing: the sessions go on
@@ -1157,6 +1161,15 @@ session has ended there is nothing to attach to: the status is `ended`.
 `terminal.on('error', handler)` tells why it could not connect (`no-token`,
 `refused` with its `cause`, `unreachable`); refused by the app's `terminal`
 switch (`terminal-off`), it stays `closed` and stops trying.
+
+The terminal needs `node-pty`, which the app declares in its own
+`package.json` (`npm install node-pty`; on Linux and WSL it compiles, with
+python3, `make` and a C++ compiler, see [machines](machines.md#installing-on-linux)).
+The cockpit loads it as it starts, unless `terminal` is `'off'`; when it
+cannot, `createCockpit` rejects with `terminal-unavailable`, its `cause`
+the loader's error, before it opens anything. An app that mounts no
+terminal sets `terminal: 'off'`: it needs no `node-pty`, and every terminal
+request is refused `terminal-off`.
 
 The server sends a terminal what the session draws as it comes, the pieces
 that arrive together joined into one message. A page that stops reading (a

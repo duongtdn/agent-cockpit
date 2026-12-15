@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadPty } from '../../src/server/session-host/pty.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import { isCockpitError } from '../../src/shared/cockpit-error.ts';
@@ -19,6 +20,7 @@ afterAll(() => {
 });
 
 let scripts = 0;
+const spawnPty = await loadPty();
 
 /** A program in tmux's place: a shell script that starts no server. */
 function hostOn(script: string, timeoutMs?: number) {
@@ -29,6 +31,7 @@ function hostOn(script: string, timeoutMs?: number) {
   return createTmuxSessionHost({
     appName,
     executable,
+    spawnPty,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
 }

@@ -97,7 +97,11 @@ export interface CockpitOptions<C extends ChannelShape | undefined = ChannelShap
   /**
    * The terminal's switch: `'on'` (the default) follows the other surfaces;
    * `'loopback'` refuses every remote terminal request, opened or not;
-   * `'off'` refuses every terminal request, local ones included.
+   * `'off'` refuses every terminal request, local ones included. Unless it
+   * is `'off'`, the terminal needs `node-pty`, which the app declares
+   * itself: the cockpit loads it as it starts, and refuses to start,
+   * `terminal-unavailable`, when it cannot. An app that mounts no terminal
+   * sets `'off'` and needs no `node-pty`.
    */
   readonly terminal?: 'on' | 'loopback' | 'off';
   /**

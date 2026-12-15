@@ -223,8 +223,8 @@ export interface SessionHost {
    * @throws `TypeError` for a name that cannot be a session's; `RangeError`
    * for a size that is no whole number of cells, one or more.
    * @throws `SessionHostError` `no-session` when the session does not live;
-   * `host-failed` when the host failed, or the terminal was not attached in
-   * time.
+   * `host-failed` when the host failed, the terminal was not attached in
+   * time, or the host was made without node-pty.
    */
   attach(name: string, size: TerminalSize): Promise<Attachment>;
   /**

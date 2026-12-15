@@ -1,4 +1,4 @@
-import { spawn } from 'node-pty';
+import type { SpawnPty } from './pty.js';
 import type { Attachment, TerminalSize } from './session-host.js';
 import type { TmuxClient } from './tmux-client.js';
 import { attachArguments, CLIENT_TERMINAL_TYPE, ptySize } from './tmux-commands.js';
@@ -25,6 +25,7 @@ export interface AttachingTerminal {
  * session: the pty echoes it, and a Ctrl+C ends the client. The caller waits
  * until tmux lists the client before it hands the attachment out.
  *
+ * @param spawnPty - node-pty's `spawn`, loaded as the cockpit started.
  * @param tmux - The client of the app's tmux server.
  * @param name - The session's name.
  * @param size - The terminal's size.
@@ -32,11 +33,12 @@ export interface AttachingTerminal {
  * does not live, or no longer.
  */
 export function attachTerminal(
+  spawnPty: SpawnPty,
   tmux: TmuxClient,
   name: string,
   size: TerminalSize,
 ): AttachingTerminal {
-  const pty = spawn(tmux.executable, [...tmux.connection, ...attachArguments(name)], {
+  const pty = spawnPty(tmux.executable, [...tmux.connection, ...attachArguments(name)], {
     name: CLIENT_TERMINAL_TYPE,
     ...ptySize(size),
     env: tmux.environment(),

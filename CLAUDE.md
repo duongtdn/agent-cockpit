@@ -28,6 +28,8 @@ test/
   smoke/        CI's sanity check: the main journeys once each, on the
                 contract suite's harness
   pack/         what `npm pack` would ship
+  install/      the packed build installed by npm on a machine with no
+                build tools (Docker), and started
   support/      fake-api/ (a scripted Messages API), fake-agent/ (a program
                 run in place of Claude Code that fires recorded hooks),
                 real-agent/ (the pinned agent's runner), hooks/ (a hook
@@ -48,7 +50,9 @@ and `shared/` (no driver, no adapter); `fastify/` and `claude-code/` import
 `server/` and `shared/`; `channel-server/` imports `channel/` and `shared/`,
 and only `server/` imports it; `channel/` and `client/` import `shared/`;
 `terminal/` imports `client/` and `shared/`; `shared/` imports nothing.
-Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
+Packages: `server/` `ws` and `zod`, and `node-pty` only by one `import()`
+in all of `src/` (`session-host/pty.ts`; no static or type import);
+`fastify/` `fastify`;
 `channel-server/` and `channel/` `zod`; `terminal/` `@xterm/*`;
 `claude-code/`, `client/` and `shared/` none. Node built-ins: `server/`, `fastify/`, `claude-code/` and `channel-server/` only.
 
@@ -60,14 +64,14 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   run here. Green before every commit that ends a piece of work and before
   every push.
 - CI (`.github/workflows/ci.yml`, every push) is a sanity check, not the
-  regression: typecheck, lint, the unit suite, build and pack on Node 22
-  and 24, and `pnpm test:smoke` on Node 24: `test/smoke/`, the main
-  journeys once each (a job run, sent to, ended and resumed; a permission
-  ask the app allows; a one-shot call with a schema), on the pinned agent
-  against the scripted API, one at a time. It must be fast and stable: a
-  test there waits only for what the cockpit reports and sets nothing on
-  the agent's timing. A test that fails now and then on the same code is
-  taken out of it, not run again.
+  regression: typecheck, lint, the unit suite, build, pack and the install
+  test on Node 22 and 24, and `pnpm test:smoke` on Node 24: `test/smoke/`,
+  the main journeys once each (a job run, sent to, ended and resumed; a
+  permission ask the app allows; a one-shot call with a schema), on the
+  pinned agent against the scripted API, one at a time. It must be fast and
+  stable: a test there waits only for what the cockpit reports and sets
+  nothing on the agent's timing. A test that fails now and then on the
+  same code is taken out of it, not run again.
 - `pnpm check:ci` — the same, then the contract suite again, in a container
   made like CI's runner (`ci/Dockerfile`: its Ubuntu and tmux, Node 22 and
   Node 24 side by side, the agent's sandbox, Playwright's Chromium), each
@@ -78,7 +82,11 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   22.04, tmux 3.2a; its results in `test-results/ci/minimum-node<major>/`,
   its package store a volume of its own); `--node <major>` runs one Node;
   `--command '<shell>'` runs that on the same machine instead (a row run
-  again and again); `CHECK_CI_CPUS` sets the CPUs of each run. It is a
+  again and again); `CHECK_CI_CPUS` sets the CPUs of each run. Before the
+  containers, on the host (they have no Docker, and are given none), it
+  builds and runs `pnpm test:install` for each Node of the run, its output
+  in `test-results/ci/install-node<major>/`; a red one makes the run red,
+  the containers still run (not with `--command`). It is a
   tool, not a gate: for a failure seen on CI's runner or the minimum
   machine alone.
 - `pnpm test:coverage` — the unit and integration tests in one run, then
@@ -91,6 +99,20 @@ Packages: `server/` `node-pty`, `ws` and `zod`; `fastify/` `fastify`;
   (`--tags-filter='!agent'`, below; the `slow` rows among them), which run
   no code of `src/`: `pnpm test:contract`, `pnpm check:ci`'s second run
   and the nightly run take them.
+- `pnpm test:install` (after a build, needs Docker): `npm pack`, then, in
+  a container of `ci/no-build-tools.Dockerfile` (Node's slim image of the
+  running Node's major, or `COCKPIT_INSTALL_NODE`'s, with tmux and no
+  python3, make or compiler), `test/install/install-and-start.sh` installs
+  the tarball with npm into an empty app and starts a cockpit with the
+  terminal off (it starts) and on (`terminal-unavailable`). Never in
+  `pnpm check`. The script takes what to install as its argument, so a
+  published version is checked on the same machine:
+  `docker build -f ci/no-build-tools.Dockerfile --build-arg NODE=24 -t
+  agent-cockpit-install:node24 ci`, then `docker run --rm --volume
+  "$PWD/test/install:/install:ro" agent-cockpit-install:node24 sh
+  /install/install-and-start.sh @duongtdn/agent-cockpit@<version>`, its
+  last line `"install":0`, `"nodePtyInstalled":false`, `off` started, `on`
+  `terminal-unavailable`.
 - `pnpm test` (unit, quick), `pnpm test:smoke` (CI's journeys),
   `pnpm test:integration` (real tmux),
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
@@ -717,8 +739,10 @@ whose assertion is made at its owning level is not written.
 - **Errors** are `CockpitError` with a kebab-case `code` and the fields of
   that code. "Nothing to do" is an action in a result, never an error.
 - **TypeScript strict**, ESM, Node 22 or later; `tsc` builds, no bundler.
-- **Runtime dependencies** are node-pty, `ws` and xterm.js (exact versions);
-  zod 4 and Fastify are peers. Adding one needs a recorded reason.
+- **Runtime dependencies** are `ws` and xterm.js (exact versions); zod 4
+  is a peer, Fastify and node-pty optional peers (node-pty a caret from
+  the exact version of its development dependency, the one the tests
+  run). Adding one needs a recorded reason.
 - **Security checks are never weakened for a test**: tests go through the
   real request checks and tokens.
 - **Tests and experiments never touch the person's own configuration**: a

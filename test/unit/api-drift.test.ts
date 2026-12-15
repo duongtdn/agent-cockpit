@@ -38,6 +38,7 @@ const fieldsByCode: {
   'unsupported-machine': { what: 'required', found: 'required', required: 'required' },
   'cockpit-locked': { holder: 'required' },
   'host-unavailable': {},
+  'terminal-unavailable': {},
   'unknown-job': { jobId: 'required' },
   'invalid-arguments': { issues: 'required' },
   'not-a-choice': { field: 'required', value: 'required' },

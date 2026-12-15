@@ -47,12 +47,13 @@ describe('package.json', () => {
     },
   );
 
-  it('depends at run time on node-pty, ws and xterm.js only', () => {
+  it('depends at run time on ws and xterm.js only', () => {
     const names = Object.keys(manifest.dependencies);
 
-    expect(names).toEqual(expect.arrayContaining(['node-pty', 'ws', '@xterm/xterm']));
-    expect(names.filter((name) => !['node-pty', 'ws'].includes(name))).toSatisfy(
-      (others: string[]) => others.every((name) => name.startsWith('@xterm/')),
+    expect(names).toEqual(expect.arrayContaining(['ws', '@xterm/xterm']));
+    expect(names).not.toContain('node-pty');
+    expect(names.filter((name) => name !== 'ws')).toSatisfy((others: string[]) =>
+      others.every((name) => name.startsWith('@xterm/')),
     );
   });
 
@@ -82,10 +83,20 @@ describe('package.json', () => {
     ).toEqual(['@anthropic-ai/claude-code', 'node-pty']);
   });
 
-  it('takes zod 4 as a peer, and Fastify as an optional one', () => {
-    expect(Object.keys(manifest.peerDependencies).sort()).toEqual(['fastify', 'zod']);
+  it('takes zod 4 as a peer, and Fastify and node-pty as optional ones', () => {
+    expect(Object.keys(manifest.peerDependencies).sort()).toEqual(['fastify', 'node-pty', 'zod']);
     expect(manifest.peerDependencies.zod).toBe('^4');
-    expect(manifest.peerDependenciesMeta).toEqual({ fastify: { optional: true } });
+    expect(manifest.peerDependenciesMeta).toEqual({
+      fastify: { optional: true },
+      'node-pty': { optional: true },
+    });
+  });
+
+  it("states node-pty's peer range as a caret from the exact version it is developed with", () => {
+    const developed = manifest.devDependencies['node-pty'];
+
+    expect(developed).toMatch(EXACT_VERSION);
+    expect(manifest.peerDependencies['node-pty']).toBe(`^${developed}`);
   });
 
   it.each([
@@ -99,6 +110,7 @@ describe('package.json', () => {
     'test:coverage:contract',
     'test:contract',
     'test:browser',
+    'test:install',
     'check',
   ])('has the script %s', (script) => {
     expect(manifest.scripts[script]).toEqual(expect.any(String));
@@ -108,6 +120,7 @@ describe('package.json', () => {
     expect(manifest.scripts.test).toBe('vitest run --project unit');
     expect(manifest.scripts['test:integration']).toBe('vitest run --project integration');
     expect(manifest.scripts['test:browser']).toBe('vitest run --project browser');
+    expect(manifest.scripts['test:install']).toBe('vitest run --project install');
     expect(manifest.scripts['test:contract']).toMatch(/^vitest run --project contract( |$)/);
   });
 
@@ -171,6 +184,15 @@ describe('check:ci', () => {
     expect(check).toContain('pnpm test:contract || status=$?');
     expect(check).not.toContain('--tags-filter');
   });
+
+  it('runs the install test on the host, for each Node, and not in its containers', () => {
+    const [, inContainer = ''] = /const IN_CONTAINER = `([^`]*)`;/.exec(check) ?? [];
+
+    expect(check).toContain('pnpm test:install');
+    expect(check).toContain('COCKPIT_INSTALL_NODE');
+    expect(inContainer).toContain('pnpm check');
+    expect(inContainer).not.toContain('test:install');
+  });
 });
 
 describe('the check script and CI', () => {
@@ -196,8 +218,20 @@ describe('the check script and CI', () => {
     ]);
   });
 
-  it('CI runs a sanity check: typecheck, lint, the unit suite, build, pack, and the smoke suite, nothing of the regression suites', () => {
-    expect(scriptsOfCi).toEqual(['typecheck', 'lint', 'test', 'build', 'test:pack', 'test:smoke']);
+  it('CI runs a sanity check: typecheck, lint, the unit suite, build, pack, the install test, and the smoke suite, nothing of the regression suites', () => {
+    expect(scriptsOfCi).toEqual([
+      'typecheck',
+      'lint',
+      'test',
+      'build',
+      'test:pack',
+      'test:install',
+      'test:smoke',
+    ]);
+  });
+
+  it('CI runs the install test on both Nodes, right after pack', () => {
+    expect(workflow).toContain('      - run: pnpm test:pack\n      - run: pnpm test:install\n');
   });
 
   it('the smoke suite is in no script of the regression', () => {

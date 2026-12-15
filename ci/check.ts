@@ -5,6 +5,13 @@
  * than CI's runner gives and runs at a slowness factor above 1, so that a
  * race CI would meet is met here first.
  *
+ * Before the containers, on the host, where Docker is: the install test
+ * (`pnpm test:install`, after `pnpm build`), once for each Node of the run,
+ * on Node's slim image of that major. The containers have no Docker of
+ * their own, and are given none: what runs in them, the agent under test
+ * included, would have the host's. A red install makes the run's exit 1;
+ * the containers still run.
+ *
  * Options: `--machine minimum` runs on the machine of the oldest tmux the
  * cockpit supports (`MACHINES`) in place of CI's runner's; `--node <major>`
  * runs one Node only; `--rebuild` builds the image
@@ -17,13 +24,15 @@
  * Each run's whole output is kept in `test-results/ci/node<major>/` (on the
  * minimum machine, `test-results/ci/minimum-node<major>/`), with
  * the run's own `test-results/` (the contract results, the timelines of
- * failed tests).
+ * failed tests); each install test's in `test-results/ci/install-node<major>/`.
+ * `--command` runs neither the install test nor the checks, only itself.
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { createWriteStream, mkdirSync, readFileSync, rmSync, type WriteStream } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import type { Readable } from 'node:stream';
 
 const REPOSITORY = join(import.meta.dirname, '..');
 const NODE_MAJORS = [22, 24] as const;
@@ -215,10 +224,7 @@ function runIn(
   slowness: string,
   command: string,
 ): Promise<number> {
-  const results = join(REPOSITORY, 'test-results', 'ci', runName(run));
-  rmSync(results, { recursive: true, force: true });
-  mkdirSync(results, { recursive: true });
-  const log = createWriteStream(join(results, 'output.log'));
+  const output = resultsLog(runName(run));
   const prefix =
     run.machine === 'runner' ? `[node ${run.major}] ` : `[${run.machine}, node ${run.major}] `;
   const child = spawn(
@@ -237,7 +243,7 @@ function runIn(
       '--volume',
       `${REPOSITORY}:/repository:ro`,
       '--volume',
-      `${results}:/results`,
+      `${output.results}:/results`,
       '--volume',
       `${storeVolume(run.machine)}:/home/runner/.pnpm-store`,
       '--env',
@@ -255,6 +261,26 @@ function runIn(
     ],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   );
+  return relayed(child, output, prefix);
+}
+
+/** A results folder of the run's, emptied, and the log of its whole output in it. */
+function resultsLog(name: string): { results: string; log: WriteStream } {
+  const results = join(REPOSITORY, 'test-results', 'ci', name);
+  rmSync(results, { recursive: true, force: true });
+  mkdirSync(results, { recursive: true });
+  return { results, log: createWriteStream(join(results, 'output.log')) };
+}
+
+/**
+ * Prints a child's output, each line with the prefix, and keeps it whole in
+ * the results folder's log; resolves with its exit status.
+ */
+function relayed(
+  child: ChildProcessByStdio<null, Readable, Readable>,
+  { results, log }: { results: string; log: WriteStream },
+  prefix: string,
+): Promise<number> {
   const started = Date.now();
   for (const stream of [child.stdout, child.stderr]) {
     let rest = '';
@@ -273,6 +299,30 @@ function runIn(
       resolve(code ?? 1);
     });
   });
+}
+
+/**
+ * Runs the install test on the host for one Node, on Node's slim image of
+ * that major; resolves with its exit status.
+ */
+function installTest(major: number): Promise<number> {
+  const child = spawn('pnpm', ['test:install'], {
+    cwd: REPOSITORY,
+    env: { ...process.env, COCKPIT_INSTALL_NODE: String(major) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return relayed(child, resultsLog(`install-node${major}`), `[install, node ${major}] `);
+}
+
+/** Builds the package, then runs the install test for each Node, one after the other. */
+async function installTests(majors: readonly number[]): Promise<number[]> {
+  console.log('== pnpm build, then the install test on the host');
+  if (spawnSync('pnpm', ['build'], { cwd: REPOSITORY, stdio: 'inherit' }).status !== 0) {
+    return [1];
+  }
+  const statuses: number[] = [];
+  for (const major of majors) statuses.push(await installTest(major));
+  return statuses;
 }
 
 function machineOption(): Machine {
@@ -303,8 +353,9 @@ async function main(): Promise<void> {
   process.on('SIGTERM', stop);
   const net = network();
   const command = option('--command') ?? '';
+  const installs = command === '' ? await installTests(majors) : [];
   const statuses = await Promise.all(runs.map((run) => runIn(tag, net, run, slowness, command)));
-  process.exitCode = statuses.every((status) => status === 0) ? 0 : 1;
+  process.exitCode = [...installs, ...statuses].every((status) => status === 0) ? 0 : 1;
 }
 
 await main();

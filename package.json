@@ -67,17 +67,20 @@
     "test:browser": "vitest run --project browser",
     "test:e2e": "vitest run --project e2e",
     "test:pack": "vitest run --project pack",
+    "test:install": "vitest run --project install",
     "check": "pnpm typecheck && pnpm lint && pnpm test:coverage && pnpm test:browser && pnpm build && pnpm test:pack && pnpm test:e2e",
     "check:ci": "node ci/check.ts"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
-    "node-pty": "1.1.0",
     "ws": "8.23.0"
   },
   "peerDependenciesMeta": {
     "fastify": {
+      "optional": true
+    },
+    "node-pty": {
       "optional": true
     }
   },
@@ -90,6 +93,7 @@
     "@vitest/coverage-v8": "5.1.2",
     "fast-check": "4.11.0",
     "fastify": "5.12.8",
+    "node-pty": "1.1.0",
     "playwright": "1.65.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
@@ -97,6 +101,7 @@
   },
   "peerDependencies": {
     "fastify": "^5",
+    "node-pty": "^1.1.0",
     "zod": "^4"
   }
 }

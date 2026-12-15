@@ -6,6 +6,26 @@ may break.
 
 ## Unreleased
 
+### Changed
+
+- `node-pty` is no longer a dependency: it is an optional peer
+  (`^1.1.0`), there only for an app that mounts a terminal. An app with no
+  terminal installs the cockpit with no native module and no build tools,
+  on every platform. Unless `terminal` is `'off'`, `createCockpit` loads
+  `node-pty` as it starts. Breaking, for both kinds of app:
+  - an app that mounts a terminal adds `node-pty` to its own dependencies
+    (`npm install node-pty`; on Linux and WSL it compiles, as before);
+  - an app that mounts no terminal and leaves `terminal` at its default
+    (`'on'`) sets `terminal: 'off'`, or it fails to start
+    (`terminal-unavailable`).
+
+### Added
+
+- The error code `terminal-unavailable`: `createCockpit` rejects with it
+  when the terminal is on and `node-pty` could not be loaded (not
+  installed, or its build failed), before it opens anything; the loader's
+  error is its `cause`. An app that switches over every code adds it.
+
 ### Fixed
 
 - `activity` told a conversation a fresh run or open began as `cleared`,

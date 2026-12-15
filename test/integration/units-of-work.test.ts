@@ -8,6 +8,7 @@ import {
   openAgentListener,
 } from '../../src/server/agent-listener/agent-listener.ts';
 import type { Driver } from '../../src/server/driver.ts';
+import { loadPty } from '../../src/server/session-host/pty.ts';
 import type { SessionHost } from '../../src/server/session-host/session-host.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import type { JobRun, JobRuns } from '../../src/server/sessions/job-runs.ts';
@@ -61,7 +62,10 @@ beforeEach(async () => {
   directory = join(root, 'work');
   mkdirSync(directory, { recursive: true });
   statePath = join(root, 'state');
-  host = createTmuxSessionHost({ appName: `units-${process.pid}-${Date.now()}` });
+  host = createTmuxSessionHost({
+    appName: `units-${process.pid}-${Date.now()}`,
+    spawnPty: await loadPty(),
+  });
   folder = await openStateFolder(statePath);
   listener = await openAgentListener({
     folder: folder.path,

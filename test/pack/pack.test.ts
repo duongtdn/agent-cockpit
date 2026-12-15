@@ -2,16 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { environmentForNpm } from '../support/npm-environment.ts';
 
 const root = new URL('../../', import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
-
-/** The environment without the settings pnpm passes to its scripts, which npm warns about. */
-function environmentForNpm(): NodeJS.ProcessEnv {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.toLowerCase().startsWith('npm_config_')),
-  );
-}
 
 /** The files `npm pack` would put in the tarball, from the build in `dist/`. */
 function listPackedFiles(): string[] {
@@ -61,5 +55,18 @@ describe('what npm pack would ship', () => {
       );
 
     expect(specifiers.filter((specifier) => !/^\.\/[^/]+$/.test(specifier))).toEqual([]);
+  });
+
+  it('builds declarations that name no node-pty', () => {
+    // An app without node-pty type-checks these: a declaration that loads it fails its compiler.
+    const declarations = files.filter((file) => file.endsWith('.d.ts'));
+    const naming = declarations.filter((file) =>
+      /(?:\bfrom\s*|\bimport\s*\(\s*)['"]node-pty(?:\/[^'"]*)?['"]/.test(
+        readFileSync(new URL(file, root), 'utf8'),
+      ),
+    );
+
+    expect(declarations.length).toBeGreaterThan(0);
+    expect(naming).toEqual([]);
   });
 });

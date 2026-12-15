@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import type { Driver } from '../../src/server/driver.ts';
+import { loadPty } from '../../src/server/session-host/pty.ts';
 import type { SessionHost } from '../../src/server/session-host/session-host.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import {
@@ -36,8 +37,8 @@ let sessions: Sessions;
 let directory: string;
 let works = 0;
 
-beforeAll(() => {
-  host = createTmuxSessionHost({ appName });
+beforeAll(async () => {
+  host = createTmuxSessionHost({ appName, spawnPty: await loadPty() });
   root = realpathSync(mkdtempSync(join(tmpdir(), 'cockpit-sessions-')));
 });
 

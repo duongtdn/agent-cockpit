@@ -123,6 +123,12 @@ export const PATIENCE = {
   browserTest: scaled(30_000),
   /** A test through an example app, whole, and its setup. */
   endToEndTest: scaled(60_000),
+  /**
+   * The install test, whole: the image of a machine with no build tools
+   * built (from Docker's cache after the first run), the packed cockpit
+   * installed from npm's registry in it, and started.
+   */
+  install: scaled(300_000),
 } as const;
 
 /**
