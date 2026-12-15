@@ -17,6 +17,7 @@ import { createTmuxSessionHost } from '../../src/server/session-host/tmux-sessio
 import { writeAgentShim } from '../support/agent-shim.ts';
 import { fakeAgentCommand } from '../support/fake-agent/launching.ts';
 import { writeScript } from '../support/fake-agent/script.ts';
+import { fakeAgentVersion } from '../support/fake-agent/version.ts';
 
 /**
  * What only a real launch in tmux shows of the Claude Code driver, through
@@ -111,7 +112,7 @@ describe("the agent's version", () => {
     const { cockpit } = await newCockpit();
 
     expect(cockpit.status()).toEqual({
-      agentVersion: TESTED_RANGE.newest,
+      agentVersion: fakeAgentVersion({}),
       tested: true,
       testedRange: TESTED_RANGE,
     });
