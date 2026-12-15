@@ -76,7 +76,10 @@ interface KeyOrder {
    * (by the bound): each is taken when it comes, never kept for a later fact.
    */
   readonly owed: Map<string, number>;
-  /** The conversation the agent last named; none before its first. */
+  /**
+   * The conversation the agent last named; before it named one, the one its
+   * record was read in (a session taken back after a restart); none before either.
+   */
   conversation?: string;
 }
 
@@ -150,6 +153,10 @@ export function createActivityOrder({
   };
 
   const reached = (order: KeyOrder, entry: string, span: RecordSpan | undefined): void => {
+    // A session taken back by a restarted server names no conversation to this order: its record,
+    // read live, does. Without it the agent's next move would not be seen, and this entry would be
+    // kept for a fact of the new conversation.
+    if (span !== undefined) order.conversation ??= span.conversation;
     if (
       span !== undefined &&
       order.conversation !== undefined &&

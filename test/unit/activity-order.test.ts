@@ -434,6 +434,23 @@ describe('the entries of the record that let out the rest of what the hooks tell
     ]);
   });
 
+  it('an entry read before the agent named any conversation to the order, as after a restart, is of the conversation it was read in: not a later one’s', () => {
+    const inC1: RecordSpan = { conversation: 'c1', from: 0, to: 10 };
+    const moved: ActivityFact = { type: 'conversation', conversationId: 'c2' };
+    // A session taken back by a restarted server: its record is read live, its agent names nothing.
+    expect(hear(recorded({ compaction: true }, inC1))).toEqual([
+      recorded({ compaction: true }, inC1),
+    ]);
+    expect(hear(moved)).toEqual([moved]);
+
+    expect(hear(compacted)).toEqual([]);
+    order.hear(KEY, recorded({ compaction: true }, span(0)));
+    expect(out.map((each) => each.heard)).toEqual([
+      expect.objectContaining({ fact: compacted, entry: span(0) }),
+      expect.objectContaining({ fact: recorded({ compaction: true }, span(0)) }),
+    ]);
+  });
+
   it('the record of a new conversation waits behind its move, which waits for the left one’s facts', () => {
     const named: ActivityFact = { type: 'conversation', conversationId: 'c1' };
     const moved: ActivityFact = { type: 'conversation', conversationId: 'c2' };

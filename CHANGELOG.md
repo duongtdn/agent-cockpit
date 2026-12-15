@@ -35,6 +35,12 @@ may break.
   session back was first told `lost`, then opened under another id; after
   one more restart the app was never told that one was lost. It now opens
   once, under the id every later server settles it by.
+- `activity`, for a session a restarted server took back, told the first
+  compaction or turn end of a new conversation (a fresh run, `/clear`) as
+  soon as it was heard, placed back in the conversation left, when that
+  conversation's record had shown one before the move. It now waits for
+  the new conversation's own entry, and the history's places never go
+  back.
 
 ## 0.3.0 - 2026-12-13
 
