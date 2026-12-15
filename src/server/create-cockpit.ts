@@ -572,13 +572,13 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
 }
 
 /**
- * Creates the cockpit: checks the options and the machine, loads `node-pty`
- * unless the terminal is `'off'`, opens the state folder, takes the app's
- * lock (waiting a few seconds for a predecessor to exit), opens the app's
- * token and the agent-facing listener, reads the agent's version for
- * `status()` (no agent is no failure here: a launch refuses it), loads the
- * units of work's records (each key with no live session listed `ended`),
- * then resolves.
+ * Creates the cockpit: checks the options, the platform and Node, loads
+ * `node-pty` unless the terminal is `'off'`, checks tmux, opens the state
+ * folder, takes the app's lock (waiting a few seconds for a predecessor to
+ * exit), opens the app's token and the agent-facing listener, reads the
+ * agent's version for `status()` (no agent is no failure here: a launch
+ * refuses it), loads the units of work's records (each key with no live
+ * session listed `ended`), then resolves.
  *
  * @param options - See {@link CockpitOptions}.
  * @returns The cockpit.
@@ -594,11 +594,12 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
  * its agent (for Claude Code, its configuration folder, `CLAUDE_CONFIG_DIR`
  * or the home's `.claude`, or the home, `HOME`, itself, that is relative
  * or holds such a character);
- * `unsupported-machine` when the machine is not Linux, its Node is older
- * than 22, or its tmux is missing or too old; `terminal-unavailable` when
- * the terminal is not `'off'` and `node-pty` could not be loaded (not
- * installed, or its build failed), before anything is opened;
- * `cockpit-locked` when another process of the app runs a cockpit.
+ * `unsupported-machine` when the machine is not Linux or its Node is older
+ * than 22; `terminal-unavailable` when the terminal is not `'off'` and
+ * `node-pty` could not be loaded (not installed, or its build failed),
+ * before anything is opened; `unsupported-machine` when its tmux is missing
+ * or too old; `cockpit-locked` when another process of the app runs a
+ * cockpit.
  */
 export async function createCockpit<C extends ChannelShape | undefined = ChannelShape | undefined>(
   options: CockpitOptions<C>,
