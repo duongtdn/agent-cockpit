@@ -41,6 +41,9 @@ may break.
   conversation's record had shown one before the move. It now waits for
   the new conversation's own entry, and the history's places never go
   back.
+- `activity` told no `conversation-began` for a `/clear` typed in a
+  session a restarted server took back while the turn before's end was
+  still waiting for the agent's record.
 
 ## 0.3.0 - 2026-12-13
 

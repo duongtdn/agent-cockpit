@@ -543,6 +543,25 @@ describe("a key's move to a new conversation, told live", () => {
     ]);
   });
 
+  it('is told when the first fact heard of the key, as after a restart, is still held for the record as the agent moves by itself', () => {
+    let conversation = CONVERSATION;
+    const taken = createActivity({
+      session: () => undefined,
+      conversationOf: () => conversation,
+      asks,
+    });
+    const events: LiveActivityEvent[] = [];
+    taken.follow(KEY, (event) => events.push(event));
+
+    taken.told(KEY, [{ type: 'turn-ended', lastMessage: 'Done.' }]);
+    conversation = 'c2';
+    taken.told(KEY, [{ type: 'conversation', conversationId: 'c2' }]);
+    taken.told(KEY, [{ type: 'recorded', anchor: { turnEnd: true } }]);
+    taken.close();
+
+    expect(markers(events)).toEqual([['c2', 'cleared']]);
+  });
+
   it('is told at once when nothing is held', () => {
     const events = followed();
     activity.told(KEY, [{ type: 'message', text: 'Before.' }]);

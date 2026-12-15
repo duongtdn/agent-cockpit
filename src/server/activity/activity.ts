@@ -349,6 +349,10 @@ export function createActivity({
       held.push(...facts);
       return;
     }
+    // The mapping begins in the conversation the key is in as its first fact is heard: the order
+    // may hold that fact past a move of the agent's (a turn's end, as after a restart), which the
+    // mapping, begun later, would take for where the key was already.
+    if (facts.length > 0) mappingOf(key);
     for (const fact of facts) {
       if (fact.type === 'prompt-taken' && fact.byAgent !== true) hearSource(key, fact);
       read(key, fact);
