@@ -75,12 +75,16 @@ itInTheSandbox(
   PATIENCE.measureTest,
 );
 
-for (const [mode, plain] of [
-  ['plan', 'asked'],
-  ['auto', 'refused'],
+/**
+ * In `plan` an unlisted reach is blocked and its ask comes when the turn ends (2.1.351; before, as
+ * the command ran), after the `Stop` the measure stops at: asked or refused, as in `default`.
+ */
+for (const [mode, plain, told] of [
+  ['plan', NOT_MADE, 'asked about or refused'],
+  ['auto', 'refused', 'refused'],
 ] as const) {
   itInTheSandbox(
-    `82 — In ${mode}, with the sandbox on, a sandboxed command reaches an unlisted loopback port and another address of the machine's with no ask of the network once the command that names them in allowed_domains is approved; named by none, each is ${plain === 'asked' ? 'asked about' : 'refused'}`,
+    `82 — In ${mode}, with the sandbox on, a sandboxed command reaches an unlisted loopback port and another address of the machine's with no ask of the network once the command that names them in allowed_domains is approved; named by none, each is ${told}`,
     async () => {
       expect(await measured(mode)).toEqual([plain, plain, 'reached', 'reached']);
     },
