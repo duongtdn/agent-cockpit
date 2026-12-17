@@ -8,6 +8,23 @@ may break.
 
 Nothing yet.
 
+## 0.4.1 - 2026-12-17
+
+The Claude Code driver's tested range is 2.1.346 to 2.1.351.
+
+Tested on Ubuntu 26.04.1 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
+
+### Changed
+
+- The tested range reaches Claude Code 2.1.351. The driver needed no change:
+  in 2.1.348 and 2.1.351 the agent changed the words of the turn it starts
+  after a background task is stopped, closes a blocked MCP call's connection
+  after cancelling it, and, in `plan` mode, asks about a network reach
+  beyond the allow-list when the turn ends instead of as the command runs
+  (the session reads `idle` meanwhile, and a `send` closes the ask, no reach
+  made). The contract rows now state what the driver relies on, not those
+  details.
+
 ## 0.4.0 - 2026-12-15
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.347.

@@ -176,7 +176,7 @@ on these programs, on CI too.
 ## The agent's tested range
 
 The range of agent versions each driver was tested on: its contract tests
-ran on them. The Claude Code driver's tested range is 2.1.346 to 2.1.347.
+ran on them. The Claude Code driver's tested range is 2.1.346 to 2.1.351.
 Its oldest end is the version the contract tests are pinned to; its newest
 is the newest release of the agent that passed them beside it, in one green
 nightly run on the release's code. A version between the two counts as
