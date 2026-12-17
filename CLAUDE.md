@@ -480,9 +480,8 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   `channel` (the agent's half of the app's channel, through
   `startContractAgent`: 167 SIGTERM while a call blocks, its connection
   closed with no cancellation, the call sent once more, the agent gone;
-  168 Esc while a call blocks, `notifications/cancelled`, the connection
-  left open; 169 the person's ask rule on the channel, in `default` and in
-  `plan`; 170 what hides the channel; 171 a background task's call and its
+  168 Esc while a call blocks, `notifications/cancelled`; 169 the person's
+  ask rule on the channel, in `default` and in `plan`; 170 what hides the channel; 171 a background task's call and its
   `agent_id`), `channel-sessions` (the cockpit's half, 172–179: 172 a
   notice told with the session's key; 173 a request answered, an answer
   that does not fit refused; 174 a request outliving the agent's tool
@@ -588,7 +587,7 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   number, a dash between two spaces (`1 — …`), then the behavior: the results
   are read from the titles, and a test titled otherwise is left out of them.
   A test that also holds another behavior says so in its title, a clause
-  of its own after a full stop (`168 — Esc while … open. 27 — Esc on a
+  of its own after a full stop (`168 — Esc while … tool use. 27 — Esc on a
   blocked MCP call …`): the results read each clause as a behavior of the
   test.
 - **A prompt typed into a session is submitted with `submitPrompt()`** (in
