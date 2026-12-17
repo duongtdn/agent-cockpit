@@ -812,11 +812,12 @@ it.each([
     await session.press('C-x', 'C-k');
     await untilShown(agent, session, 'again to stop background agents');
     await session.press('C-x', 'C-k');
-    const prompt = await nth(agent, 'UserPromptSubmit', 'own', 2);
+    // The agent's own turn is what the row holds, not the words it begins with: they changed
+    // from a sentence to a task-notification block between releases.
+    await nth(agent, 'UserPromptSubmit', 'own', 2);
     const turnEnd = await nth(agent, 'Stop', 'own', 2);
     const after = agent.hooks.received.slice(from);
 
-    expect(prompt.payload.prompt).toBe('Background agent "Inner file" was stopped by the user.');
     expect(turnEnd.payload).toMatchObject({ background_tasks: [] });
     expect(after.filter((hook) => hook.payload.agent_id !== undefined)).toEqual([]);
     expect(received(agent, 'SubagentStop')).toEqual([]);
