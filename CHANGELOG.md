@@ -6,6 +6,14 @@ may break.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.5.0 - 2026-12-18
+
+The Claude Code driver's tested range is 2.1.346 to 2.1.351.
+
+Tested on Ubuntu 22.04.2 LTS (tmux 3.2a) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
+
 ### Added
 
 - `claudeCode({ sandbox: { allowedDomains } })`: hosts the agent's sandboxed
