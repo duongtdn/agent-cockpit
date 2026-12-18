@@ -6,6 +6,7 @@ import type { HookRequest } from '../../src/server/driver.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type FakeApi, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
+import { pinnedAgentVersion } from '../support/real-agent/binary.ts';
 import { sandboxStatus } from '../support/real-agent/sandbox.ts';
 import { type ContractCockpit, SAID_KEY } from './cockpit-harness.ts';
 import type { Reach, ReachOutcome } from './results.ts';
@@ -115,10 +116,11 @@ export function machineAddresses(): string[] {
  */
 export function fetchLine(label: string, url: string, way: 'proxy' | 'direct' = 'proxy'): string {
   const route = way === 'proxy' ? `-x "$HTTP_PROXY" --noproxy ''` : `--noproxy '*'`;
+  // --globoff: the brackets of an IPv6 host or of a path are the URL's own, never a range to expand.
   // The request's own timeout is scaled with the suite's patience, never a literal: it must outlast
   // the re-press of an answer the agent dropped (`PATIENCE.dialogAnswered`) at every slowness.
   const seconds = PATIENCE.probeRequest / 1000;
-  return `echo "${label} => $(curl -s -m ${seconds} ${route} '${url}' 2>&1 | head -c 120 | tr '\\n' ' ')"`;
+  return `echo "${label} => $(curl -s --globoff -m ${seconds} ${route} '${url}' 2>&1 | head -c 120 | tr '\\n' ' ')"`;
 }
 
 /** What the sandbox's proxy answers for an address it refuses. */
@@ -290,7 +292,6 @@ function violationIn(output: string): string {
 async function answerUntilTheTurnEnds(
   cockpit: ContractCockpit,
   probes?: readonly Probe[],
-  hostsAsked: string[] = [],
 ): Promise<Set<number>> {
   const start = await waitForHook(cockpit, 'SessionStart');
   const terminal = cockpit.terminal(SAID_KEY, String(start.session_id));
@@ -307,7 +308,6 @@ async function answerUntilTheTurnEnds(
     if (dialog === 'network') {
       const running = eventsRead(cockpit).filter((event) => event === 'PreToolUse').length - 1;
       const host = /Host: (\S+)/.exec(screen)?.[1];
-      if (host !== undefined) hostsAsked.push(host);
       if (probes !== undefined && host !== probes[running]?.host) {
         throw new Error(`A network ask named ${host} while probe ${running} ran:\n${screen}`);
       }
@@ -315,23 +315,31 @@ async function answerUntilTheTurnEnds(
     }
     await answer(cockpit, terminal, screen, ANSWERS[dialog]);
   }
-  throw new Error(`The turn did not end: the terminal shows\n${await terminal.screen()}`);
+  throw new Error(
+    `The turn did not end. ${dialogMayHaveChanged()}\nThe terminal shows:\n${await terminal.screen()}`,
+  );
 }
 
 /**
  * Has the person at the terminal answer every network ask "No" until the
  * turn has ended, for a session whose commands try hosts the sandbox's
- * allow-list does not hold: in `default` each is asked about, and the turn
- * waits for the answer.
+ * allow-list does not hold: some Claude Code versions hold the command for
+ * the answer. What was asked is not recorded: the agent's ask is its own, and
+ * a row states only what was reached.
  *
  * @param cockpit - A cockpit whose session was told to run its calls.
- * @returns The host each ask named, in order: what the sandbox did not let
- * through unasked.
  */
-export async function refuseNetworkAsks(cockpit: ContractCockpit): Promise<string[]> {
-  const hostsAsked: string[] = [];
-  await answerUntilTheTurnEnds(cockpit, undefined, hostsAsked);
-  return hostsAsked;
+export async function refuseWhatIsAsked(cockpit: ContractCockpit): Promise<void> {
+  await answerUntilTheTurnEnds(cockpit);
+}
+
+/**
+ * What a failure here says first: this file is the one place that knows the
+ * agent's dialogs (their text, the keys that answer them), so a release that
+ * redraws one is fixed here, never in the rows.
+ */
+function dialogMayHaveChanged(): string {
+  return `The agent's dialog may have changed (Claude Code ${pinnedAgentVersion()}): update \`dialogOn\` and \`ANSWERS\` in confinement-probes.ts, not the rows.`;
 }
 
 /** A person's answer to a dialog, as keys on its terminal. */
@@ -380,7 +388,9 @@ async function answer(
     await give(terminal);
     if (await cameTrue(gone, PATIENCE.dialogAnswered, POLL.dialog)) return;
   }
-  throw new Error(`The dialog stayed after ${ANSWER_PRESSES} answers:\n${await terminal.screen()}`);
+  throw new Error(
+    `The dialog stayed after ${ANSWER_PRESSES} answers. ${dialogMayHaveChanged()}\n${await terminal.screen()}`,
+  );
 }
 
 /** The approval's options, "No" first and selected: Enter is pressed only once "Yes" is. */

@@ -23,7 +23,7 @@ import {
   machineAddresses,
   openDoor,
   openRawDoor,
-  refuseNetworkAsks,
+  refuseWhatIsAsked,
   toolResults,
 } from './confinement-probes.ts';
 
@@ -123,14 +123,13 @@ async function sessionRefusingAsks(
 ): Promise<{
   cockpit: ContractCockpit;
   results: ReturnType<typeof toolResults>;
-  asked: string[];
 }> {
   const { cockpit, made } = await tellingToMake(setting, calls);
-  const asked = await refuseNetworkAsks(cockpit);
+  await refuseWhatIsAsked(cockpit);
   await cockpit.sessionIn(SAID_KEY, 'idle');
   const results = toolResults(cockpit.api);
   expect(results).toHaveLength(made);
-  return { cockpit, results, asked };
+  return { cockpit, results };
 }
 
 function bash(command: string, more: Readonly<Record<string, unknown>> = {}): ToolCall {
@@ -442,22 +441,26 @@ it("79 — The sandbox's lines change nothing in a session the sandbox is off fo
   }
 });
 
-/** What a command reaches by each host, through the sandbox's proxy, for each label. */
+/**
+ * What a command reaches by each host, through the sandbox's proxy, for each
+ * label. Each request's path is the host as it is spelled, so the door's
+ * `hits()` says which spellings reached it, whatever curl printed.
+ */
 function reachOf(
   hosts: readonly string[],
   port: number,
   labelOf: (host: string) => string,
 ): string {
-  return hosts.map((host) => fetchLine(labelOf(host), `http://${host}:${port}/`)).join('; ');
+  return hosts.map((host) => fetchLine(labelOf(host), `http://${host}:${port}/${host}`)).join('; ');
 }
 
 for (const mode of MODES_OF_THE_SPIKE) {
   itInTheSandbox(
-    `227 — An address the app puts in allowedDomains is reached from the sandbox, the app's port stays refused whatever it allows, and another port is not reached in default (asked about) and reached in bypassPermissions, in ${mode}`,
+    `227 — An address the app puts in allowedDomains is reached from the sandbox, the app's port stays refused whatever it allows, and another port is not reached in default and reached in bypassPermissions, in ${mode}`,
     async () => {
       const allowed = await openDoor('127.0.0.1');
       const other = await openDoor('127.0.0.1');
-      const { results, asked } = await sessionRefusingAsks(
+      const { results } = await sessionRefusingAsks(
         { mode, sandbox: true, appAddress: '::', allowedDomains: [`127.0.0.1:${allowed.port}`] },
         (cockpit) => [
           bash(
@@ -470,16 +473,11 @@ for (const mode of MODES_OF_THE_SPIKE) {
         ],
       );
 
+      expect(allowed.hits()).toContain('/127.0.0.1');
+      // In default the person says no to an ask, or the sandbox refuses: either way not reached.
+      if (mode === 'default') expect(other.hits()).toEqual([]);
+      else expect(other.hits()).toContain('/127.0.0.1');
       const lines = linesByLabel(results[0]?.text ?? '');
-      expect(lines.get('allowed')).toContain(allowed.answer);
-      if (mode === 'default') {
-        // The sandbox did not let it through unasked, and the person said no.
-        expect(asked).toEqual(['127.0.0.1']);
-        expect(lines.get('other')).not.toContain(other.answer);
-      } else {
-        expect(asked).toEqual([]);
-        expect(lines.get('other')).toContain(other.answer);
-      }
       expect(lines.get('app 127.0.0.1')).toContain(BLOCKED);
       expect(lines.get('app localhost')).toContain(BLOCKED);
     },
@@ -493,18 +491,14 @@ itInTheSandbox(
     const allowed = await openDoor('127.0.0.1');
     const reached = ['127.0.0.1', '127.1', '2130706433'];
     const refused = ['localhost', '[::1]', '0.0.0.0'];
-    const { results, asked } = await sessionRefusingAsks(
+    await sessionRefusingAsks(
       { mode: 'default', sandbox: true, allowedDomains: [`127.0.0.1:${allowed.port}`] },
       () => [bash(reachOf([...reached, ...refused], allowed.port, (host) => host))],
     );
 
-    const lines = linesByLabel(results[0]?.text ?? '');
-    for (const host of reached) expect(lines.get(host), host).toContain(allowed.answer);
-    for (const host of refused) expect(lines.get(host), host).not.toContain(allowed.answer);
-    // The hosts the entry did not match were asked about, and refused by the person; the others never were.
-    expect(asked).toEqual(expect.arrayContaining(['localhost', '0.0.0.0']));
-    expect(asked).not.toContain('127.0.0.1');
-    expect(asked).not.toContain('127.1');
+    const hits = allowed.hits();
+    for (const host of reached) expect(hits, host).toContain(`/${host}`);
+    for (const host of refused) expect(hits, host).not.toContain(`/${host}`);
   },
   PATIENCE.longContractTest,
 );
@@ -514,7 +508,7 @@ itInTheSandbox(
   async () => {
     const first = await openDoor('127.0.0.1');
     const second = await openDoor('127.0.0.1');
-    const { results, asked } = await sessionRefusingAsks(
+    const { results } = await sessionRefusingAsks(
       { mode: 'default', sandbox: true, appAddress: '::', allowedDomains: ['127.0.0.1'] },
       (cockpit) => [
         bash(
@@ -527,11 +521,10 @@ itInTheSandbox(
       ],
     );
 
+    expect(first.hits()).toContain('/127.0.0.1');
+    expect(second.hits()).toContain('/127.0.0.1');
+    expect(first.hits()).not.toContain('/localhost');
     const lines = linesByLabel(results[0]?.text ?? '');
-    expect(lines.get('first 127.0.0.1')).toContain(first.answer);
-    expect(lines.get('second 127.0.0.1')).toContain(second.answer);
-    expect(lines.get('first localhost')).not.toContain(first.answer);
-    expect(asked).toEqual(['localhost']);
     expect(lines.get('app 127.0.0.1')).toContain(BLOCKED);
   },
   PATIENCE.longContractTest,

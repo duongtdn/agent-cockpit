@@ -73,11 +73,12 @@ export const PATIENCE = {
   /** A dialog answered, gone from the screen. */
   dialogAnswered: scaled(3_000),
   /**
-   * How long a probe command's request waits for its answer before the
-   * command gives up. It must outlast {@link PATIENCE.dialogAnswered}: a
-   * network ask the agent dropped the first answer to is answered again only
-   * after that, and a request that gave up before would leave the ask gone
-   * unanswered and the next host's ask taking the re-press.
+   * How long a probe command's request waits before the command gives up.
+   * It must outlast {@link PATIENCE.dialogAnswered}: a version of the agent
+   * holds the command for the person's answer to its network ask, and an
+   * answer it dropped is pressed again only after that; a request that gave
+   * up first would leave the ask unanswered with the next one taking the
+   * re-press.
    */
   probeRequest: scaled(5_000),
   /**

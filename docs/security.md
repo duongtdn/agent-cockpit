@@ -492,9 +492,9 @@ cockpit's own listener, as given; no mode becomes more open by it, and
   machine, whatever any entry says; an entry that names one (and any
   `127.x` address with it, which would reach a server listening on every
   address) fails the launch with `invalid-options`.
-- It is not a filter on its own. A host not listed is asked about in
-  `default` and reached unasked in `bypassPermissions` and the modes that
-  open the network ([each mode's network](#each-modes-network-and-writes));
+- It is not a filter on its own. A host not listed is not reached unasked
+  in `default` (the agent asks, or refuses) and is reached unasked in
+  `bypassPermissions` and the modes that open the network ([each mode's network](#each-modes-network-and-writes));
   the person's own settings and their clicks add hosts of their own. The
   sandbox matches a host as written, so an entry for `localhost` does not
   cover `127.0.0.1`, and the reverse.

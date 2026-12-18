@@ -1276,7 +1276,7 @@ cockpit's own listener. Four things to know:
   entries (a project's are ignored, unless the app lets commands out of the
   sandbox with `allowUnsandboxedCommands: true`), and
   in `bypassPermissions` every host passes unasked; in `default` a host not
-  listed is asked about.
+  listed is not reached without the person's say-so.
 
 A form that matches nothing (a URL, a trailing dot, `*` anywhere but as the
 first label, `127.1` as an entry) is refused by `claudeCode()` with
