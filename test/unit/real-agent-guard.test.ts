@@ -367,6 +367,16 @@ describe("the guard of the real agent's settings", () => {
     expect(withSettings({ ...settings, sandbox })).not.toThrow();
   });
 
+  it('lets the app allow 127.0.0.1 with a port and with none: it stays on this machine', () => {
+    for (const allowedDomains of [
+      ['127.0.0.1:4100'],
+      ['127.0.0.1'],
+      ['127.0.0.1', '127.0.0.1:4100'],
+    ]) {
+      expect(withSettings({ ...settings, sandbox: { network: { allowedDomains } } })).not.toThrow();
+    }
+  });
+
   it('lets the sandbox be turned on, failing where it cannot run: both only narrow', () => {
     const sandbox = { enabled: true, failIfUnavailable: true };
 

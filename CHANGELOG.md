@@ -6,7 +6,19 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- `claudeCode({ sandbox: { allowedDomains } })`: hosts the agent's sandboxed
+  commands may reach, in the sandbox's own form (`host`, `host:port`,
+  `*.domain`, `[ipv6]:port`), written into the session's allow-list after the
+  cockpit's own listener. A sandboxed session can reach a narrow listener of
+  the app's on another port, a git host or a package registry, and still
+  runs no command outside the sandbox. The app's own ports stay refused
+  whatever the list holds: an entry that names one fails the launch with
+  `invalid-options`, and `claudeCode()` refuses with `invalid-options` an
+  entry that matches nothing or opens the whole network (`*`). The sandbox
+  matches a host as written: `localhost` is not `127.0.0.1`. See the guide's
+  "The sandbox".
 
 ## 0.4.1 - 2026-12-17
 

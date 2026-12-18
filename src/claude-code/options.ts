@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CockpitError, type Issue } from '../shared/cockpit-error.js';
+import { allowedDomainProblem } from './allowed-domains.js';
 
 /**
  * The permission modes of Claude Code, as `--permission-mode` takes them:
@@ -53,6 +54,19 @@ export interface ClaudeCodeSandbox {
    * `bypassPermissions` and `auto` it runs with no person asked.
    */
   readonly allowUnsandboxedCommands?: boolean;
+  /**
+   * Hosts the agent's commands may reach without being asked, besides the
+   * cockpit's own listener, in the sandbox's own form: `host`, `host:port`,
+   * `*.domain` (every subdomain, not the domain itself), `[ipv6]:port`. An
+   * entry with no port opens every port of the host. A host is matched as
+   * written, so give the spelling the commands use: `localhost` is not
+   * `127.0.0.1`, which a numeric spelling such as `127.1` reaches. The app's
+   * own ports stay out of reach whatever is listed: an entry that names one
+   * fails the launch. Never list the app's own public host, which would reach
+   * the app from afar. Entries of the person's own settings are added to
+   * these. `*` alone, and a form no request can match, are refused.
+   */
+  readonly allowedDomains?: readonly string[];
 }
 
 /**
@@ -179,7 +193,11 @@ const OPTION_NAMES: readonly string[] = [
   'sandbox',
 ];
 
-const SANDBOX_EXCEPTIONS: readonly string[] = ['excludedCommands', 'allowUnsandboxedCommands'];
+const SANDBOX_EXCEPTIONS: readonly string[] = [
+  'excludedCommands',
+  'allowUnsandboxedCommands',
+  'allowedDomains',
+];
 
 const JOB_PART_NAMES: readonly string[] = ['permissionMode', 'permissions', 'model'];
 
@@ -346,7 +364,7 @@ function sandboxIssues(sandbox: unknown): Issue[] {
   }
   if (!isRecord(sandbox))
     return [issue(['sandbox'], "Expected true, or the sandbox's exceptions.")];
-  const { excludedCommands, allowUnsandboxedCommands, ...others } = sandbox;
+  const { excludedCommands, allowUnsandboxedCommands, allowedDomains, ...others } = sandbox;
   return [
     ...Object.keys(others).map((name) =>
       issue(
@@ -356,7 +374,19 @@ function sandboxIssues(sandbox: unknown): Issue[] {
     ),
     ...textListIssues(['sandbox', 'excludedCommands'], excludedCommands, 'command'),
     ...booleanIssues(['sandbox', 'allowUnsandboxedCommands'], allowUnsandboxedCommands),
+    ...allowedDomainsIssues(allowedDomains),
   ];
+}
+
+function allowedDomainsIssues(domains: unknown): Issue[] {
+  if (domains === undefined) return [];
+  if (!Array.isArray(domains)) {
+    return [issue(['sandbox', 'allowedDomains'], 'Not a list of allowed domains.')];
+  }
+  return domains.flatMap((domain, index) => {
+    const problem = allowedDomainProblem(domain);
+    return problem === undefined ? [] : [issue(['sandbox', 'allowedDomains', index], problem)];
+  });
 }
 
 function modeIssues(mode: unknown): Issue[] {

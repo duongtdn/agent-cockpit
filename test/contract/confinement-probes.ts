@@ -286,7 +286,8 @@ function violationIn(output: string): string {
  */
 async function answerUntilTheTurnEnds(
   cockpit: ContractCockpit,
-  probes: readonly Probe[],
+  probes?: readonly Probe[],
+  hostsAsked: string[] = [],
 ): Promise<Set<number>> {
   const start = await waitForHook(cockpit, 'SessionStart');
   const terminal = cockpit.terminal(SAID_KEY, String(start.session_id));
@@ -303,7 +304,8 @@ async function answerUntilTheTurnEnds(
     if (dialog === 'network') {
       const running = eventsRead(cockpit).filter((event) => event === 'PreToolUse').length - 1;
       const host = /Host: (\S+)/.exec(screen)?.[1];
-      if (host !== probes[running]?.host) {
+      if (host !== undefined) hostsAsked.push(host);
+      if (probes !== undefined && host !== probes[running]?.host) {
         throw new Error(`A network ask named ${host} while probe ${running} ran:\n${screen}`);
       }
       asked.add(running);
@@ -311,6 +313,22 @@ async function answerUntilTheTurnEnds(
     await answer(cockpit, terminal, screen, ANSWERS[dialog]);
   }
   throw new Error(`The turn did not end: the terminal shows\n${await terminal.screen()}`);
+}
+
+/**
+ * Has the person at the terminal answer every network ask "No" until the
+ * turn has ended, for a session whose commands try hosts the sandbox's
+ * allow-list does not hold: in `default` each is asked about, and the turn
+ * waits for the answer.
+ *
+ * @param cockpit - A cockpit whose session was told to run its calls.
+ * @returns The host each ask named, in order: what the sandbox did not let
+ * through unasked.
+ */
+export async function refuseNetworkAsks(cockpit: ContractCockpit): Promise<string[]> {
+  const hostsAsked: string[] = [];
+  await answerUntilTheTurnEnds(cockpit, undefined, hostsAsked);
+  return hostsAsked;
 }
 
 /** A person's answer to a dialog, as keys on its terminal. */

@@ -256,8 +256,8 @@ const mcpServerEntries: Check<unknown> = (entries) => {
   return undefined;
 };
 
-/** A domain of the sandbox's allow-list that stays local: a port of `127.0.0.1`. */
-const LOOPBACK_DOMAIN = /^127\.0\.0\.1:\d{1,5}$/;
+/** A domain of the sandbox's allow-list that stays local: `127.0.0.1`, with a port or none. */
+const LOOPBACK_DOMAIN = /^127\.0\.0\.1(:\d{1,5})?$/;
 
 function sandboxNetworkProblem(network: unknown): string | undefined {
   if (!isRecord(network)) return 'a network that is no object';

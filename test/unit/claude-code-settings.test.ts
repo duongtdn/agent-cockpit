@@ -84,6 +84,41 @@ describe('the sandbox section', () => {
     });
   });
 
+  it("writes the app's allowed domains after the listener, as given and in order, a repeat kept", () => {
+    const allowedDomains = [
+      'git.example.com',
+      '127.0.0.1:9000',
+      'Git.Example.com',
+      'git.example.com',
+    ];
+
+    const { sandbox } = documentOf({ sandbox: { allowedDomains } });
+
+    expect(sandbox).toMatchObject({
+      enabled: true,
+      network: { allowedDomains: ['127.0.0.1:4100', ...allowedDomains] },
+    });
+  });
+
+  it("leaves the denied domains as they were: an entry never takes the app's address out", () => {
+    const without = documentOf({ sandbox: {} }).sandbox as { network: { deniedDomains: string[] } };
+
+    const { sandbox } = documentOf({
+      sandbox: { allowedDomains: ['127.0.0.1', 'localhost:9000', 'example.com'] },
+    });
+
+    expect((sandbox as typeof without).network.deniedDomains).toEqual(
+      without.network.deniedDomains,
+    );
+    expect(without.network.deniedDomains).toEqual(['127.0.0.1:8765']);
+  });
+
+  it('writes the lines of today for an empty list of allowed domains', () => {
+    expect(documentOf({ sandbox: { allowedDomains: [] } }).sandbox).toEqual(
+      documentOf({ sandbox: {} }).sandbox,
+    );
+  });
+
   it('keeps every command in the sandbox when the app says nothing of it', () => {
     expect(
       documentOf({ sandbox: { excludedCommands: ['docker'] } }).sandbox.allowUnsandboxedCommands,

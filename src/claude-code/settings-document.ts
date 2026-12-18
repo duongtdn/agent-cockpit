@@ -109,9 +109,9 @@ function permissionsOf(parts: SettingsParts): PermissionRules {
  * running unconfined, with the app's exceptions.
  */
 function sandboxOf({ confinement, sandbox }: SettingsParts): object {
-  const lines = sandboxLines(confinement);
-  if (sandbox === undefined) return lines;
-  const { excludedCommands, allowUnsandboxedCommands = false } = sandbox;
+  if (sandbox === undefined) return sandboxLines(confinement);
+  const { excludedCommands, allowUnsandboxedCommands = false, allowedDomains } = sandbox;
+  const lines = sandboxLines(confinement, allowedDomains);
   return {
     enabled: true,
     failIfUnavailable: true,

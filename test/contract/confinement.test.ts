@@ -23,6 +23,7 @@ import {
   machineAddresses,
   openDoor,
   openRawDoor,
+  refuseNetworkAsks,
   toolResults,
 } from './confinement-probes.ts';
 
@@ -56,14 +57,42 @@ interface Setting {
   readonly mode: PermissionMode;
   readonly sandbox: boolean;
   readonly appAddress?: string;
+  /** What the app allows the sandbox to reach, besides the cockpit's listener. */
+  readonly allowedDomains?: readonly string[];
 }
 
-function cockpitOptions({ mode, sandbox, appAddress }: Setting): ContractCockpitOptions {
+function cockpitOptions({
+  mode,
+  sandbox,
+  appAddress,
+  allowedDomains,
+}: Setting): ContractCockpitOptions {
   return {
-    driver: { permissionMode: mode, permissions: { allow: TOOLS } },
+    driver: {
+      permissionMode: mode,
+      permissions: { allow: TOOLS },
+      ...(allowedDomains === undefined ? {} : { sandbox: { allowedDomains } }),
+    },
     personsSettings: { ...(sandbox ? PERSONS_SANDBOX : {}), ...BYPASS_ACCEPTED },
     ...(appAddress === undefined ? {} : { appAddress }),
   };
+}
+
+/**
+ * Starts a cockpit and tells its session to make the calls built from it,
+ * one a turn.
+ *
+ * @returns The cockpit, and how many calls it was told to make.
+ */
+async function tellingToMake(
+  setting: Setting,
+  calls: (cockpit: ContractCockpit) => readonly ToolCall[] | Promise<readonly ToolCall[]>,
+): Promise<{ cockpit: ContractCockpit; made: number }> {
+  const cockpit = await startContractCockpit(cockpitOptions(setting));
+  const made = await calls(cockpit);
+  cockpit.api.script(...made.map(([name, input]) => turn(toolUse(name, input))), turn('Done.'));
+  await cockpit.say('make the calls');
+  return { cockpit, made: made.length };
 }
 
 /**
@@ -76,14 +105,32 @@ async function sessionMaking(
   setting: Setting,
   calls: (cockpit: ContractCockpit) => readonly ToolCall[] | Promise<readonly ToolCall[]>,
 ): Promise<{ cockpit: ContractCockpit; results: ReturnType<typeof toolResults> }> {
-  const cockpit = await startContractCockpit(cockpitOptions(setting));
-  const made = await calls(cockpit);
-  cockpit.api.script(...made.map(([name, input]) => turn(toolUse(name, input))), turn('Done.'));
-  await cockpit.say('make the calls');
+  const { cockpit, made } = await tellingToMake(setting, calls);
   await cockpit.sessionIn(SAID_KEY, 'idle');
   const results = toolResults(cockpit.api);
-  expect(results).toHaveLength(made.length);
+  expect(results).toHaveLength(made);
   return { cockpit, results };
+}
+
+/**
+ * As {@link sessionMaking}, with a person at the terminal who refuses every
+ * network ask: for calls that try hosts the allow-list does not hold, which
+ * `default` asks about.
+ */
+async function sessionRefusingAsks(
+  setting: Setting,
+  calls: (cockpit: ContractCockpit) => readonly ToolCall[],
+): Promise<{
+  cockpit: ContractCockpit;
+  results: ReturnType<typeof toolResults>;
+  asked: string[];
+}> {
+  const { cockpit, made } = await tellingToMake(setting, calls);
+  const asked = await refuseNetworkAsks(cockpit);
+  await cockpit.sessionIn(SAID_KEY, 'idle');
+  const results = toolResults(cockpit.api);
+  expect(results).toHaveLength(made);
+  return { cockpit, results, asked };
 }
 
 function bash(command: string, more: Readonly<Record<string, unknown>> = {}): ToolCall {
@@ -394,3 +441,98 @@ it("79 — The sandbox's lines change nothing in a session the sandbox is off fo
     expect(eventsRead(cockpit), event).toContain(event);
   }
 });
+
+/** What a command reaches by each host, through the sandbox's proxy, for each label. */
+function reachOf(
+  hosts: readonly string[],
+  port: number,
+  labelOf: (host: string) => string,
+): string {
+  return hosts.map((host) => fetchLine(labelOf(host), `http://${host}:${port}/`)).join('; ');
+}
+
+for (const mode of MODES_OF_THE_SPIKE) {
+  itInTheSandbox(
+    `227 — An address the app puts in allowedDomains is reached from the sandbox, the app's port stays refused whatever it allows, and another port is not reached in default (asked about) and reached in bypassPermissions, in ${mode}`,
+    async () => {
+      const allowed = await openDoor('127.0.0.1');
+      const other = await openDoor('127.0.0.1');
+      const { results, asked } = await sessionRefusingAsks(
+        { mode, sandbox: true, appAddress: '::', allowedDomains: [`127.0.0.1:${allowed.port}`] },
+        (cockpit) => [
+          bash(
+            [
+              reachOf(['127.0.0.1'], allowed.port, () => 'allowed'),
+              reachOf(['127.0.0.1'], other.port, () => 'other'),
+              reachOf(['127.0.0.1', 'localhost'], cockpit.appPort, (host) => `app ${host}`),
+            ].join('; '),
+          ),
+        ],
+      );
+
+      const lines = linesByLabel(results[0]?.text ?? '');
+      expect(lines.get('allowed')).toContain(allowed.answer);
+      if (mode === 'default') {
+        // The sandbox did not let it through unasked, and the person said no.
+        expect(asked).toEqual(['127.0.0.1']);
+        expect(lines.get('other')).not.toContain(other.answer);
+      } else {
+        expect(asked).toEqual([]);
+        expect(lines.get('other')).toContain(other.answer);
+      }
+      expect(lines.get('app 127.0.0.1')).toContain(BLOCKED);
+      expect(lines.get('app localhost')).toContain(BLOCKED);
+    },
+    PATIENCE.longContractTest,
+  );
+}
+
+itInTheSandbox(
+  '228 — An allowed domain is matched by the host as a command spells it, after the proxy turns a numeric address into its dotted quad: 127.0.0.1:<port> lets 127.0.0.1, 127.1 and 2130706433 through, not localhost, [::1] or 0.0.0.0',
+  async () => {
+    const allowed = await openDoor('127.0.0.1');
+    const reached = ['127.0.0.1', '127.1', '2130706433'];
+    const refused = ['localhost', '[::1]', '0.0.0.0'];
+    const { results, asked } = await sessionRefusingAsks(
+      { mode: 'default', sandbox: true, allowedDomains: [`127.0.0.1:${allowed.port}`] },
+      () => [bash(reachOf([...reached, ...refused], allowed.port, (host) => host))],
+    );
+
+    const lines = linesByLabel(results[0]?.text ?? '');
+    for (const host of reached) expect(lines.get(host), host).toContain(allowed.answer);
+    for (const host of refused) expect(lines.get(host), host).not.toContain(allowed.answer);
+    // The hosts the entry did not match were asked about, and refused by the person; the others never were.
+    expect(asked).toEqual(expect.arrayContaining(['localhost', '0.0.0.0']));
+    expect(asked).not.toContain('127.0.0.1');
+    expect(asked).not.toContain('127.1');
+  },
+  PATIENCE.longContractTest,
+);
+
+itInTheSandbox(
+  "229 — An allowed domain with no port lets every port of that host through, 127.0.0.1 by its own spelling alone, and never the app's port",
+  async () => {
+    const first = await openDoor('127.0.0.1');
+    const second = await openDoor('127.0.0.1');
+    const { results, asked } = await sessionRefusingAsks(
+      { mode: 'default', sandbox: true, appAddress: '::', allowedDomains: ['127.0.0.1'] },
+      (cockpit) => [
+        bash(
+          [
+            reachOf(['127.0.0.1', 'localhost'], first.port, (host) => `first ${host}`),
+            reachOf(['127.0.0.1'], second.port, (host) => `second ${host}`),
+            reachOf(['127.0.0.1'], cockpit.appPort, (host) => `app ${host}`),
+          ].join('; '),
+        ),
+      ],
+    );
+
+    const lines = linesByLabel(results[0]?.text ?? '');
+    expect(lines.get('first 127.0.0.1')).toContain(first.answer);
+    expect(lines.get('second 127.0.0.1')).toContain(second.answer);
+    expect(lines.get('first localhost')).not.toContain(first.answer);
+    expect(asked).toEqual(['localhost']);
+    expect(lines.get('app 127.0.0.1')).toContain(BLOCKED);
+  },
+  PATIENCE.longContractTest,
+);

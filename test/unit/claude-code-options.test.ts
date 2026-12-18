@@ -212,6 +212,89 @@ describe("the Claude Code driver's options", () => {
       { path: ['sandbox', 'excludedCommands'], message: expect.any(String) },
     ]);
   });
+
+  it('take every form of an allowed domain that matches something, as given and in order', () => {
+    const allowedDomains = [
+      'example.com',
+      'Example.COM:8443',
+      '*.example.com',
+      '*.example.com:8443',
+      'localhost:8766',
+      '127.0.0.1',
+      '127.0.0.1:8766',
+      '[::1]',
+      '[::1]:8766',
+      '::1',
+      '1password.com',
+      'a.b-c_d.io',
+    ];
+
+    expect(checkOptions({ sandbox: { allowedDomains } }).sandbox).toEqual({ allowedDomains });
+  });
+
+  it.each([
+    ['not a text', 5, 'not empty'],
+    ['null', null, 'not empty'],
+    ['empty', '', 'not empty'],
+    ['blank', ' ', 'not empty'],
+    ['a space', 'a b', 'host and port alone'],
+    ['a URL', 'http://example.com', 'host and port alone'],
+    ['a path or a CIDR', '127.0.0.1/8', 'host and port alone'],
+    ['a backslash', 'a\\b', 'host and port alone'],
+    ['a user', 'me@example.com', 'host and port alone'],
+    ['a query', 'a?b', 'host and port alone'],
+    ['a fragment', 'a#b', 'host and port alone'],
+    ['the whole network', '*', 'whole network'],
+    ['a wildcard in the middle', 'a.*.example.com', 'only as the first label'],
+    ['a wildcard at the end', 'example.*', 'only as the first label'],
+    ['a wildcard in a label', '*example.com', 'only as the first label'],
+    ['a wildcard after letters', 'x*.example.com', 'only as the first label'],
+    ['two wildcards', '*.*.example.com', 'only as the first label'],
+    ['a wildcard alone before a dot', '*.', 'only as the first label'],
+    ['a dot ending the host', 'example.com.', 'ends in a dot'],
+    ['a dot ending the host, with a port', 'example.com.:80', 'ends in a dot'],
+    ['a short IPv4', '127.1', 'dotted quad'],
+    ['a decimal IPv4', '2130706433', 'dotted quad'],
+    ['a hexadecimal IPv4', '0x7f000001', 'dotted quad'],
+    ['an IPv4 with leading zeros', '127.000.000.001', 'dotted quad'],
+    ['an IPv4 out of range', '256.1.1.1', 'dotted quad'],
+    ['an IPv4 of three labels', '1.2.3', 'dotted quad'],
+    ['an empty port', 'example.com:', 'port'],
+    ['port 0', 'example.com:0', 'port'],
+    ['a port over 65535', 'example.com:99999', 'port'],
+    ['a port that is no number', 'example.com:port', 'port'],
+    ['an IPv6 with port 0', '[::1]:0', 'port'],
+    ['an IPv6 with an empty port', '[::1]:', 'port'],
+  ])('refuse an allowed domain that is %s', (_what, entry, reason) => {
+    expect(issuesOf({ sandbox: { allowedDomains: ['ok.example.com', entry] } })).toEqual([
+      { path: ['sandbox', 'allowedDomains', 1], message: expect.stringContaining(reason) },
+    ]);
+  });
+
+  it('give every allowed domain that does not fit, and none that does', () => {
+    expect(
+      issuesOf({ sandbox: { allowedDomains: ['ok.example.com', 'a b', 'ok2.example.com', '*'] } }),
+    ).toEqual([
+      { path: ['sandbox', 'allowedDomains', 1], message: expect.any(String) },
+      { path: ['sandbox', 'allowedDomains', 3], message: expect.any(String) },
+    ]);
+  });
+
+  it('refuse allowed domains that are no list, and take an empty list as the sandbox without extras', () => {
+    expect(issuesOf({ sandbox: { allowedDomains: 'example.com' } })).toEqual([
+      { path: ['sandbox', 'allowedDomains'], message: expect.any(String) },
+    ]);
+    expect(issuesOf({ sandbox: { allowedDomains: {} } })).toEqual([
+      { path: ['sandbox', 'allowedDomains'], message: expect.any(String) },
+    ]);
+    expect(issuesOf({ sandbox: { allowedDomains: [] } })).toEqual([]);
+  });
+
+  it('name allowedDomains among the exceptions of the sandbox', () => {
+    const [unknown] = issuesOf({ sandbox: { network: {} } }) as { message: string }[];
+
+    expect(unknown?.message).toContain('allowedDomains');
+  });
 });
 
 describe("a job's driver part laid over the app's options", () => {
@@ -275,6 +358,18 @@ describe("a job's driver part for Claude Code", () => {
       { path: ['permissionMode'], message: expect.any(String) },
       { path: ['permissions', 'allow'], message: expect.any(String) },
       { path: ['model'], message: expect.any(String) },
+    ]);
+  });
+
+  it('refuses a sandbox and its allowed domains in a job: only the app adds domains', () => {
+    expect(
+      checkJobPart({
+        sandbox: { allowedDomains: ['example.com'] },
+        allowedDomains: ['example.com'],
+      }),
+    ).toEqual([
+      { path: ['sandbox'], message: expect.any(String) },
+      { path: ['allowedDomains'], message: expect.any(String) },
     ]);
   });
 

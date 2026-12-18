@@ -452,7 +452,7 @@ default.
 ### The sandbox an app asks for
 
 `claudeCode({ sandbox: true })`, or `sandbox: { excludedCommands?,
-allowUnsandboxedCommands? }`, runs every session in the agent's sandbox,
+allowUnsandboxedCommands?, allowedDomains? }`, runs every session in the agent's sandbox,
 whatever the person's settings say. The option only turns the sandbox on:
 `sandbox: false` is refused (`invalid-options`), since an app may not take
 away a sandbox the person turned on; left out, the person's own settings
@@ -480,6 +480,29 @@ The exceptions loosen the sandbox, and the app answers for them:
 and `allowUnsandboxedCommands: true` lets a command the sandbox refuses run
 outside it once the person approves (`false` when left out, as the
 cockpit's own line says).
+
+`allowedDomains` widens what the sandbox lets a command reach, by the hosts
+the app names, and keeps the rest: no command leaves the sandbox, so the
+files it hides stay hidden. Each entry is added to the allow-list after the
+cockpit's own listener, as given; no mode becomes more open by it, and
+`acceptOpenNetwork` is not involved. What it does not do:
+
+- It never reaches the app's own ports. The sandbox refuses each port the
+  app's server listens on, by every spelling of every address of the
+  machine, whatever any entry says; an entry that names one (and any
+  `127.x` address with it, which would reach a server listening on every
+  address) fails the launch with `invalid-options`.
+- It is not a filter on its own. A host not listed is asked about in
+  `default` and reached unasked in `bypassPermissions` and the modes that
+  open the network ([each mode's network](#each-modes-network-and-writes));
+  the person's own settings and their clicks add hosts of their own. The
+  sandbox matches a host as written, so an entry for `localhost` does not
+  cover `127.0.0.1`, and the reverse.
+- It cannot know what a name stands for. An entry that names the app's own
+  public host would reach the app from afar, and nothing the cockpit
+  checks tells it from another host: the app never lists it. `*` alone is
+  refused (it opens the whole network), and so is any form that matches
+  nothing.
 
 ### The variables an app hides
 

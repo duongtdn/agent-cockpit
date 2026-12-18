@@ -1232,7 +1232,8 @@ vim's commands. Its options ([reference](api.md#claudecodeoptions)):
 The agent's sandbox confines the commands it runs: their files and their
 network. The person may turn it on in their own settings; an app that
 needs it gives `claudeCode({ sandbox: true })`, or the sandbox's
-exceptions (`{ excludedCommands, allowUnsandboxedCommands }`). The option
+exceptions (`{ excludedCommands, allowUnsandboxedCommands,
+allowedDomains }`). The option
 only turns the sandbox on: left out, the person's settings decide, and
 `false` is refused. A session the app asked to sandbox never runs
 unsandboxed: a launch where the sandbox's programs are missing (`bwrap`
@@ -1242,6 +1243,46 @@ the sandbox needs (an AppArmor-confined one, probed once), is refused with
 agent that finds the sandbox unavailable in any other way stops before it
 takes the prompt (the session ends `lost`).
 [Machines](machines.md#the-agents-sandbox) says what a machine needs.
+
+An app that runs its sessions in the sandbox to hide a secret its server
+keeps in a file, and whose scripts must still reach a narrow listener of
+the app's on another port, a git host or a package registry, lists them in
+`allowedDomains`, without letting any command out of the sandbox:
+
+```ts
+claudeCode({
+  sandbox: { allowedDomains: ['127.0.0.1:8766', 'github.com', '*.npmjs.org'] },
+});
+```
+
+Each entry is written into the session's allow-list as given, after the
+cockpit's own listener. Four things to know:
+
+- **The spelling counts.** The sandbox matches a host as the command
+  writes it: `localhost:8766` does not let `127.0.0.1:8766` through, nor the
+  reverse, and `[::1]` and `0.0.0.0` are hosts of their own. A numeric
+  spelling is read as the address it stands for (`127.1`, `2130706433`),
+  so `127.0.0.1:8766` serves those too. Give the spelling your scripts use.
+- **A port is optional.** `github.com` opens every port of the host;
+  `github.com:443` only that one. `*.npmjs.org` covers every subdomain, not
+  `npmjs.org` itself.
+- **Your own port is never reachable.** The sandbox refuses the ports your
+  server listens on, whatever the list holds, in every mode. An entry that
+  names one (by any local spelling, `127.0.0.2` and the rest of
+  `127.0.0.0/8` included) fails the launch with `invalid-options`, its issue
+  at `['sandbox', 'allowedDomains', i]`. Never list your server's own public
+  host: it would reach your server from afar, and nothing can tell it.
+- **The list is not the whole list.** The person's own settings add their
+  entries (a project's are ignored, unless the app lets commands out of the
+  sandbox with `allowUnsandboxedCommands: true`), and
+  in `bypassPermissions` every host passes unasked; in `default` a host not
+  listed is asked about.
+
+A form that matches nothing (a URL, a trailing dot, `*` anywhere but as the
+first label, `127.1` as an entry) is refused by `claudeCode()` with
+`invalid-options`, and so is `*` alone, which would open the whole network:
+that is `acceptOpenNetwork`'s, not the list's. A job's driver part does not
+take `allowedDomains`.
 
 ### Versions
 

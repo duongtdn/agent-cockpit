@@ -94,13 +94,17 @@ function withoutTrailingSlash(path: string): string {
  * the sandbox they change nothing.
  *
  * @param confinement - The launch's confinement.
+ * @param allowedDomains - What the app allows beside the listener, written as given, after it.
  * @returns The sandbox's section of the settings.
  */
-export function sandboxLines(confinement: Confinement): SandboxLines {
+export function sandboxLines(
+  confinement: Confinement,
+  allowedDomains: readonly string[] = [],
+): SandboxLines {
   return {
     network: {
       deniedDomains: deniedDomains(confinement.appAddresses),
-      allowedDomains: [domain(confinement.listener)],
+      allowedDomains: [domain(confinement.listener), ...allowedDomains],
     },
     allowUnsandboxedCommands: false,
   };

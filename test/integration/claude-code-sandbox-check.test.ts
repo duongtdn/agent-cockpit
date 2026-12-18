@@ -227,3 +227,49 @@ describe.runIf(process.platform === 'linux')("the probe of the agent's sandbox",
     });
   });
 });
+
+describe('a launch whose app allows domains of its own to the sandbox', () => {
+  const clashing = { sandbox: { allowedDomains: ['example.com', '127.0.0.1:8765'] } };
+
+  it('is refused as invalid-options at the entry that names a port of the app, and writes no file', async () => {
+    const refusal = await refusalOf(claudeCode(clashing), commandsFolder(['bwrap', 'socat']));
+
+    expect(isCockpitError(refusal, 'invalid-options')).toBe(true);
+    expect(refusal).toMatchObject({
+      issues: [
+        { path: ['sandbox', 'allowedDomains', 1], message: expect.stringContaining('8765') },
+      ],
+    });
+    expect(
+      readdirSync(files).filter((name) => !name.startsWith('bin-') && name !== 'runs'),
+    ).toEqual([]);
+  });
+
+  it('is refused for the clash before it is for a sandbox that cannot run', async () => {
+    const refusal = await refusalOf(claudeCode(clashing), commandsFolder([]));
+
+    expect(isCockpitError(refusal, 'invalid-options')).toBe(true);
+  });
+
+  it('writes its entries after the listener, and starts, when none names a port of the app', async () => {
+    const entries = ['example.com', '127.0.0.1:9000'];
+    const { args } = await claudeCode({ sandbox: { allowedDomains: entries } }).launch(
+      launchWith(commandsFolder(['bwrap', 'socat'])),
+    );
+
+    expect(settingsOf(args).sandbox).toMatchObject({
+      network: { allowedDomains: ['127.0.0.1:4100', ...entries] },
+    });
+  });
+
+  it("starts with entries that name the cockpit's own listener, by its address and by its name", async () => {
+    const entries = ['127.0.0.1:4100', 'localhost:4100'];
+    const { args } = await claudeCode({ sandbox: { allowedDomains: entries } }).launch(
+      launchWith(commandsFolder(['bwrap', 'socat'])),
+    );
+
+    expect(settingsOf(args).sandbox).toMatchObject({
+      network: { allowedDomains: ['127.0.0.1:4100', ...entries] },
+    });
+  });
+});

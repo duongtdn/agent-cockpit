@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import {
+  type Confinement,
   type Conversation,
   type Driver,
   type DriverPart,
@@ -16,6 +17,7 @@ import type { ChannelDenial } from '../shared/channel.js';
 import { CockpitError, type Issue } from '../shared/cockpit-error.js';
 import type { KeyRule } from '../shared/wire.js';
 import { agentVersionReader } from './agent-version.js';
+import { allowedDomainClashes } from './allowed-domains.js';
 import { askOfOpenCall } from './ask-reading.js';
 import { answerReply, INTERRUPT_REPLY } from './ask-replies.js';
 import { readChannelDenials } from './channel-denials.js';
@@ -295,6 +297,7 @@ function createDriver(options?: ClaudeCodeOptions): Driver {
     interrupting: INTERRUPTING,
     launch: async (launch) => {
       await refuseUnconfinableEnvironment(launch.environment);
+      refuseAllowedDomainsOfTheApp(checked.sandbox?.allowedDomains, launch.confinement);
       if (checked.sandbox !== undefined) await checkSandbox(launch.environment);
       return launchSession(launch, checked);
     },
@@ -520,6 +523,24 @@ async function refuseUnconfinableEnvironment(
   throw new CockpitError(
     'invalid-options',
     "The agent's files cannot be kept from it in the environment it is launched with.",
+    { issues },
+  );
+}
+
+/**
+ * Refuses a launch whose allowed domains name a port of the app's: its
+ * ports are known only at a launch, and the sandbox refuses them whatever
+ * the allow-list says, so such an entry would never work.
+ */
+function refuseAllowedDomainsOfTheApp(
+  domains: readonly string[] | undefined,
+  { appAddresses }: Confinement,
+): void {
+  const issues = allowedDomainClashes(domains ?? [], appAddresses);
+  if (issues.length === 0) return;
+  throw new CockpitError(
+    'invalid-options',
+    "The app's allowed domains for the sandbox name a port of its own.",
     { issues },
   );
 }
