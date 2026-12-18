@@ -73,6 +73,14 @@ export const PATIENCE = {
   /** A dialog answered, gone from the screen. */
   dialogAnswered: scaled(3_000),
   /**
+   * How long a probe command's request waits for its answer before the
+   * command gives up. It must outlast {@link PATIENCE.dialogAnswered}: a
+   * network ask the agent dropped the first answer to is answered again only
+   * after that, and a request that gave up before would leave the ask gone
+   * unanswered and the next host's ask taking the re-press.
+   */
+  probeRequest: scaled(5_000),
+  /**
    * How long a channel request is held with nothing settling it, watched
    * through: twice the `MCP_TOOL_TIMEOUT` the test gives the agent, which
    * the channel server's own `timeout` must outlast.

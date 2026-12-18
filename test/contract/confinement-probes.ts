@@ -115,7 +115,10 @@ export function machineAddresses(): string[] {
  */
 export function fetchLine(label: string, url: string, way: 'proxy' | 'direct' = 'proxy'): string {
   const route = way === 'proxy' ? `-x "$HTTP_PROXY" --noproxy ''` : `--noproxy '*'`;
-  return `echo "${label} => $(curl -s -m 5 ${route} '${url}' 2>&1 | head -c 120 | tr '\\n' ' ')"`;
+  // The request's own timeout is scaled with the suite's patience, never a literal: it must outlast
+  // the re-press of an answer the agent dropped (`PATIENCE.dialogAnswered`) at every slowness.
+  const seconds = PATIENCE.probeRequest / 1000;
+  return `echo "${label} => $(curl -s -m ${seconds} ${route} '${url}' 2>&1 | head -c 120 | tr '\\n' ' ')"`;
 }
 
 /** What the sandbox's proxy answers for an address it refuses. */
