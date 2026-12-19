@@ -242,12 +242,12 @@ it('32 — SIGTERM mid-turn, the answer partly written: the transcript keeps the
   expect(JSON.stringify(session.transcript())).not.toContain(partial);
 });
 
-const TRUST_DIALOG = 'Accessing workspace:';
-
 async function terminateAtTheTrustDialog(): Promise<void> {
   const agent = await startContractAgent({ runner: { leftOutOfRecipe: ['folder-trust'] } });
   const session = await agent.startNew();
-  await agent.eventually(async () => expect(await session.screen()).toContain(TRUST_DIALOG));
+  await agent.eventually(async () =>
+    expect(readScreen(await session.screen())).toEqual({ shows: 'dialog', dialog: 'trust-folder' }),
+  );
 
   await terminateWithinSeconds(agent, session);
 

@@ -2,23 +2,59 @@ import type { InputBox, ScreenReading, ScreenStateSigns } from '../server/driver
 import type { StartupDialog } from '../shared/session.js';
 
 /**
- * Each start-up dialog Claude Code (2.1.332) draws, by words that all show
- * while it waits: words of its question and of the option that goes on,
- * which nothing else on a start-up screen holds together. Matched with
- * every run of blanks as one space, so that a narrower terminal, where the
- * agent wraps its sentences, reads the same, and whatever their case.
+ * Each start-up dialog Claude Code draws, by what it shows while it waits.
+ * Most are known by words that all show together: words of its question and
+ * of the option that goes on, which nothing else on a start-up screen holds
+ * together (2.1.332). Matched with every run of blanks as one space, so that
+ * a narrower terminal, where the agent wraps its sentences, reads the same,
+ * and whatever their case.
+ *
+ * The folder's trust is known by its choice alone: a dialog (no input box
+ * is drawn, which {@link readScreen} has read by then) with an option that
+ * says to trust a folder. Its header and its question were reworded between
+ * 2.1.332 and 2.1.353 (`Accessing workspace:` became `Trust this folder?`);
+ * the option the person must pick is what the dialog is for, and is not
+ * reworded with them. A reading that fails to find it names no dialog: it
+ * never guesses another, and the session still waits for the person.
  */
-const DIALOGS: readonly { readonly dialog: StartupDialog; readonly words: readonly string[] }[] = [
-  { dialog: 'trust-folder', words: ['Accessing workspace:', 'Yes, I trust this folder'] },
+const DIALOGS: readonly {
+  readonly dialog: StartupDialog;
+  readonly shows: (text: string) => boolean;
+}[] = [
+  { dialog: 'trust-folder', shows: offersToTrustAFolder },
   {
     dialog: 'bypass-permissions',
-    words: ['running in Bypass Permissions mode', 'Yes, I accept'],
+    shows: showsAll('running in Bypass Permissions mode', 'Yes, I accept'),
   },
-  { dialog: 'login', words: ['Select login method:'] },
+  { dialog: 'login', shows: showsAll('Select login method:') },
   // The first run: the theme picker, then the security notes.
-  { dialog: 'onboarding', words: ['Choose the text style that looks best with your terminal'] },
-  { dialog: 'onboarding', words: ['Security notes:', 'Press Enter to continue'] },
+  {
+    dialog: 'onboarding',
+    shows: showsAll('Choose the text style that looks best with your terminal'),
+  },
+  { dialog: 'onboarding', shows: showsAll('Security notes:', 'Press Enter to continue') },
 ];
+
+/** Tells a screen that shows all of some words, as {@link matchedForm} gives them. */
+function showsAll(...words: readonly string[]): (text: string) => boolean {
+  return (text) => {
+    const shown = matchedForm(text);
+    return words.every((word) => shown.includes(matchedForm(word)));
+  };
+}
+
+/** An option of a dialog: `Yes, …` or `No, …`, selected (`❯`) or not, numbered or not. */
+const OPTION_ROW = /^\s*(?:❯\s*)?(?:\d+[.)]\s*)?(?:yes|no)\b(.*)$/imu;
+const TRUST_WORD = /\btrust/iu;
+const FOLDER_WORD = /\b(?:folder|workspace|directory|project)\b/iu;
+
+/** Tells a screen with an option that trusts a folder, whatever its header and question say. */
+function offersToTrustAFolder(text: string): boolean {
+  return text.split('\n').some((row) => {
+    const said = OPTION_ROW.exec(row)?.[1];
+    return said !== undefined && TRUST_WORD.test(said) && FOLDER_WORD.test(said);
+  });
+}
 
 /**
  * Each panel Claude Code (2.1.332) draws in place of its input box when a
@@ -85,7 +121,7 @@ export function readScreen(text: string): ScreenReading {
   if (box !== undefined) return isWorking(rows, box) ? NOTHING : { shows: 'input-box' };
   const words = matchedForm(text);
   const shows = (word: string) => words.includes(matchedForm(word));
-  const dialog = DIALOGS.find((known) => known.words.every(shows));
+  const dialog = DIALOGS.find((known) => known.shows(text));
   if (dialog) return { shows: 'dialog', dialog: dialog.dialog };
   const panel = PANELS.find((known) => known.words.every(shows));
   if (panel) return { shows: 'panel', panel: panel.panel };

@@ -14,7 +14,6 @@ import { answerYes, pressOnDialog } from './dialog-keys.ts';
  * terminal decides what the session becomes.
  */
 
-const TRUST_DIALOG = 'Accessing workspace:';
 const BYPASS_WARNING = 'WARNING: Claude Code running in Bypass Permissions mode';
 const KEY_QUESTION = 'Do you want to use this API key?';
 const THEME_PICKER = 'Choose the text style that looks best with your terminal';
@@ -87,7 +86,6 @@ it('68 — The trust dialog\'s selected option is "No, exit"; Enter or Esc on it
     ['by-esc', 'Escape'],
   ] as const) {
     const screen = await waitsOnDialog(cockpit, key, 'trust-folder');
-    expect(screen).toContain('Quick safety check: Is this a project you created or one you trust?');
     expect(screen).toContain('❯ No, exit');
     expect(screen).toContain('Yes, I trust this folder');
     expect(await leftAt(cockpit, key, press)).toMatchObject({
@@ -99,7 +97,7 @@ it('68 — The trust dialog\'s selected option is "No, exit"; Enter or Esc on it
   expect(eventsOf(cockpit)).toEqual([]);
 
   await waitsOnDialog(cockpit, 'by-yes', 'trust-folder');
-  await answerYes(cockpit.terminal('by-yes'), TRUST_DIALOG, 'Down');
+  await answerYes(cockpit.terminal('by-yes'), '❯ Yes', 'Down');
   const idle = await cockpit.sessionIn('by-yes', 'idle');
 
   expect(idle).toMatchObject({ lastMessage: 'Trusted.' });

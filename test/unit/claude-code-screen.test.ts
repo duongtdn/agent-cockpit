@@ -15,7 +15,8 @@ import type { ScreenReading } from '../../src/server/driver.ts';
  * glued to a draft, a permission dialog, a prompt taller than the box
  * withdrawn; (`s9-`) screens of Claude Code 2.1.341, whose key hints are in
  * lower case; (`s10-`) a `/compact` of Claude Code 2.1.346 running, and once an
- * Esc interrupted it. Named `<case>-<step>`: `-0` after the launch, `-1` after the
+ * Esc interrupted it; (`s11-`) the folder's trust of Claude Code 2.1.353, whose header
+ * and question are no longer 2.1.332's. Named `<case>-<step>`: `-0` after the launch, `-1` after the
  * first keys, and so on; the temporary paths in them differ per capture.
  */
 const SCREENS = fileURLToPath(new URL('../fixtures/screens/', import.meta.url));
@@ -158,6 +159,7 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   // prompt opens, and the box once `/help`'s closed.
   's9-apikey-0': UNNAMED,
   's9-trust-0': TRUST,
+  's11-trust-0': TRUST,
   's9-help-launch': panel('help'),
   's9-help-closed': INPUT_BOX,
   's9-model-launch': panel('model'),
@@ -246,6 +248,46 @@ describe("the Claude Code driver's reading of the screen", () => {
     ['s6-default-idle-draft', INPUT_BOX],
   ])('reads %s the same in a terminal 60 columns wide, its sentences wrapped', (name, reading) => {
     expect(readScreen(narrowed(screen(name), 60))).toEqual(reading);
+  });
+
+  describe("the folder's trust is named by its choice, not by the agent's header or question", () => {
+    const trust = () => screen('s11-trust-0');
+    const rewritten = (from: string, to: string) => {
+      expect(trust()).toContain(from);
+      return trust().replace(from, to);
+    };
+
+    it('reads the header and the question of 2.1.332 and of 2.1.353 alike', () => {
+      expect(readScreen(screen('s1-trust-0'))).toEqual(TRUST);
+      expect(readScreen(trust())).toEqual(TRUST);
+    });
+
+    it('reads it with the header gone, or the question rewritten', () => {
+      expect(readScreen(rewritten('Trust this folder?', ''))).toEqual(TRUST);
+      expect(
+        readScreen(
+          rewritten('Files here can run code without asking.', 'Only go on if you know it.'),
+        ),
+      ).toEqual(TRUST);
+    });
+
+    it.each([
+      ['Yes, I trust this folder', 'Yes, trust this workspace'],
+      ['Yes, I trust this folder', '1. Yes, I trust the files in this directory'],
+    ])('reads it when the choice is worded %s → %s', (from, to) => {
+      expect(readScreen(rewritten(from, to))).toEqual(TRUST);
+    });
+
+    it('names no dialog, and guesses none, when its choice says nothing of trust', () => {
+      expect(
+        readScreen(rewritten('Yes, I trust this folder', 'Yes, let Claude work here')),
+      ).toEqual(UNNAMED);
+    });
+
+    it('takes no other dialog for it', () => {
+      expect(readScreen(screen('s1-bypass-0'))).toEqual(BYPASS);
+      expect(readScreen(screen('s1-apikey-0'))).toEqual(UNNAMED);
+    });
   });
 
   it('tells nothing of a blank screen: the agent has drawn nothing yet', () => {

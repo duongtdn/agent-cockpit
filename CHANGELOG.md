@@ -6,7 +6,16 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- The folder's trust dialog of Claude Code 2.1.353 is named again: a session
+  waiting on it reports `pending: [{ kind: 'terminal', dialog: 'trust-folder' }]`
+  and, when the person declines it, ends `declined` with `dialog: 'trust-folder'`.
+  2.1.353 reworded the dialog's header and question, and the driver, which took
+  them for the dialog's name, read it as a dialog with no name (the session
+  waited and could be answered all the same). The driver now names it by its
+  choice (an option that trusts a folder), and, where that is reworded too,
+  reports a dialog with no name and never another one.
 
 ## 0.5.0 - 2026-12-18
 
