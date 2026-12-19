@@ -19,6 +19,25 @@ may break.
   dialog whose choice is worded in a way the driver does not know is a
   dialog with no name, never another one.
 
+- A prompt a person typed with an image attached, whose text reads like the
+  agent's interruption marker, is no longer taken for an interruption: only
+  the agent's own entry is.
+- The agent's interruption, the end of a local command (`/clear`, `/context`,
+  `/compact`, an unknown command) and the prompt of a turn it began for a
+  background task are read by the fields of the entries it records, with the
+  words it uses today as the other sign, so that a session still ends its
+  turn, a launch command its wait, and a task's notification its turn when
+  the agent rewords one of them. A command's own name row is never taken for
+  its end.
+- A panel a local command opens (`/help`, `/status`, `/cost`, `/config`,
+  `/model`) is recognized by the frame the agent draws it under as well as by
+  its words: one whose words changed is a panel with no name, the session
+  `waiting` on it at once and `idle` when it closes, where it used to wait
+  5 seconds as a screen the driver did not know. The agent's version is read
+  from the first three-number token of the first line `claude --version`
+  prints (`Claude Code 2.1.354`, `v2.1.353`), not only a line that begins with
+  it.
+
 ## 0.5.1 - 2026-12-19
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.353.

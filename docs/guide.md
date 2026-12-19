@@ -401,10 +401,11 @@ shows before it takes a first prompt (`trust-folder`,
 `bypass-permissions`, `onboarding`, `login`), a dialog it shows that the
 driver has no name for, or a panel a launch prompt opened (`/help`,
 `/cost`, `/status`, `/config`, `/model`, or one the driver has no name
-for, shown 5 seconds after the agent started). The
+for, told by the frame the agent draws it under, or, for a screen it does not
+know, shown 5 seconds after the agent started). The
 person answers it in the mounted terminal, and the session goes on. A
-named panel's close makes the session `idle`; one the driver has no name
-for leaves it `waiting` until the agent's next hook or transcript entry,
+panel's close makes the session `idle`; a screen the driver does not
+know, or a dialog of no name, leaves it `waiting` until the agent's next hook or transcript entry,
 never guessed `idle` from the input box alone. A
 person who leaves a start-up dialog ("No", or Esc) ends the session
 `declined`, with its `dialog`: the app tells them what the next launch will

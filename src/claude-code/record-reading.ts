@@ -6,7 +6,8 @@ import type {
   RecordReading,
   RecordReadOptions,
 } from '../server/driver.js';
-import { AGENTS_OWN_PROMPT, taskStartedBy } from './background-tasks.js';
+import { WORDING } from './agent-wording.js';
+import { beganByTheAgent, taskStartedBy } from './background-tasks.js';
 import { findTranscript, type TranscriptLookup } from './conversations.js';
 import { turnErrorKind } from './hook-payloads.js';
 import { toolSummary } from './tool-summary.js';
@@ -129,7 +130,7 @@ function factsOfEntry(
 /** A prompt taken, as `UserPromptSubmit` tells it: its text, its turn, and whether the agent began it. */
 function promptTaken(entry: Record<string, unknown> & { readonly promptId: string }): DriverEvent {
   const prompt = promptText(entry);
-  if (prompt?.startsWith(AGENTS_OWN_PROMPT) === true) {
+  if (beganByTheAgent(entry, prompt)) {
     return { type: 'prompt-taken', turn: entry.promptId, byAgent: true };
   }
   return {
@@ -233,7 +234,7 @@ function ended(
  * own `Error: …` does not hold.
  */
 function errorOf(text: string | undefined, result: unknown): string | undefined {
-  const prefix = 'Error: ';
+  const { prefix } = WORDING.errorPrefix.words;
   if (typeof result !== 'string' || !result.startsWith(prefix)) return text;
   const given = result.slice(prefix.length);
   return given !== '' && text?.startsWith(`${given}\n\n`) === true ? given : text;

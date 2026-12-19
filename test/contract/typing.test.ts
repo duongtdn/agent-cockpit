@@ -9,6 +9,7 @@ import type { AgentSession } from '../support/agent-session.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type Turn, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
+import { recordScreen } from '../support/screen-recording.ts';
 import {
   type ContractCockpit,
   type ContractCockpitOptions,
@@ -135,6 +136,7 @@ it('103 — Typed over a long draft, the cursor lines up, or a line wrapped onto
   await typeDraft(session, draft);
   await pressEach(session, 'Up', 10);
   await pressEach(session, 'Left', 3);
+  recordScreen('box-tall-0', await session.screen());
   const tall = await typed(cockpit, session, 'a prompt over a tall draft');
   const tallDraft = await submitBox(cockpit, session);
 
@@ -186,6 +188,7 @@ it('105 — An entry recalled from the history (History n/m) is not typed over: 
 
   await session.press('Up');
   await eventually(async () => expect((await boxOf(session))?.recalled).toBe(true));
+  recordScreen('box-recalled-0', await session.screen());
   const refused = await typed(cockpit, session, 'a prompt');
 
   expect(refused).toEqual({ outcome: 'no-input-box', writes: [], prompts: [] });
@@ -223,6 +226,7 @@ it('107 — Typed over a draft in shell mode: the prompt reaches UserPromptSubmi
   await session.type('!');
   await eventually(async () => expect((await boxOf(session))?.sign).toBe('!'));
   await typeDraft(session, 'echo shell-draft');
+  recordScreen('box-shell-0', await session.screen());
   const sent = await typed(cockpit, session, 'echo typed-into-shell-mode');
 
   expect(sent.outcome).toBe('taken');

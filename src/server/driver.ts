@@ -852,9 +852,9 @@ export type ScreenReading =
     }
   | {
       /**
-       * A screen the driver does not know: no input box, and no dialog or
-       * panel it can name; a panel it has no words for, or a screen half
-       * drawn.
+       * A screen the driver does not know: no input box, and no panel or
+       * dialog it can tell; a dialog it has no words or choice list for, or
+       * a screen half drawn.
        */
       readonly shows: 'unknown';
     }

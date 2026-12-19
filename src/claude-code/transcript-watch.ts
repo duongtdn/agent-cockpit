@@ -1,5 +1,6 @@
 import { open, stat } from 'node:fs/promises';
 import type { DriverEvent, RecordSpan } from '../server/driver.js';
+import { WORDING } from './agent-wording.js';
 import { notifiedTask } from './background-tasks.js';
 import { type TranscriptLookup, transcriptSearch } from './conversations.js';
 
@@ -11,34 +12,11 @@ import { type TranscriptLookup, transcriptSearch } from './conversations.js';
  */
 export const TRANSCRIPT_POLL_MS = 250;
 
-/**
- * What Claude Code writes into a conversation when a person interrupts a
- * turn, which no hook reports: while the agent writes, or while a tool call
- * is open.
- */
-const INTERRUPTION_MARKERS: ReadonlySet<unknown> = new Set([
-  '[Request interrupted by user]',
-  '[Request interrupted by user for tool use]',
-]);
-
-/**
- * How Claude Code begins the entries it writes once a local command (one
- * run with no turn and no hook: `/clear`, `/context`, `/compact`) has run:
- * the caveat that opens its record, then its output or its error (a
- * `/compact` interrupted over an empty input box writes none of them from
- * 2.1.346, the caveat alone before it).
- */
-const COMMAND_END_TAGS: readonly { readonly tag: string; readonly entry: CommandEntry }[] = [
-  { tag: '<local-command-caveat>', entry: 'caveat' },
-  { tag: '<local-command-stdout>', entry: 'result' },
-  { tag: '<local-command-stderr>', entry: 'result' },
-];
-
 /** Which of a local command's entries an entry is. */
 type CommandEntry = Extract<DriverEvent, { type: 'command-done' }>['entry'];
 
-/** How Claude Code begins the entry it writes for a command it does not know. */
-const UNKNOWN_COMMAND = 'Unknown command: ';
+const { stem } = WORDING.interruption.words;
+const { caveat, stdout, stderr, name, unknown } = WORDING.localCommand.words;
 
 const LINE_END = 0x0a;
 
@@ -400,51 +378,130 @@ function parsed(line: string): unknown {
 }
 
 /**
- * Tells an interruption marker: an entry of the agent's own, a `user`
- * message of text blocks — a person's prompt is a plain text, whatever it
- * says.
+ * Tells an interruption marker by the entry's own fields: a `user` entry
+ * the agent's harness wrote (`rowSource: "harness"`), not a person's prompt
+ * (no `promptSource`), not a meta row (the caveat of a local command is
+ * one), whose content is a list of text blocks only. Whatever the text says.
+ *
+ * @param entry - An entry of a transcript, parsed.
+ * @returns `true` when its fields are a marker's.
+ */
+export function interruptedByFields(entry: unknown): boolean {
+  if (!isRecord(entry) || entry.type !== 'user' || entry.promptSource !== undefined) return false;
+  if (entry.rowSource !== 'harness' || entry.isMeta === true || !isRecord(entry.message)) {
+    return false;
+  }
+  const { content } = entry.message;
+  return (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every((block) => isRecord(block) && block.type === 'text')
+  );
+}
+
+/**
+ * Tells an interruption marker by its words: a `user` entry that is no
+ * person's prompt, whose list content has a text block that starts as the
+ * agent's markers do (so a new ending of the marker reads too).
+ *
+ * @param entry - An entry of a transcript, parsed.
+ * @returns `true` when a text of its content opens as a marker.
+ */
+export function interruptedByWords(entry: unknown): boolean {
+  if (!isRecord(entry) || entry.type !== 'user' || entry.promptSource !== undefined) return false;
+  if (!isRecord(entry.message)) return false;
+  const { content } = entry.message;
+  return (
+    Array.isArray(content) &&
+    content.some((block) => isRecord(block) && block.type === 'text' && isOpening(block.text, stem))
+  );
+}
+
+/**
+ * Tells an interruption marker, which no hook reports: either its fields
+ * or its words say it, each enough alone, so that a reworded marker or a
+ * changed field still reads. A person's prompt, whatever it says, never is.
  *
  * @param entry - An entry of a transcript, parsed.
  * @returns `true` when it marks a turn the person interrupted.
  */
 export function isInterruption(entry: unknown): boolean {
-  if (!isRecord(entry) || entry.type !== 'user' || !isRecord(entry.message)) return false;
-  const { content } = entry.message;
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (block) => isRecord(block) && block.type === 'text' && INTERRUPTION_MARKERS.has(block.text),
-    )
-  );
+  return interruptedByFields(entry) || interruptedByWords(entry);
 }
 
 /**
  * Tells which of the entries Claude Code writes once a local command has
- * run this one is: a `user` or `system` entry of its own (a person's
- * prompt carries `promptSource`) whose text begins with the caveat's, the
- * output's or the error's tag, or the entry of an unknown command (its
- * result).
+ * run this one is, by its fields or by its words, either enough: the
+ * caveat that opens its record, or its output, its error, or the entry of
+ * an unknown command (the results). A person's prompt (`promptSource`) is
+ * none, nor is the row that names the command (it can be written before
+ * the caveat, and the command has not ended then), nor a compaction's
+ * summary.
  *
  * @param entry - An entry of a transcript, parsed.
  * @returns Which, or `undefined` for an entry that records no local command's end.
  */
 export function commandEntryOf(entry: unknown): CommandEntry | undefined {
   if (!isRecord(entry) || entry.promptSource !== undefined) return undefined;
-  if (entry.type === 'system' && typeof entry.content === 'string') {
-    const { content } = entry;
-    if (entry.subtype === 'informational') {
-      return content.startsWith(UNKNOWN_COMMAND) ? 'result' : undefined;
-    }
-    return entry.subtype === 'local_command' ? commandEntryTagged(content) : undefined;
-  }
-  if (entry.type !== 'user' || !isRecord(entry.message)) return undefined;
-  const { content } = entry.message;
-  return typeof content === 'string' ? commandEntryTagged(content) : undefined;
+  if (isCaveat(entry)) return 'caveat';
+  return isResult(entry) ? 'result' : undefined;
 }
 
-/** Which command entry a text's opening tag makes it; `undefined` when it opens with none. */
-function commandEntryTagged(text: string): CommandEntry | undefined {
-  return COMMAND_END_TAGS.find(({ tag }) => text.startsWith(tag))?.entry;
+/** The text an entry holds as a string: a `user` entry's content, a `system` entry's. */
+function stringContentOf(entry: Record<string, unknown>): string | undefined {
+  const content =
+    entry.type === 'system'
+      ? entry.content
+      : isRecord(entry.message)
+        ? entry.message.content
+        : undefined;
+  return typeof content === 'string' ? content : undefined;
+}
+
+/** Whether the entry is a command's own, by the kind of rows the agent writes for one: a `user` entry, or a `system` entry of a local command. */
+function isCommandRow(entry: Record<string, unknown>): boolean {
+  return entry.type === 'user' || (entry.type === 'system' && entry.subtype === 'local_command');
+}
+
+function isCaveat(entry: Record<string, unknown>): boolean {
+  const content = stringContentOf(entry);
+  if (content === undefined) return false;
+  const byFields = entry.type === 'user' && entry.rowSource === 'harness' && entry.isMeta === true;
+  return byFields || (isCommandRow(entry) && isOpening(content, caveat));
+}
+
+function isResult(entry: Record<string, unknown>): boolean {
+  const content = stringContentOf(entry);
+  if (entry.type === 'system' && entry.subtype === 'informational')
+    return isOpening(content, unknown);
+  return isResultByFields(entry, content) || (isCommandRow(entry) && isResultByWords(content));
+}
+
+/**
+ * The output rows by their fields: a `system` `local_command` row, or a
+ * `user` row of the local kind that is neither a meta row nor a
+ * compaction's summary. The row that names the command is neither: the
+ * agent can write it before the caveat, when the command has not ended.
+ */
+function isResultByFields(entry: Record<string, unknown>, content: string | undefined): boolean {
+  if (isOpening(content, name)) return false;
+  if (entry.type === 'system') return entry.subtype === 'local_command';
+  return (
+    entry.type === 'user' &&
+    entry.rowSource === 'local' &&
+    entry.isMeta !== true &&
+    entry.isCompactSummary !== true &&
+    content !== undefined
+  );
+}
+
+function isResultByWords(content: string | undefined): boolean {
+  return [stdout, stderr].some((tag) => isOpening(content, tag));
+}
+
+/** Tells a text that opens with some words. */
+function isOpening(text: unknown, words: string): boolean {
+  return typeof text === 'string' && text.startsWith(words);
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

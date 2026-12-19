@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -91,6 +91,38 @@ describe('the corpus of saved screens, each with the version of the agent that d
     expect(versionOf('s10-compact-interrupted-instructions')).toBe('2.1.346');
     expect(versionOf('s1-trust-0')).toBe('2.1.332');
     expect(() => versionOf('nope-0')).toThrow(/nope-0/);
+  });
+});
+
+describe('the corpus of another folder', () => {
+  const folders: string[] = [];
+  const folder = () => {
+    const made = mkdtempSync(join(tmpdir(), 'corpus-'));
+    folders.push(made);
+    return made;
+  };
+
+  afterEach(() => {
+    for (const made of folders.splice(0)) rmSync(made, { recursive: true, force: true });
+  });
+
+  it('reads that folder’s manifest, not the saved screens’', () => {
+    const into = folder();
+    writeFileSync(join(into, 'a1-first.txt'), 'one');
+    writeFileSync(join(into, 'b2-second.txt'), 'two');
+    writeFileSync(join(into, 'versions.json'), '{"a1":"2.1.360","b2":"2.1.361"}');
+
+    expect(corpus(into)).toEqual([
+      { name: 'a1-first', version: '2.1.360', text: 'one' },
+      { name: 'b2-second', version: '2.1.361', text: 'two' },
+    ]);
+  });
+
+  it('refuses a folder with no manifest, naming the folder', () => {
+    const into = folder();
+    writeFileSync(join(into, 'a1-first.txt'), 'one');
+
+    expect(() => corpus(into)).toThrow(into);
   });
 });
 

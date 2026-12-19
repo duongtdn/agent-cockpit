@@ -20,6 +20,7 @@ import type {
 } from '../server/driver.js';
 import type { OneShotUsage } from '../server/one-shot.js';
 import { CockpitError } from '../shared/cockpit-error.js';
+import { WORDING } from './agent-wording.js';
 import { AGENT_COMMAND, agentEnvironment, MAX_ARGUMENT_BYTES } from './launching.js';
 
 /** The file of a call's folder that holds its system prompt. */
@@ -204,7 +205,7 @@ function failureOf(printed: PrintedResult, call: OneShotCall): CockpitError {
     if (status === 401) return notLoggedIn();
     return new CockpitError('api-error', `The model's API answered ${status}.`, { status, detail });
   }
-  if (detail.startsWith('Not logged in')) return notLoggedIn();
+  if (detail.startsWith(WORDING.notLoggedIn.words.text)) return notLoggedIn();
   if (printed.terminal_reason === 'api_error') {
     return new CockpitError('api-error', 'The request to the model’s API failed.', { detail });
   }

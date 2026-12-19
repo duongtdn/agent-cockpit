@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/cockpit-real-agent-SAMPLE/work
+
+
+❯ first entry
+
+● An answer so the history has an entry.
+
+✻ Churned for 0s · done 10:15 PM
+
+
+
+
+
+
+
+
+
+
+                                                                                                 ctrl+g to edit in Vim
+─── ↑ 9 more ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+  tall line 10
+  tall line 11
+  tall line 12
+  tall line 13
+  tall line 14
+  tall line 15
+  tall line 16
+  tall line 17
+  tall line 18
+  tall line 19
+  tall line 20
+  tall line 21
+  tall line 22
+  tall line 23
+  tall line 24
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on

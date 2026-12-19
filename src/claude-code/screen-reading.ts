@@ -1,5 +1,6 @@
 import type { InputBox, ScreenReading, ScreenStateSigns } from '../server/driver.js';
 import type { StartupDialog } from '../shared/session.js';
+import { WORDING } from './agent-wording.js';
 
 /**
  * What names a start-up dialog, from the words of its choice rows alone
@@ -28,14 +29,13 @@ const DIALOG_NAMES: readonly {
   },
 ];
 
-/** An option of a dialog that answers it: `Yes, …` or `No, …`, what it says after. */
-const YES_OR_NO = /^(?:yes|no)\b(.*)$/iu;
-const TRUST_WORD = /\btrust/iu;
-const FOLDER_WORD = /\b(?:folder|workspace|directory|project)\b/iu;
-const ACCEPT_WORD = /\baccept\b/iu;
-const ACCOUNT_WORD = /\baccount\b/iu;
-const DARK_WORD = /\bdark\b/iu;
-const LIGHT_WORD = /\blight\b/iu;
+const { answer: YES_OR_NO, trust: TRUST_WORD, folder: FOLDER_WORD } = WORDING.trustChoice.words;
+const {
+  accept: ACCEPT_WORD,
+  account: ACCOUNT_WORD,
+  dark: DARK_WORD,
+  light: LIGHT_WORD,
+} = WORDING.otherDialogChoices.words;
 
 /** Tells an option that trusts a folder. */
 function offersToTrustAFolder(option: string): boolean {
@@ -64,14 +64,7 @@ function offersToAccept(option: string): boolean {
 const DIALOG_ANCHORS: readonly {
   readonly words: readonly string[];
   readonly dialog?: StartupDialog;
-}[] = [
-  { words: ['running in Bypass Permissions mode', 'Yes, I accept'] },
-  { words: ['Select login method:'] },
-  { words: ['Choose the text style that looks best with your terminal'] },
-  { words: ['Security notes:', 'Press Enter to continue'], dialog: 'onboarding' },
-  { words: ['Enter to confirm · Esc to cancel'] },
-  { words: ['Esc to close'] },
-];
+}[] = WORDING.dialogAnchors.words;
 
 /** The choice's marker row: the selected option, `❯` indented and followed by a word. */
 const MARKER_ROW = /^( +)❯[\u00a0 ](\S.*)$/u;
@@ -130,20 +123,23 @@ function nameOf(words: readonly string[]): StartupDialog | undefined {
  * and `/config` open the same tabbed panel, each on its own tab, named here
  * by the tab shown.
  */
-const PANELS: readonly { readonly panel: string; readonly words: readonly string[] }[] = [
-  { panel: 'help', words: ['Help General Commands Custom commands', 'Esc to close'] },
-  { panel: 'cost', words: ['Settings Status Config Usage Stats', 'Estimated cost:'] },
-  { panel: 'status', words: ['Settings Status Config Usage Stats', 'Session ID:'] },
-  { panel: 'config', words: ['Settings Status Config Usage Stats', '⌕'] },
-  { panel: 'model', words: ['Select model', 'Enter to save · Esc to cancel'] },
-];
+const PANELS: readonly { readonly panel: string; readonly words: readonly string[] }[] =
+  WORDING.panels.words;
+
+/**
+ * The row a panel is drawn under: `▔`, ten or more, alone at column 0.
+ * The agent's panel component draws it and its conversation does not (its
+ * text is indented under `●`), so a screen with the row is a panel whatever
+ * its words say.
+ */
+const PANEL_FRAME = WORDING.panelFrame.words.row;
 
 /**
  * The footer's hint while the agent works on a turn or a compaction: drawn
  * over an empty box only; over a draft the footer is the mode's hint
  * alone, as when the agent is idle.
  */
-const WORKING_HINT = 'esc to interrupt';
+const WORKING_HINT = WORDING.workingHint.words.footer;
 
 /**
  * The spinner's row, which Claude Code draws above the input box while it
@@ -157,7 +153,7 @@ const WORKING_HINT = 'esc to interrupt';
  * done, has no `…` (`✻ Worked for 4s · done 9:55 AM`). Any other sign
  * reads as the spinner's: a busy agent is never taken for a ready one.
  */
-const SPINNER_ROW = /^[^\s●❯!] \S[^…]*…/u;
+const SPINNER_ROW = WORDING.spinnerRow.words.row;
 
 /**
  * Reads Claude Code's screen for where to type and what waits for a person:
@@ -168,8 +164,9 @@ const SPINNER_ROW = /^[^\s●❯!] \S[^…]*…/u;
  * The order is the screen's own: a dialog that waits for the box, drawn
  * over it, is read first; then the input box (a dialog is drawn in its
  * place, and the conversation above it may quote any dialog's or panel's
- * words); then a panel, by its words, which the choice list of a panel
- * would otherwise pass for a dialog's; then a start-up dialog by the
+ * words); then a panel, by its words, or by the frame it is drawn under
+ * when no words name it (a panel with no name), which the choice list of a
+ * panel would otherwise pass for a dialog's; then a start-up dialog by the
  * structure of its choice ({@link choiceOf}), named by the words of its
  * rows alone; then the words that keep a dialog recognized where no choice
  * is drawn as expected ({@link DIALOG_ANCHORS}). The box is free unless the
@@ -188,6 +185,7 @@ export function readScreen(text: string): ScreenReading {
   const shows = (word: string) => words.includes(matchedForm(word));
   const panel = PANELS.find((known) => known.words.every(shows));
   if (panel) return { shows: 'panel', panel: panel.panel };
+  if (rows.some((row) => PANEL_FRAME.test(row))) return { shows: 'panel', panel: 'unnamed' };
   const choice = choiceOf(rows);
   if (choice) return dialogNamed(nameOf(choice));
   const anchor = DIALOG_ANCHORS.find((known) => known.words.every(shows));
@@ -242,10 +240,7 @@ export const SCREEN_STATE_SIGNS: ScreenStateSigns = {
  * it (a permission), or not drawn at all until then (a question or a plan,
  * a suggestion).
  */
-const WAITS_FOR_THE_BOX = [
-  'send or clear your message to answer',
-  'it shows once you send or clear what you',
-] as const;
+const WAITS_FOR_THE_BOX: readonly string[] = WORDING.waitsForTheBox.words;
 
 /**
  * Tells a dialog that waits for Claude Code's input box, drawn over it or
@@ -372,6 +367,11 @@ const RULE = /^─{3,}(?: [^─]+ ─+)*$/;
  */
 const SIGNED_ROW = /^([❯!])(?:[\u00a0 ]|$)/;
 
+const { above, below, hidden, history } = WORDING.inputBox.words;
+const HIDDEN_ABOVE = new RegExp(`─ ${above} (\\d+) ${hidden} ─`);
+const HIDDEN_BELOW = new RegExp(`─ ${below} (\\d+) ${hidden} ─`);
+const HISTORY_LABEL = new RegExp(`─ ${history} \\d+/\\d+ ─`);
+
 /** What starts every other row: the sign's column, blank. */
 const SIGN_COLUMN = '  ';
 
@@ -394,7 +394,7 @@ function readBoxRows(rows: readonly string[]): InputBoxView | undefined {
   if (opening === undefined || closing === undefined || closing === opening + 1) return undefined;
   const top = rows[opening] ?? '';
   const bottom = rows[closing] ?? '';
-  const hiddenAbove = hiddenIn(top, '↑');
+  const hiddenAbove = hiddenIn(top, above);
   const body = rows.slice(opening + 1, closing);
   const [first = '', ...others] = body;
   const sign = SIGNED_ROW.exec(first)?.[1] as '❯' | '!' | undefined;
@@ -406,8 +406,8 @@ function readBoxRows(rows: readonly string[]): InputBoxView | undefined {
     firstRow: opening + 1,
     lastRow: closing - 1,
     hiddenAbove,
-    hiddenBelow: hiddenIn(bottom, '↓'),
-    recalled: /─ History \d+\/\d+ ─/.test(top),
+    hiddenBelow: hiddenIn(bottom, below),
+    recalled: HISTORY_LABEL.test(top),
   };
 }
 
@@ -415,8 +415,8 @@ function isIndented(row: string): boolean {
   return row === '' || row.startsWith(SIGN_COLUMN);
 }
 
-function hiddenIn(rule: string, arrow: '↑' | '↓'): number {
-  const count = new RegExp(`─ ${arrow} (\\d+) more ─`).exec(rule)?.[1];
+function hiddenIn(rule: string, arrow: string): number {
+  const count = (arrow === above ? HIDDEN_ABOVE : HIDDEN_BELOW).exec(rule)?.[1];
   return count === undefined ? 0 : Number(count);
 }
 

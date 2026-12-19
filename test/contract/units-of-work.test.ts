@@ -9,7 +9,9 @@ import type { AgentSession } from '../support/agent-session.ts';
 import { eventually } from '../support/eventually.ts';
 import { heldTurn, TEXT_WRITTEN, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
+import { recordScreen } from '../support/screen-recording.ts';
 import { findTranscript } from '../support/transcript-files.ts';
+import { recordTranscript } from '../support/transcript-recording.ts';
 import {
   type ContractCockpit,
   type HookPayload,
@@ -475,7 +477,12 @@ it('119 — A permission dialog drawn while a send types (a turn the agent began
   );
   writeFileSync(release, '');
   const refused = await sending;
-  await eventually(async () => expect(await session.screen()).toContain('Do you want'));
+  const overTheDraft = await eventually(async () => {
+    const shown = await session.screen();
+    expect(shown).toContain('Do you want');
+    return shown;
+  });
+  recordScreen('dialog-over-draft-0', overTheDraft);
   // What was typed of the prompt cleared from the box, the dialog no longer waits for it.
   await eventually(async () =>
     expect(await session.screen()).not.toContain('Send or clear your message to answer'),
@@ -494,6 +501,7 @@ it('119 — A permission dialog drawn while a send types (a turn the agent began
     .map((request) => request.body as HookPayload)
     .filter((hook) => hook.hook_event_name === 'UserPromptSubmit')
     .map((hook) => String(hook.prompt));
+  recordTranscript('task-notification-shell', session, cockpit.root);
   expect(prompts.at(-1)).toContain('<task-notification>');
   expect(prompts).not.toContain(LONG_PROMPT);
   expect(prompts.filter((prompt) => prompt.startsWith('w0 '))).toEqual([]);

@@ -6,6 +6,7 @@ import type { AgentSession } from '../support/agent-session.ts';
 import { eventually as untilItHolds } from '../support/eventually.ts';
 import { heldTurn, streamingTurn, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
+import { recordScreen } from '../support/screen-recording.ts';
 import {
   BYPASS_ACCEPTED,
   type ContractCockpit,
@@ -147,8 +148,10 @@ for (const mode of ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as co
     const turnHeld = await cockpit.api.heldRequest();
     const session = cockpit.terminal(SAID_KEY);
     const busy = await settled(eventually, session, '', withHint);
+    if (mode === 'default') recordScreen('working-turn-0', await session.screen());
     await session.type(DRAFT);
     const busyOverDraft = await settled(eventually, session, DRAFT, any);
+    if (mode === 'default') recordScreen('working-draft-0', await session.screen());
     const turnEnds = cockpit.timeline.length;
     turnHeld.release();
     await sessionAfter(cockpit, 'idle', turnEnds);

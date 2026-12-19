@@ -1,14 +1,8 @@
 import { realpath, stat } from 'node:fs/promises';
 import type { AgentFailure, AgentVersion, TestedRange } from '../server/agent-status.js';
+import { WORDING } from './agent-wording.js';
 import { runBounded } from './bounded-run.js';
 import { AGENT_COMMAND, findProgram } from './launching.js';
-
-/**
- * A version as Claude Code prints it, first on its `--version` line: three
- * numbers, and maybe a suffix of a pre-release or a build (`-beta`,
- * `+local`), as semantic versioning writes them.
- */
-const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*[0-9A-Za-z])?(?=\s|$)/;
 
 /**
  * How long `claude --version` may take before the agent counts as one that
@@ -95,12 +89,16 @@ async function askVersion(
 
 /**
  * Reads the version in what `claude --version` printed
- * (`2.1.332 (Claude Code)`, or a build's `2.1.340-beta (Claude Code)`).
+ * (`2.1.332 (Claude Code)`, or a build's `2.1.340-beta (Claude Code)`): the
+ * first token of three numbers (a `v` before it is not part of it, a suffix
+ * is) on the first line that is not blank, so that a reworded line still
+ * gives it and a warning after it does not.
  *
- * @returns The version, its suffix kept; `undefined` when the text holds none.
+ * @returns The version, its suffix kept; `undefined` when that line holds none.
  */
 export function parseVersion(printed: string): string | undefined {
-  return VERSION.exec(printed.trim())?.[0];
+  const line = printed.split('\n').find((one) => one.trim() !== '') ?? '';
+  return WORDING.versionToken.words.token.exec(line)?.[1];
 }
 
 /**

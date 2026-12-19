@@ -12,6 +12,7 @@ import {
   turn,
 } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
+import { recordTranscript } from '../support/transcript-recording.ts';
 import {
   type ContractCockpit,
   type HookPayload,
@@ -117,6 +118,7 @@ it('130 — cockpit.interrupt on a session whose reply streams: one Esc, the tra
   const interrupted = await cockpit.interrupt(SAID_KEY);
   const pressed = cockpit.keysSent().slice(keysBefore);
   const markers = markersIn(session);
+  recordTranscript('interrupts', session, cockpit.root);
   const next = await sentAndAnswered(cockpit, NEXT_PROMPT);
 
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });

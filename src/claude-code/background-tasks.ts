@@ -1,7 +1,38 @@
 import type { BackgroundTask } from '../shared/session.js';
+import { WORDING } from './agent-wording.js';
 
-/** What begins the prompt of a turn the agent began itself: a background task's notification. */
-export const AGENTS_OWN_PROMPT = '<task-notification>';
+const { opening, taskId, result, originKind, turnOrigin } = WORDING.agentsOwnPrompt.words;
+
+/**
+ * Tells the prompt of a turn the agent began itself, a background task's
+ * notification, by its text alone: it opens with the notification's tag,
+ * whatever attribute the tag carries. The hook's payload holds nothing else
+ * of the prompt to read.
+ *
+ * @param text - A prompt's text.
+ */
+export function opensAsAgentsOwnPrompt(text: string): boolean {
+  return text.startsWith(opening);
+}
+
+/**
+ * Tells a prompt's entry in a record that the agent began its turn
+ * itself: the entry says where the turn came from (`origin.kind`, or
+ * `turnOrigin`), and the text that opens as a notification is the other
+ * sign. The entry's `promptSource` alone is not read: it may name other
+ * prompts the agent starts.
+ *
+ * @param entry - The record's entry.
+ * @param text - The prompt's text, when it has one.
+ */
+export function beganByTheAgent(entry: Record<string, unknown>, text: string | undefined): boolean {
+  const kind = isRecord(entry.origin) ? entry.origin.kind : undefined;
+  return (
+    kind === originKind ||
+    entry.turnOrigin === turnOrigin ||
+    (text !== undefined && opensAsAgentsOwnPrompt(text))
+  );
+}
 
 /** The task a notification names, and its result: the task's last message. */
 export interface NotifiedTask {
@@ -19,10 +50,10 @@ export interface NotifiedTask {
  * @returns The task; `undefined` for a text that is no notification, or names no task.
  */
 export function notifiedTask(text: unknown): NotifiedTask | undefined {
-  if (typeof text !== 'string' || !text.startsWith(AGENTS_OWN_PROMPT)) return undefined;
-  const id = tagged(text, 'task-id');
+  if (typeof text !== 'string' || !opensAsAgentsOwnPrompt(text)) return undefined;
+  const id = tagged(text, taskId);
   if (id === undefined || id === '') return undefined;
-  const lastMessage = tagged(text, 'result');
+  const lastMessage = tagged(text, result);
   return lastMessage === undefined || lastMessage === '' ? { id } : { id, lastMessage };
 }
 

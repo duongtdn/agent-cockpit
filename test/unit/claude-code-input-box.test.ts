@@ -1,8 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import { isEmptyBox, readInputBoxView } from '../../src/claude-code/screen-reading.ts';
+import { corpus } from '../support/screen-corpus.ts';
 
 /**
  * Screens of Claude Code 2.1.332 with a draft or a mode in the input box,
@@ -124,6 +125,66 @@ describe('reading the input box while a prompt is typed', () => {
   it('gives the box’s text to the core as it reads it', () => {
     expect(readInputBox(screen('h3-background-task-draft-0-setup'))).toEqual({
       text: 'my draft\nsecond line',
+    });
+  });
+});
+
+describe('the saved screens of the input box, each with the version of the agent that drew it', () => {
+  const FAMILIES = [
+    'a1',
+    'a3',
+    'a6',
+    'b1',
+    'b4',
+    'c1',
+    'c3',
+    'c4',
+    'd1',
+    'e1',
+    'f1',
+    'g3',
+    'h1',
+    'h3',
+  ];
+  const INPUT_BOX = { shows: 'input-box' };
+  const READINGS: Record<string, unknown> = {
+    'f1-dialog-text-then-enter-0-dialog': { shows: 'unknown' },
+    'g3-100k-vietnamese-4-entered': { shows: 'nothing' },
+    'h1-background-task-empty-box-literal-1-downs': { shows: 'dialog' },
+  };
+  const names = readdirSync(SCREENS)
+    .filter((file) => file.endsWith('.txt'))
+    .map((file) => file.slice(0, -'.txt'.length));
+
+  it('holds the 17 screens in 14 families, all of Claude Code 2.1.332', () => {
+    const manifest = JSON.parse(readFileSync(`${SCREENS}versions.json`, 'utf8'));
+    const saved = corpus(SCREENS);
+
+    expect(Object.keys(manifest).sort()).toEqual([...FAMILIES].sort());
+    expect(saved.map(({ name }) => name)).toEqual(names);
+    expect(saved).toHaveLength(17);
+    expect([...new Set(saved.map(({ version }) => version))]).toEqual(['2.1.332']);
+  });
+
+  it.each(names)('reads %s (Claude Code 2.1.332)', (name) => {
+    const drawn = corpus(SCREENS).find((one) => one.name === name);
+
+    expect(drawn?.version).toBe('2.1.332');
+    expect(claudeCode().readScreen(screen(name))).toEqual(READINGS[name] ?? INPUT_BOX);
+  });
+
+  describe.each(['2.1.346', '2.1.353'])('the box of Claude Code %s', (version) => {
+    const boxOf = (name: string) =>
+      readInputBoxView(corpus().find((one) => one.name === `v${version}-${name}`)?.text ?? '');
+
+    it.each([
+      ['box-tall-0', { hiddenAbove: 9, hiddenBelow: 0 }],
+      ['box-recalled-0', { text: 'first entry', recalled: true }],
+      ['box-shell-0', { text: 'ls', sign: '!' }],
+      ['box-empty-0', { text: '', sign: '❯' }],
+      ['box-draft-0', { text: 'plain draft', recalled: false }],
+    ])('reads %s as the box is drawn', (name, view) => {
+      expect(boxOf(name)).toMatchObject(view);
     });
   });
 });

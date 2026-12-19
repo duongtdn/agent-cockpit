@@ -1,0 +1,34 @@
+
+∷ Unknown command: /nosuchcmd
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Settings  Status   Config   Usage   Stats
+
+  Version:                    2.1.351
+  Session name:               /rename to add a name
+  Session ID:                 9abfe2aa-912f-47ac-85b1-a69b237239a1
+  Session kind:               interactive
+  Peer address:               uds:/tmp/cockpit-real-agent-SAMPLE/tmp/cc-socks/1183662.sock
+  cwd:                        /tmp/cockpit-real-agent-SAMPLE/work
+  Auth token:                 none
+  API key:                    ANTHROPIC_API_KEY
+  Anthropic base URL:         http://127.0.0.1:41723
+
+  Model:                      haiku (claude-haiku-5-5) · claude-sonnet-5-5 in plan mode
+  Setting sources:            Command line arguments
+  Managed settings (remote):  not fetched — not available with a custom ANTHROPIC_BASE_URL
+  Organization policy:        not fetched with a custom ANTHROPIC_BASE_URL
+  Auto mode server:           Disabled
+  Features:                   some aren't available while CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set, such as
+                              /advisor, /artifact-diagramming, /design, /design-sync, /import, /skill-doctor:
+                              https://code.claude.com/docs/en/env-vars
+
+  System diagnostics
+  ⚠ Native installation exists but ~/.local/bin is not in your PATH. Run:
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+  ⚠ Running native installation but config install method is 'not set'
+    Run `claude install` to update configuration
+  ⚠ claude command at /tmp/cockpit-real-agent-SAMPLE/home/.local/bin/claude missing or broken
+    (/tmp/cockpit-real-agent-SAMPLE/home/.local/bin does not exist)
+    Run claude install to repair the installation.
+
+  ←/→ to switch · esc to close

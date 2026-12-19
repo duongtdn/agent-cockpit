@@ -3,11 +3,15 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { historyEntriesIn } from '../../src/claude-code/record-reading.ts';
 import {
+  commandEntryOf,
   createTranscriptReading,
   eventsIn,
+  interruptedByFields,
+  interruptedByWords,
   isInterruption,
 } from '../../src/claude-code/transcript-watch.ts';
 import type { DriverEvent, RecordSpan } from '../../src/server/driver.ts';
+import { courseAfter, type SessionCourse } from '../../src/server/sessions/session-states.ts';
 
 /** The conversation the tests' transcripts are read as. */
 const C = 'c1';
@@ -238,8 +242,8 @@ describe('the end of a command of the agent’s own, in a transcript', () => {
       { type: 'system', subtype: 'informational', content: 'Resuming the conversation.' },
     ],
     [
-      'an entry of the agent’s that quotes the tag inside',
-      { type: 'system', subtype: 'local_command', content: 'see <local-command-stdout>' },
+      'an entry that quotes the tag inside, in a text of no command’s',
+      { type: 'user', message: { role: 'user', content: 'see <local-command-stdout>' } },
     ],
   ])('is not read in %s', (_, entry) => {
     expect(read(Buffer.from(`${JSON.stringify(entry)}\n`)).events).toEqual([]);
@@ -523,5 +527,229 @@ describe('the record read for history, by the same entry rules', () => {
 
     expect(ownOfTheRecord(history)).toEqual(ownOfTheRecord(live));
     expect(ownOfTheRecord(live).length).toBeGreaterThan(0);
+  });
+});
+
+/** A `user` entry as the agent writes its own rows: the fields it gives, and a content. */
+function harness(content: unknown, fields: Record<string, unknown> = {}): object {
+  return {
+    type: 'user',
+    timestamp: '2026-11-26T10:00:00.000Z',
+    rowSource: 'harness',
+    message: { role: 'user', content },
+    ...fields,
+  };
+}
+
+const text = (words: string) => [{ type: 'text', text: words }];
+
+describe('an interruption, by the entry’s fields or by its words', () => {
+  it.each([
+    ['a text of no known marker', harness(text('[Turn stopped]'))],
+    ['the stream cut’s marker', harness(text('[Request interrupted by user]'))],
+    ['the tool use marker', harness(text('[Request interrupted by user for tool use]'))],
+  ])('tells a marker by its fields alone: %s', (_, entry) => {
+    expect(interruptedByFields(entry)).toBe(true);
+  });
+
+  it.each([
+    ['a typed prompt', harness(text('[Turn stopped]'), { promptSource: 'typed' })],
+    ['a meta row', harness(text('[Turn stopped]'), { isMeta: true })],
+    ['a row of the local kind', harness(text('[Turn stopped]'), { rowSource: 'local' })],
+    ['a row with no source', harness(text('[Turn stopped]'), { rowSource: undefined })],
+    ['an empty list', harness([])],
+    ['a string content', harness('[Turn stopped]')],
+    [
+      'a text beside a tool result',
+      harness([...text('x'), { type: 'tool_result', tool_use_id: 't' }]),
+    ],
+    [
+      'an answer of the agent',
+      { type: 'assistant', rowSource: 'harness', message: { content: text('x') } },
+    ],
+    ['what is no entry', 'user'],
+  ])('tells no marker by its fields in %s', (_, entry) => {
+    expect(interruptedByFields(entry)).toBe(false);
+  });
+
+  it.each([
+    ['the stream cut’s ending', userBlocks('[Request interrupted by user]')],
+    ['the tool use ending', userBlocks('[Request interrupted by user for tool use]')],
+    [
+      'an ending not known yet',
+      userBlocks('[Request interrupted by user for a reason not known yet]'),
+    ],
+  ])('tells a marker by its words alone: %s', (_, entry) => {
+    expect(interruptedByWords(entry)).toBe(true);
+  });
+
+  it.each([
+    ['a typed prompt', { ...userBlocks('[Request interrupted by user]'), promptSource: 'typed' }],
+    ['another text', userBlocks('[Turn stopped]')],
+    ['another case', userBlocks('[request interrupted by user]')],
+    [
+      'a string content',
+      { type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } },
+    ],
+    [
+      'an answer of the agent',
+      { type: 'assistant', message: { content: text('[Request interrupted by user]') } },
+    ],
+  ])('tells no marker by its words in %s', (_, entry) => {
+    expect(interruptedByWords(entry)).toBe(false);
+  });
+
+  it.each([
+    ['its fields only, reworded', harness(text('[Turn stopped]')), true],
+    ['its words only', userBlocks('[Request interrupted by user]'), true],
+    ['both', harness(text('[Request interrupted by user]')), true],
+    ['a harness row with a string content', harness('[Turn stopped]'), false],
+    ['a text with neither, no source', userBlocks('[Turn stopped]'), false],
+    [
+      'a typed prompt with an image that holds the marker text',
+      harness(text('[Request interrupted by user]'), { promptSource: 'typed' }),
+      false,
+    ],
+  ])('tells an interruption by either anchor, and a typed prompt by none: %s', (_, entry, told) => {
+    expect(isInterruption(entry)).toBe(told);
+  });
+
+  it('tells a harness row of any text as one, the risk the fields take', () => {
+    expect(isInterruption(harness(text('anything the agent writes')))).toBe(true);
+  });
+
+  it.each([
+    ['reworded, by its fields', harness(text('[Turn stopped]'))],
+    [
+      'ended in a way not known, by its words',
+      userBlocks('[Request interrupted by user for a reason]'),
+    ],
+  ])('tells interrupted for a marker, live: %s', (_, entry) => {
+    const written = Buffer.from(`${JSON.stringify(entry)}\n`);
+
+    expect(read(written).events).toEqual([
+      { type: 'interrupted', at: '2026-11-26T10:00:00.000Z', span: line(written, 0) },
+    ]);
+  });
+});
+
+describe('the entries of a local command, by their fields or by their words', () => {
+  const caveat = (content: unknown, fields: Record<string, unknown> = {}) =>
+    harness(content, { isMeta: true, ...fields });
+  const local = (content: unknown, fields: Record<string, unknown> = {}) =>
+    harness(content, { rowSource: 'local', ...fields });
+  const system = (subtype: string, content?: string) => ({ type: 'system', subtype, content });
+
+  it.each([
+    ['its fields, the words reworded', caveat('Run here, not by you.'), 'caveat'],
+    [
+      'its words, no field',
+      { type: 'user', message: { content: '<local-command-caveat>Run.' } },
+      'caveat',
+    ],
+    ['both', caveat('<local-command-caveat>Run.'), 'caveat'],
+    ['a meta row of a list content', caveat(text('Run here.')), undefined],
+    ['a meta row of the local kind, reworded', local('Run here.', { isMeta: true }), undefined],
+    ['a typed prompt', caveat('<local-command-caveat>Run.', { promptSource: 'typed' }), undefined],
+    [
+      'an answer of the agent',
+      { type: 'assistant', message: { content: text('<local-command-caveat>') } },
+      undefined,
+    ],
+  ] as const)('tells the caveat by %s', (_, entry, told) => {
+    expect(commandEntryOf(entry)).toBe(told);
+  });
+
+  it.each([
+    ['a system output row, reworded', system('local_command', 'Done.'), 'result'],
+    ['a system output row with no content', system('local_command'), 'result'],
+    ['a user output row of the local kind, reworded', local('Done.'), 'result'],
+    [
+      'a user output by its stdout tag',
+      { type: 'user', message: { content: '<local-command-stdout>ok' } },
+      'result',
+    ],
+    ['a system output by its stderr tag', system('other', '<local-command-stderr>no'), undefined],
+    [
+      'a user output by its stderr tag',
+      { type: 'user', message: { content: '<local-command-stderr>no' } },
+      'result',
+    ],
+  ] as const)('tells a result by %s', (_, entry, told) => {
+    expect(commandEntryOf(entry)).toBe(told);
+  });
+
+  it.each([
+    [
+      'a meta row of the local kind (the context’s listing)',
+      local('## Context Usage', { isMeta: true }),
+    ],
+    ['the summary of a compaction', local('Summary.', { isCompactSummary: true })],
+    [
+      'the name row of a user command',
+      local('<command-name>/clear</command-name>\n<command-args></command-args>'),
+    ],
+    [
+      'the name row of a system command',
+      system('local_command', '<command-name>/context</command-name>'),
+    ],
+    ['an output row of a list content', local(text('Done.'))],
+    ['an output row that carries a prompt source', local('Done.', { promptSource: 'typed' })],
+  ])('tells no result in %s', (_, entry) => {
+    expect(commandEntryOf(entry)).toBeUndefined();
+  });
+
+  it.each([
+    ['the entry of an unknown command', system('informational', 'Unknown command: /x'), 'result'],
+    ['the same with no colon', system('informational', 'Unknown command /x'), 'result'],
+    [
+      'an informational notice of another kind',
+      system('informational', 'Resuming the conversation.'),
+      undefined,
+    ],
+    [
+      'a user entry that says it',
+      { type: 'user', message: { content: 'Unknown command: /x' } },
+      undefined,
+    ],
+    ['a notice of another subtype', system('notice', 'Unknown command: /x'), undefined],
+  ] as const)('tells the unknown command’s entry by its words only: %s', (_, entry, told) => {
+    expect(commandEntryOf(entry)).toBe(told);
+  });
+});
+
+describe('a notification, queued with an attribute on its opening', () => {
+  it('names the task, as the bare opening does; an opening that starts later names none', () => {
+    const queued = (content: string) =>
+      JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content });
+    const named = '<task-id>a1</task-id>\n</task-notification>';
+    const written = Buffer.from(
+      `${[
+        queued(`<task-notification status="completed">\n${named}`),
+        queued(`<task-notification>\n${named}`),
+        queued(` <task-notification>\n${named}`),
+        queued(`Explain <task-notification>\n${named}`),
+      ].join('\n')}\n`,
+    );
+
+    expect(read(written).events).toEqual([
+      { type: 'recorded', anchor: { notification: 'a1' }, span: line(written, 0) },
+      { type: 'recorded', anchor: { notification: 'a1' }, span: line(written, 1) },
+    ]);
+  });
+});
+
+describe('the end of a launch command, as the record and the core fold it', () => {
+  it('is the caveat’s or the output’s entry, never the command’s name', () => {
+    const lines = transcript('launch-context').toString().split('\n').filter(Boolean);
+    const launched = (upTo: number) =>
+      read(Buffer.from(`${lines.slice(0, upTo).join('\n')}\n`)).events.reduce<SessionCourse>(
+        (course, event) => courseAfter(course, event, true, '2026-11-27T04:00:00.000Z'),
+        { session: { key: 'k', state: 'starting', since: '2026-11-27T03:48:00.000Z' } },
+      ).session.state;
+
+    // Line 3 is the command's name, line 4 its output.
+    expect(launched(4)).toBe('starting');
+    expect(launched(5)).toBe('idle');
   });
 });

@@ -4,6 +4,7 @@ import type { TranscriptEntry } from '../support/agent-session.ts';
 import { eventually } from '../support/eventually.ts';
 import { apiError, heldTurn, turn } from '../support/fake-api/index.ts';
 import type { AgentSession } from '../support/real-agent/runner.ts';
+import { recordTranscript } from '../support/transcript-recording.ts';
 import {
   type ContractCockpit,
   type HookPayload,
@@ -281,6 +282,7 @@ it("125 — /context, then /compact submitted at once: /context records its outp
 
   expect(await held.ended).toBe('client-gone');
   await eventually(() => expect(commandEntries(cockpit, entriesBefore)).toHaveLength(5));
+  recordTranscript('local-commands', session, cockpit.root);
   expect(commandEntries(cockpit, entriesBefore)).toEqual([
     '<command-name>',
     '<local-command-stdout>',

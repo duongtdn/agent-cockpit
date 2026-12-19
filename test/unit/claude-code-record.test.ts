@@ -443,6 +443,91 @@ describe('entries derived from a kept one', () => {
   });
 });
 
+describe('the entries a reworded record still tells', () => {
+  const written = (...each: readonly unknown[]) =>
+    `${each.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+  const notification = lines('task-launched')[22]?.entry as Record<string, unknown>;
+  const reworded = (more: Record<string, unknown>) => ({
+    ...notification,
+    ...more,
+    message: { role: 'user', content: '<task-update>Counted.</task-update>' },
+  });
+  const turn = notification?.promptId;
+
+  it.each([
+    ['the entry as kept', notification],
+    ['its text reworded, its origin and turn origin kept', reworded({})],
+    ['its text reworded, its turn origin alone kept', reworded({ origin: undefined })],
+    [
+      'its fields gone, its text kept',
+      { ...notification, origin: undefined, turnOrigin: undefined, rowSource: undefined },
+    ],
+    [
+      'a typed prompt that opens with the tag: unchanged, known',
+      { ...notification, promptSource: 'typed', origin: { kind: 'human' }, turnOrigin: undefined },
+    ],
+  ])(
+    'a notification’s prompt is the agent’s by its origin, its turn origin or its words: %s',
+    async (_, entry) => {
+      const [prompt] = lines('launch-turn').map((line) => line.entry);
+      writeFileSync(join(project(), `${C}.jsonl`), written(prompt, entry));
+
+      expect((await entries())?.[1]?.facts).toEqual([
+        { type: 'prompt-taken', turn, byAgent: true },
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      'reworded, its source alone saying the agent’s',
+      { ...reworded({}), origin: undefined, turnOrigin: undefined },
+    ],
+    [
+      'a text that holds the tag later',
+      {
+        ...notification,
+        origin: undefined,
+        turnOrigin: undefined,
+        message: { role: 'user', content: 'Explain <task-notification>' },
+      },
+    ],
+  ])(
+    'a prompt is not the agent’s by its source alone, nor by a tag later in its text: %s',
+    async (_, entry) => {
+      const [prompt] = lines('launch-turn').map((line) => line.entry);
+      writeFileSync(join(project(), `${C}.jsonl`), written(prompt, entry));
+
+      const facts = ((await entries())?.[1]?.facts ?? []) as readonly { byAgent?: boolean }[];
+      expect(facts).toHaveLength(1);
+      expect(facts[0]?.byAgent).toBeUndefined();
+    },
+  );
+
+  it('an interruption by its fields is told in its turn, as the exact text is', async () => {
+    const kept = lines('interrupted-mid-stream').map((line) => line.entry);
+    const rewordedMarker = kept.map((entry, at) =>
+      at === 3
+        ? {
+            ...entry,
+            message: { role: 'user', content: [{ type: 'text', text: '[Turn stopped]' }] },
+          }
+        : entry,
+    );
+    writeFileSync(join(project(), `${C}.jsonl`), written(...rewordedMarker));
+
+    const read = (await entries()) as RecordEntry[];
+
+    expect(read[3]?.facts).toEqual([
+      {
+        type: 'interrupted',
+        at: timeOf('interrupted-mid-stream', 3),
+        turn: promptIdOf('interrupted-mid-stream', 0),
+      },
+    ]);
+  });
+});
+
 describe("a task's own record", () => {
   it('gives its texts with no turn and its calls; its first entry, the task’s prompt, nothing', async () => {
     place('task-launched');

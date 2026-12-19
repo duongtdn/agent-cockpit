@@ -4,6 +4,7 @@ import type { TranscriptEntry } from '../support/agent-session.ts';
 import { eventually } from '../support/eventually.ts';
 import { turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
+import { recordScreen } from '../support/screen-recording.ts';
 import { type HookPayload, SAID_KEY, startContractCockpit } from './cockpit-harness.ts';
 import { pressOnDialog } from './dialog-keys.ts';
 import { conversationTexts } from './harness.ts';
@@ -55,6 +56,7 @@ it('89 — A local command as the launch prompt (/help) fires SessionStart only 
   const result = await cockpit.say('/help');
   const session = cockpit.terminal(SAID_KEY);
   const panel = await session.screen();
+  recordScreen('panel-help-0', panel);
   await pressOnDialog(session, 'Escape', (screen) => !screen?.includes('esc to close'));
   const idle = await cockpit.sessionIn(SAID_KEY, 'idle');
   // Read once the session is idle, before a prompt: from 2.1.341 the agent runs SessionStart's
@@ -160,6 +162,7 @@ for (const { prompt, panel } of [
       expect(driver.readScreen(screen)).toEqual({ shows: 'panel', panel });
       return screen;
     });
+    recordScreen(`panel-${panel}-0`, shown);
     const waiting = await cockpit.sessionIn(SAID_KEY, 'waiting');
     // The screen can show the panel before the agent's SessionStart is read.
     const hooksWhileShown = await eventually(() => {

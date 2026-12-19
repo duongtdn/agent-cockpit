@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/cockpit-real-agent-SAMPLE/work
+
+
+❯ hello baseline
+
+● Baseline answer.
+
+✻ Worked for 0s · done 10:11 PM
+
+❯ stream it
+
+● Streaming text that goes on and on. Streaming text that goes on and on. Streaming text that goes on and on. Streaming
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✢ Embellishing… (1s · ↓ 18 tokens)
+  ⎿  Tip: Start small, ask Claude for a plan, and check its edits
+                                                                                                    ◐ medium · /effort
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt · ← for agents

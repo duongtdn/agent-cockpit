@@ -707,6 +707,28 @@ agent: the rows that meet a start-up dialog save its screen as
 test then fails for each new screen until its expectation is written, which is
 a person reading the screen.
 
+The agent's words the driver reads are in one module,
+`src/claude-code/agent-wording.ts` (`WORDING`): each reading holds what it
+decides, the versions of the agent it was seen on (`seen`, each a version the
+repository holds a fixture of, held by `test/unit/agent-wording.test.ts`) and
+its words. A new wording goes there, never as a literal in a reader. The
+record's readings (an interruption, a local command's end, the agent's own
+prompt) are held by the saved transcripts (`test/fixtures/transcripts`,
+`test/support/transcript-corpus.ts`, `test/unit/transcript-corpus.test.ts`),
+each with the version its entries carry, and are read by the entry's fields
+with the words as the other anchor. Rows record them when the variable is set and are inert
+otherwise, under the fixtures' own names, so that a new run of a version
+replaces its file: `RECORD_TRANSCRIPTS=1` on rows 119
+(`task-notification-shell`), 125 (`local-commands`) and 130 (`interrupts`);
+`RECORD_SCREENS=1` on rows 89 and 122 (the panels), 120 (`working-turn-0`,
+`working-draft-0`), 119 (`dialog-over-draft-0`) and 103, 105 and 107
+(`box-tall-0`, `box-recalled-0`, `box-shell-0`). The other saved screens (the
+empty and the plain box, the permission dialog, the open config panel) have no
+row that records them: they are made as the first were, from a scripted
+session, and the unit tests then fail for each new file until a person has
+written what it shows. The
+`input-box/` screens have their own `versions.json`.
+
 One level owns each criterion: unit tests the decisions, state machines,
 interleavings, refusals and edge cases; integration tests only what real
 tmux, processes, files and sockets show; the contract suite the agent's

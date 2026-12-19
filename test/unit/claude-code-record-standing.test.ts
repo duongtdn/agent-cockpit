@@ -176,6 +176,27 @@ describe("the Claude Code driver's reading of where its agent stands", () => {
     });
   });
 
+  it('reads an Esc on a permission dialog as resting at a marker whose text is reworded', async () => {
+    const reworded = linesOf('standing-e2')
+      .map(({ entry, text }) =>
+        isMarker(entry)
+          ? JSON.stringify({
+              ...entry,
+              message: { role: 'user', content: [{ type: 'text', text: '[Turn stopped]' }] },
+            })
+          : text,
+      )
+      .map((text) => `${text}\n`)
+      .join('');
+    place(reworded);
+
+    expect(await standing()).toEqual({
+      offset: size(reworded),
+      tasks: [],
+      standing: { kind: 'resting', at: timeOf('standing-e2', isMarker) },
+    });
+  });
+
   it('reads a call open until its result is recorded', async () => {
     const name = 'turn-with-calls';
     const call = 'toolu_fake_1_1';
@@ -231,6 +252,50 @@ describe("the Claude Code driver's reading of where its agent stands", () => {
       });
     },
   );
+
+  it('reads a command whose caveat and output are reworded as resting at its first entry', async () => {
+    const reworded = linesOf('launch-clear')
+      .map(({ entry, text }) => {
+        const message = entry.message as { content?: unknown } | undefined;
+        const isCaveat = entry.type === 'user' && entry.isMeta === true;
+        const isOutput = entry.type === 'system' && entry.subtype === 'local_command';
+        if (isCaveat)
+          return JSON.stringify({ ...entry, message: { ...message, content: 'Run here.' } });
+        return isOutput ? JSON.stringify({ ...entry, content: 'Done.' }) : text;
+      })
+      .map((text) => `${text}\n`)
+      .join('');
+    place(reworded);
+
+    expect(await standing()).toEqual({
+      offset: size(reworded),
+      tasks: [],
+      standing: { kind: 'resting', at: '2026-11-27T03:49:12.143Z' },
+    });
+  });
+
+  it('stands at nothing at a command’s name row, and at its output once that is recorded', async () => {
+    const isName = (entry: Record<string, unknown>) =>
+      typeof entry.content === 'string' && entry.content.startsWith('<command-name>');
+    const named = indexOf('launch-context', isName) + 1;
+    const cutAtTheName = cut('launch-context', named);
+    place(cutAtTheName);
+
+    expect(await standing()).toEqual({
+      offset: size(cutAtTheName),
+      tasks: [],
+      standing: { kind: 'nothing' },
+    });
+
+    const cutAtTheOutput = cut('launch-context', named + 1);
+    place(cutAtTheOutput);
+
+    expect(await standing()).toEqual({
+      offset: size(cutAtTheOutput),
+      tasks: [],
+      standing: { kind: 'resting', at: '2026-11-27T03:48:20.686Z' },
+    });
+  });
 
   it('reads a compaction, held or done, as the rest of the turn before it', async () => {
     const held = cut('standing-f');

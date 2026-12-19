@@ -7,7 +7,7 @@ import {
 import type { AskingTask } from '../shared/ask.js';
 import type { BackgroundTask, TurnError } from '../shared/session.js';
 import { createAskReader } from './ask-reading.js';
-import { AGENTS_OWN_PROMPT, notifiedTask, taskStartedBy } from './background-tasks.js';
+import { notifiedTask, opensAsAgentsOwnPrompt, taskStartedBy } from './background-tasks.js';
 import { CLEARED, endsTheProcess, LAUNCH_SOURCES, startsAProcess } from './process-hooks.js';
 import { toolSummary } from './tool-summary.js';
 
@@ -181,7 +181,7 @@ function conversation(id: unknown): DriverEvent[] {
 function promptTaken(prompt: unknown, turn: unknown): DriverEvent {
   const ofTurn = isText(turn) ? { turn } : {};
   if (typeof prompt !== 'string') return { type: 'prompt-taken', ...ofTurn };
-  const byAgent = prompt.startsWith(AGENTS_OWN_PROMPT) ? { byAgent: true as const } : {};
+  const byAgent = opensAsAgentsOwnPrompt(prompt) ? { byAgent: true as const } : {};
   return { type: 'prompt-taken', prompt, ...ofTurn, ...byAgent };
 }
 

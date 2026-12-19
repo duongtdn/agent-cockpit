@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.353
+▝▜██████▀  Haiku 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/cockpit-real-agent-SAMPLE/work
+
+
+❯ hello baseline
+
+● Baseline answer.
+
+✻ Sautéed for 0s · done 10:10 PM
+
+❯ stream it
+
+● Streaming text that goes on and on. Streaming text that goes on and on. Streaming text that goes on and on. Streaming
+  text that goes on and on.
+
+∷ Interrupted · What should Claude do instead?
+
+❯ run it
+
+  Did not run 1 call
+  ⎿  $ touch a.txt
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ prompt three
+
+
+
+
+
+
+
+* Vibing…
+  ⎿  Tip: Use /memory to view and manage Claude memory
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ my draft text
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on

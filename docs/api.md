@@ -431,6 +431,7 @@ would run: the first executable `claude` on the launch's `PATH`, asked
 change, so an update is read anew). None found is refused with
 `agent-not-found`, and so is one that cannot be run: it fails
 `--version`, does not answer within 10 seconds, or prints no version (the
+version is the first token of three numbers on the first line it prints; the
 message says why; `cause`, the server's alone, holds what it printed; a
 failure is not kept, so the next launch asks again). One older than the
 driver's tested range is refused with `agent-too-old`, nothing listed; a
@@ -479,10 +480,12 @@ the launch on, the panel makes the session `waiting`,
 back, the agent showing no work above it) makes it `idle`, read once the
 agent's first hook came: a hook late under load, after the panel showed or
 even after it closed, leaves the session `waiting` on it until then, never
-`starting` again. A screen the
+`starting` again. The driver tells a panel by the frame the agent draws it
+under as well as by its words, so a panel whose words it does not know is
+read at once, as a panel it has no name for. A screen the
 driver does not know, shown 5 seconds after the agent's first hook, is
 taken for a panel it has no name for: `waiting` the same way, for the
-person to look. Only the close of a panel the driver names is read as
+person to look. Only the close of a panel the driver reads as one is read as
 `idle`: a session waiting for a screen the driver does not know, or for a
 dialog of no name, stays `waiting` when the input box shows again (a start
 that stalled before the agent took the prompt shows it too), until the

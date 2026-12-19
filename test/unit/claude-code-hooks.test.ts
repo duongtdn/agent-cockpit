@@ -482,6 +482,30 @@ describe('what the hooks tell of the activity', () => {
     }
   });
 
+  it.each([
+    ['an attribute on the opening', '<task-notification status="completed">'],
+    ['a bare opening', '<task-notification>'],
+  ])('a prompt that opens <task-notification, with %s, is the agent’s own', (_, opening) => {
+    const body = payload('UserPromptSubmit');
+    const own = `${opening}\n<task-id>a1</task-id>\n</task-notification>`;
+
+    expect(eventsOfPayload({ ...body, prompt: own })).toEqual([
+      { type: 'task-finished', id: 'a1' },
+      { type: 'prompt-taken', prompt: own, turn: body.prompt_id, byAgent: true },
+    ]);
+  });
+
+  it.each([
+    ['a blank before it', ' <task-notification status="x">\n<task-id>a1</task-id>'],
+    ['a word before it', 'Explain <task-notification status="x">\n<task-id>a1</task-id>'],
+  ])('a prompt that holds <task-notification later is not the agent’s own: %s', (_, prompt) => {
+    const body = payload('UserPromptSubmit');
+
+    expect(eventsOfPayload({ ...body, prompt })).toEqual([
+      { type: 'prompt-taken', prompt, turn: body.prompt_id },
+    ]);
+  });
+
   it("PostToolUseFailure: the call ended, failed, with the agent's error and the time it took", () => {
     const body = payload('PostToolUseFailure', { error: 'Exit code 3' });
 

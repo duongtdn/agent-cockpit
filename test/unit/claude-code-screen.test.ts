@@ -177,6 +177,66 @@ const EXPECTED: Readonly<Record<string, ScreenReading>> = {
   's10-compact-interrupted-plain': INPUT_BOX,
   's10-compact-interrupted-instructions': INPUT_BOX,
   's10-compact-interrupted-draft': INPUT_BOX,
+  // Claude Code 2.1.346: the panels the local commands open (`/model` opens the config panel, its search
+  // filled), a reply streaming, a permission dialog drawn over a draft, a permission dialog.
+  'v2.1.346-panel-help-0': panel('help'),
+  'v2.1.346-panel-status-0': panel('status'),
+  'v2.1.346-panel-cost-0': panel('cost'),
+  'v2.1.346-panel-config-0': panel('config'),
+  'v2.1.346-panel-model-0': panel('config'),
+  'v2.1.346-panel-config-open-0': panel('config'),
+  'v2.1.346-working-turn-0': NOTHING,
+  'v2.1.346-working-draft-0': NOTHING,
+  'v2.1.346-dialog-over-draft-0': UNNAMED,
+  'v2.1.346-permission-dialog-0': UNKNOWN,
+  // The input box, as the agent draws it: a draft taller than the box, an entry recalled from the history, a shell draft, an empty box, a plain draft.
+  'v2.1.346-box-tall-0': INPUT_BOX,
+  'v2.1.346-box-recalled-0': INPUT_BOX,
+  'v2.1.346-box-shell-0': INPUT_BOX,
+  'v2.1.346-box-empty-0': INPUT_BOX,
+  'v2.1.346-box-draft-0': INPUT_BOX,
+  // Claude Code 2.1.351: the panels the local commands open (`/model` opens the config panel, its search
+  // filled), a reply streaming, a permission dialog drawn over a draft, a permission dialog.
+  'v2.1.351-panel-help-0': panel('help'),
+  'v2.1.351-panel-status-0': panel('status'),
+  'v2.1.351-panel-cost-0': panel('cost'),
+  'v2.1.351-panel-config-0': panel('config'),
+  'v2.1.351-panel-model-0': panel('config'),
+  'v2.1.351-panel-config-open-0': panel('config'),
+  'v2.1.351-working-turn-0': NOTHING,
+  'v2.1.351-working-draft-0': NOTHING,
+  'v2.1.351-dialog-over-draft-0': UNNAMED,
+  'v2.1.351-permission-dialog-0': UNKNOWN,
+  // Claude Code 2.1.352: the panels the local commands open (`/model` opens the config panel, its search
+  // filled), a reply streaming, a permission dialog drawn over a draft, a permission dialog.
+  'v2.1.352-panel-help-0': panel('help'),
+  'v2.1.352-panel-status-0': panel('status'),
+  'v2.1.352-panel-cost-0': panel('cost'),
+  'v2.1.352-panel-config-0': panel('config'),
+  'v2.1.352-panel-model-0': panel('config'),
+  'v2.1.352-panel-config-open-0': panel('config'),
+  'v2.1.352-working-turn-0': NOTHING,
+  'v2.1.352-working-draft-0': NOTHING,
+  'v2.1.352-dialog-over-draft-0': UNNAMED,
+  'v2.1.352-permission-dialog-0': UNKNOWN,
+  // Claude Code 2.1.353: the panels the local commands open (`/model` opens the config panel, its search
+  // filled), a reply streaming, a permission dialog drawn over a draft, a permission dialog.
+  'v2.1.353-panel-help-0': panel('help'),
+  'v2.1.353-panel-status-0': panel('status'),
+  'v2.1.353-panel-cost-0': panel('cost'),
+  'v2.1.353-panel-config-0': panel('config'),
+  'v2.1.353-panel-model-0': panel('config'),
+  'v2.1.353-panel-config-open-0': panel('config'),
+  'v2.1.353-working-turn-0': NOTHING,
+  'v2.1.353-working-draft-0': NOTHING,
+  'v2.1.353-dialog-over-draft-0': UNNAMED,
+  'v2.1.353-permission-dialog-0': UNKNOWN,
+  // The input box, as the agent draws it: a draft taller than the box, an entry recalled from the history, a shell draft, an empty box, a plain draft.
+  'v2.1.353-box-tall-0': INPUT_BOX,
+  'v2.1.353-box-recalled-0': INPUT_BOX,
+  'v2.1.353-box-shell-0': INPUT_BOX,
+  'v2.1.353-box-empty-0': INPUT_BOX,
+  'v2.1.353-box-draft-0': INPUT_BOX,
 };
 
 /** The screens of each case in each mode the driver runs, named `s6-<mode>-<case>`. */
@@ -243,13 +303,50 @@ const DIALOGS_BY_CHOICE = [
   's11-trust-0',
 ];
 
-/** The screens of dialogs with no choice list drawn: the security notes, and the three that wait for the box. */
+/** The screens of dialogs with no choice list drawn: the security notes, and those that wait for the box. */
 const DIALOGS_BY_OTHER_MEANS = [
+  ...['2.1.346', '2.1.351', '2.1.352', '2.1.353'].map(
+    (version) => `v${version}-dialog-over-draft-0`,
+  ),
   's1-onboarding-1',
   's9-permission-dialog-over-a-prompt',
   's9-permission-dialog-over-an-undrawn-sentinel',
   's9-plan-hidden-over-an-undrawn-sentinel',
 ];
+
+/** The screens a person calls panels: the 14 of the older corpus and the 24 of the four newest agents'. */
+const PANEL_SCREENS = [
+  's2-help-launch',
+  's2-help-typed',
+  's2-help-esc-launch',
+  's7-cost-launch',
+  's7-status-launch',
+  's7-config-launch',
+  's7-config-search',
+  's7-config-list',
+  's7-model-launch',
+  's9-help-launch',
+  's9-model-launch',
+  's9-config-launch',
+  's9-cost-launch',
+  's9-status-launch',
+  ...['2.1.346', '2.1.351', '2.1.352', '2.1.353'].flatMap((version) =>
+    ['help', 'status', 'cost', 'config', 'model', 'config-open'].map(
+      (name) => `v${version}-panel-${name}-0`,
+    ),
+  ),
+];
+
+/** The screen with every letter and digit of every row replaced by `x`, but the rows `keep` names. */
+function withoutWords(text: string, keep: (row: string) => boolean = isFrame): string {
+  return text
+    .split('\n')
+    .map((row) => (keep(row) ? row : row.replace(/[\p{L}\p{N}]/gu, 'x')))
+    .join('\n');
+}
+
+/** The row a panel is drawn under: only `▔`, ten or more, at column 0. */
+const isFrame = (row: string) => /^▔{10,}\s*$/u.test(row);
 
 /** The rows of a screen that hold any of the words, in the order the screen draws them; each word is on a row. */
 function rowsWith(name: string, ...words: string[]): string {
@@ -263,6 +360,62 @@ function choice(...options: string[]): string {
   const [selected, ...others] = options;
   return [' Choose', ` ❯ ${selected}`, ...others.map((option) => `   ${option}`)].join('\n');
 }
+
+describe('a panel, read by the frame the agent draws it in', () => {
+  it.each(PANEL_SCREENS)('reads a panel by its frame when no word of it shows: %s', (name) => {
+    expect(readScreen(withoutWords(screen(name)))).toEqual(panel('unnamed'));
+  });
+
+  it.each([
+    [
+      'indented by one column',
+      (rows: string[]) => rows.map((row) => (isFrame(row) ? ` ${row}` : row)),
+      UNKNOWN,
+    ],
+    [
+      'nine of its sign',
+      (rows: string[]) => rows.map((row) => (isFrame(row) ? '▔'.repeat(9) : row)),
+      UNKNOWN,
+    ],
+    [
+      'followed by a letter',
+      (rows: string[]) => rows.map((row) => (isFrame(row) ? `${'▔'.repeat(10)}a` : row)),
+      UNKNOWN,
+    ],
+    [
+      'ten of its sign',
+      (rows: string[]) => rows.map((row) => (isFrame(row) ? '▔'.repeat(10) : row)),
+      panel('unnamed'),
+    ],
+    [
+      'forty of its sign and trailing blanks',
+      (rows: string[]) => rows.map((row) => (isFrame(row) ? `${'▔'.repeat(40)}   ` : row)),
+      panel('unnamed'),
+    ],
+  ])('takes a frame that is %s as the reading says', (_, framed, reading) => {
+    const text = withoutWords(screen('s2-help-launch'));
+
+    expect(readScreen(framed(text.split('\n')).join('\n'))).toEqual(reading);
+  });
+
+  it('reads the box, or a dialog that waits for it, before a frame row', () => {
+    const frame = `${'▔'.repeat(30)}\n`;
+
+    expect(readScreen(frame + screen('s6-default-idle-draft'))).toEqual(INPUT_BOX);
+    expect(readScreen(frame + screen('s9-permission-dialog-over-a-prompt'))).toEqual(UNNAMED);
+  });
+
+  it('reads as a panel exactly the screens listed here, and none else', () => {
+    const panels = corpus()
+      .filter(({ text }) => readScreen(text).shows === 'panel')
+      .map(({ name }) => name);
+
+    expect({
+      extra: panels.filter((name) => !PANEL_SCREENS.includes(name)),
+      missing: PANEL_SCREENS.filter((name) => !panels.includes(name)),
+    }).toEqual({ extra: [], missing: [] });
+  });
+});
 
 describe("the Claude Code driver's reading of the screen", () => {
   it('has an expectation for every screen of the corpus', () => {
@@ -407,14 +560,15 @@ describe("the Claude Code driver's reading of the screen", () => {
       's9-config-launch',
       's9-model-launch',
     ])(
-      "reads %s's list as a dialog once its panel's words are gone: the panel's words are what name it",
+      "reads %s's list as a panel with no name once its panel's words are gone: the frame claims it, and with the frame gone too it is a dialog",
       (name) => {
         const withoutPanelWords = screen(name)
           .split('\n')
-          .filter((row) => !/Settings\s+Status\s+Config\s+Usage\s+Stats|Select model/.test(row))
-          .join('\n');
+          .filter((row) => !/Settings\s+Status\s+Config\s+Usage\s+Stats|Select model/.test(row));
+        const withoutFrame = withoutPanelWords.filter((row) => !isFrame(row));
 
-        expect(readScreen(withoutPanelWords)).toEqual(UNNAMED);
+        expect(readScreen(withoutPanelWords.join('\n'))).toEqual(panel('unnamed'));
+        expect(readScreen(withoutFrame.join('\n'))).toEqual(UNNAMED);
       },
     );
 

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,23 +17,28 @@ export interface CorpusScreen {
   readonly text: string;
 }
 
-function readManifest(): Record<string, string> {
-  return JSON.parse(readFileSync(MANIFEST, 'utf8')) as Record<string, string>;
+function readManifest(folder = SCREENS): Record<string, string> {
+  const path = join(folder, 'versions.json');
+  if (!existsSync(path))
+    throw new Error(`The folder ${folder} of saved screens has no versions.json`);
+  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, string>;
 }
 
 /**
- * Gives every saved screen with its version, sorted by file name.
+ * Gives every saved screen of a folder with its version, sorted by file name.
  *
+ * @param folder - Another folder than the corpus's, with its own `versions.json`.
  * @returns The screens.
- * @throws Error naming the file or the family, when the folder and the manifest disagree.
+ * @throws Error naming the file or the family, when the folder and its manifest disagree, or the folder when it has no manifest.
  */
-export function corpus(): CorpusScreen[] {
+export function corpus(folder = SCREENS): CorpusScreen[] {
+  const manifest = readManifest(folder);
   const files = Object.fromEntries(
-    readdirSync(SCREENS)
+    readdirSync(folder)
       .filter((file) => file.endsWith('.txt'))
-      .map((file) => [file, readFileSync(join(SCREENS, file), 'utf8')]),
+      .map((file) => [file, readFileSync(join(folder, file), 'utf8')]),
   );
-  return buildCorpus(files, readManifest());
+  return buildCorpus(files, manifest);
 }
 
 /**
