@@ -6,6 +6,14 @@ may break.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.5.1 - 2026-12-19
+
+The Claude Code driver's tested range is 2.1.346 to 2.1.353.
+
+Tested on Ubuntu 26.04.1 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
+
 ### Fixed
 
 - The folder's trust dialog of Claude Code 2.1.353 is named again: a session
