@@ -236,7 +236,8 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   files the guard never checked). `enabledPlugins` passes as an object of
   `true` and `false`. Among them:
   `CLAUDE_CODE_MAX_RETRIES` (three digits at most, for a failed turn's
-  test); `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` a whole number (`0`, the
+  test); `CLAUDE_CODE_NO_MODEL_FALLBACK` only `1` (the agent keeps its model
+  on an error, or the failed turn would not fail); `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` a whole number (`0`, the
   driver's, or a moment a test of the move sets); `--mcp-config` only as
   the driver writes the channel's, one `http` server at the hooks' own
   `/channel`, its `timeout` a number or none; `ANTHROPIC_API_KEY` only as

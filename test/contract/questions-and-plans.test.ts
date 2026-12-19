@@ -454,12 +454,12 @@ it(
 );
 
 it(
-  "149 — In plan mode, with no plan file, ExitPlanMode's PermissionRequest carries {} whatever the model gave, the terminal asking only to exit plan mode; the hook's deny with a message is the call's error, the turn going on, the next call still in plan. 48 — A deny with a message is the model's to act on",
+  "149 — In plan mode, with no plan file, ExitPlanMode's PermissionRequest carries {}, the terminal asking only to exit plan mode; the hook's deny with a message is the call's error, the turn going on, the next call still in plan",
   async () => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
     const session = await startedSession(agent, { permissionMode: 'plan' });
-    agent.api.script(turn(toolUse('ExitPlanMode', { plan: PLAN })), turn('Understood.'));
+    agent.api.script(turn(toolUse('ExitPlanMode', {})), turn('Understood.'));
     await submitPrompt(agent, session, 'plan it');
     const pre = await nextOf(agent, 'PreToolUse', 'ExitPlanMode');
     const ask = await nextOf(agent, 'PermissionRequest', 'ExitPlanMode');

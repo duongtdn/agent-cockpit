@@ -153,6 +153,9 @@ export const VARIABLE_RULES: Readonly<Record<string, VariableRule>> = {
   DISABLE_AUTOUPDATER: required(exactly('1')),
   // How often a failed request is tried again: a test of a failed turn needs it few.
   CLAUDE_CODE_MAX_RETRIES: optional(aWholeNumber),
+  // From 2.1.352 the agent switches to another model on an error it cannot retry; a test of a
+  // failed turn keeps the model, or the turn would not fail.
+  CLAUDE_CODE_NO_MODEL_FALLBACK: optional(exactly('1')),
   // When a long MCP call moves to the background: off (0) as the driver's launch has it, or a
   // moment a test of the move sets.
   CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: optional(atMostNineDigits),

@@ -343,11 +343,21 @@ it("137 — A background task's call asks only once its PreToolUse is answered: 
 });
 
 it.each([
-  ["with a message: the message is the call's result", 'Not this file', 'Not this file'],
-  ["bare: the agent's own text is the call's result", undefined, DENIED_BY_HOOK],
+  {
+    how: "with a message: the message is the call's result",
+    message: 'Not this file',
+    result: 'Not this file',
+    clause: ". 48 — A deny with a message is the model's to act on",
+  },
+  {
+    how: "bare: the agent's own text is the call's result",
+    message: undefined,
+    result: DENIED_BY_HOOK,
+    clause: '',
+  },
 ])(
-  "138 — The hook's deny %s; no hook for the call, the turn going on: PostToolBatch, then Stop",
-  async (_how, message, result) => {
+  "138 — The hook's deny $how; no hook for the call, the turn going on: PostToolBatch, then Stop$clause",
+  async ({ message, result }) => {
     const agent = await askingAgent();
     const input = { command: 'touch denied.txt', description: 'Create denied.txt' };
     agent.api.script(turn(toolUse('Bash', input)), turn('Understood.'));

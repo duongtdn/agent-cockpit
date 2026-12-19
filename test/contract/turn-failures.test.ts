@@ -14,8 +14,12 @@ import {
 
 /** A turn the API fails, met by a cockpit with the driver's own launch and hooks. */
 
-/** The agent tries a failed request once more: a retry is seen, and is short. */
-const ONE_RETRY = { CLAUDE_CODE_MAX_RETRIES: '1' };
+/**
+ * The agent tries a failed request once more: a retry is seen, and is short. And it keeps its
+ * model: from 2.1.352 it switches to another on an error it cannot retry (a 403), and the turn
+ * then succeeds, which is no failure to report.
+ */
+const ONE_RETRY = { CLAUDE_CODE_MAX_RETRIES: '1', CLAUDE_CODE_NO_MODEL_FALLBACK: '1' };
 
 function eventOf(moment: Moment): unknown {
   return 'hook' in moment ? moment.hook.hook_event_name : undefined;
