@@ -4,6 +4,7 @@ import { expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import type { StartupDialog } from '../../src/shared/session.ts';
 import { turn } from '../support/fake-api/index.ts';
+import { recordScreen } from '../support/screen-recording.ts';
 import { type ContractCockpit, type HookPayload, startContractCockpit } from './cockpit-harness.ts';
 import { answerYes, pressOnDialog } from './dialog-keys.ts';
 
@@ -20,6 +21,17 @@ const THEME_PICKER = 'Choose the text style that looks best with your terminal';
 const SECURITY_NOTES = 'Security notes:';
 
 const { readScreen } = claudeCode();
+
+/** The dialogs whose screen this run has kept, when it records (`RECORD_SCREENS=1`): the first of each is enough. */
+const recorded = new Set<string>();
+
+/** Keeps the screen of a dialog as a fixture of the corpus, the first time the run meets that dialog. */
+function keep(dialog: StartupDialog | undefined, screen: string): void {
+  const name = dialog ?? 'unnamed';
+  if (recorded.has(name)) return;
+  recorded.add(name);
+  recordScreen(`${name}-0`, screen);
+}
 
 function eventsOf(cockpit: ContractCockpit): unknown[] {
   return cockpit.hooksRead.map((request) => (request.body as HookPayload).hook_event_name);
@@ -50,6 +62,7 @@ async function waitsOnDialog(
   expect(readScreen(screen)).toEqual(
     dialog === undefined ? { shows: 'dialog' } : { shows: 'dialog', dialog },
   );
+  keep(dialog, screen);
   return screen;
 }
 
@@ -130,6 +143,7 @@ it("70 — With the onboarding not done, a theme picker, then the security notes
   const session = cockpit.terminal('say');
   await pressOnDialog(session, 'Enter', (screen) => screen?.includes(SECURITY_NOTES) === true);
   const notes = await session.screen();
+  recordScreen('onboarding-1', notes);
   const stillWaiting = cockpit.states('say');
   expect(eventsOf(cockpit)).toEqual([]);
   await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(SECURITY_NOTES));

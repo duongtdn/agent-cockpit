@@ -2,58 +2,125 @@ import type { InputBox, ScreenReading, ScreenStateSigns } from '../server/driver
 import type { StartupDialog } from '../shared/session.js';
 
 /**
- * Each start-up dialog Claude Code draws, by what it shows while it waits.
- * Most are known by words that all show together: words of its question and
- * of the option that goes on, which nothing else on a start-up screen holds
- * together (2.1.332). Matched with every run of blanks as one space, so that
- * a narrower terminal, where the agent wraps its sentences, reads the same,
- * and whatever their case.
- *
- * The folder's trust is known by its choice alone: a dialog (no input box
- * is drawn, which {@link readScreen} has read by then) with an option that
- * says to trust a folder. Its header and its question were reworded between
- * 2.1.332 and 2.1.353 (`Accessing workspace:` became `Trust this folder?`);
- * the option the person must pick is what the dialog is for, and is not
- * reworded with them. A reading that fails to find it names no dialog: it
- * never guesses another, and the session still waits for the person.
+ * What names a start-up dialog, from the words of its choice rows alone
+ * (see {@link choiceOf}), in this order: the first whose test holds names
+ * it, and none holding leaves it a dialog with no name, never a guess. The
+ * header and the question are not read: they were reworded between
+ * 2.1.332 and 2.1.353 (`Accessing workspace:` became `Trust this folder?`),
+ * while the option the person must pick is what the dialog is for. Each
+ * test runs on one row at a time, whatever its case, but for the theme
+ * picker's, which needs two. Seen on: trust, Claude Code 2.1.332, 2.1.341
+ * and 2.1.353; bypass, login and the theme picker, 2.1.332 (the contract
+ * rows name bypass and the theme picker on the newest agent every night).
  */
-const DIALOGS: readonly {
+const DIALOG_NAMES: readonly {
   readonly dialog: StartupDialog;
-  readonly shows: (text: string) => boolean;
+  readonly holds: (rows: readonly string[]) => boolean;
 }[] = [
-  { dialog: 'trust-folder', shows: offersToTrustAFolder },
-  {
-    dialog: 'bypass-permissions',
-    shows: showsAll('running in Bypass Permissions mode', 'Yes, I accept'),
-  },
-  { dialog: 'login', shows: showsAll('Select login method:') },
-  // The first run: the theme picker, then the security notes.
+  { dialog: 'trust-folder', holds: (rows) => rows.some(offersToTrustAFolder) },
+  { dialog: 'bypass-permissions', holds: (rows) => rows.some(offersToAccept) },
+  { dialog: 'login', holds: (rows) => rows.some((row) => ACCOUNT_WORD.test(row)) },
+  // The first run's theme picker: a choice of dark and light modes.
   {
     dialog: 'onboarding',
-    shows: showsAll('Choose the text style that looks best with your terminal'),
+    holds: (rows) =>
+      rows.some((row) => DARK_WORD.test(row)) && rows.some((row) => LIGHT_WORD.test(row)),
   },
-  { dialog: 'onboarding', shows: showsAll('Security notes:', 'Press Enter to continue') },
 ];
 
-/** Tells a screen that shows all of some words, as {@link matchedForm} gives them. */
-function showsAll(...words: readonly string[]): (text: string) => boolean {
-  return (text) => {
-    const shown = matchedForm(text);
-    return words.every((word) => shown.includes(matchedForm(word)));
-  };
-}
-
-/** An option of a dialog: `Yes, …` or `No, …`, selected (`❯`) or not, numbered or not. */
-const OPTION_ROW = /^\s*(?:❯\s*)?(?:\d+[.)]\s*)?(?:yes|no)\b(.*)$/imu;
+/** An option of a dialog that answers it: `Yes, …` or `No, …`, what it says after. */
+const YES_OR_NO = /^(?:yes|no)\b(.*)$/iu;
 const TRUST_WORD = /\btrust/iu;
 const FOLDER_WORD = /\b(?:folder|workspace|directory|project)\b/iu;
+const ACCEPT_WORD = /\baccept\b/iu;
+const ACCOUNT_WORD = /\baccount\b/iu;
+const DARK_WORD = /\bdark\b/iu;
+const LIGHT_WORD = /\blight\b/iu;
 
-/** Tells a screen with an option that trusts a folder, whatever its header and question say. */
-function offersToTrustAFolder(text: string): boolean {
-  return text.split('\n').some((row) => {
-    const said = OPTION_ROW.exec(row)?.[1];
-    return said !== undefined && TRUST_WORD.test(said) && FOLDER_WORD.test(said);
-  });
+/** Tells an option that trusts a folder. */
+function offersToTrustAFolder(option: string): boolean {
+  const said = YES_OR_NO.exec(option)?.[1];
+  return said !== undefined && TRUST_WORD.test(said) && FOLDER_WORD.test(said);
+}
+
+/** Tells an option that accepts the bypass warning. */
+function offersToAccept(option: string): boolean {
+  const said = YES_OR_NO.exec(option)?.[1];
+  return said !== undefined && ACCEPT_WORD.test(said);
+}
+
+/**
+ * What keeps a start-up dialog recognized when no choice list is drawn as
+ * {@link choiceOf} reads it: words that all show together. A dialog they
+ * recognize has no name, but for the security notes, the one dialog with
+ * no choice row to name it by. Matched as {@link matchedForm} gives them,
+ * so a narrower terminal, where the agent wraps its sentences, reads the
+ * same.
+ *
+ * The last two are the key hints of a dialog or a panel that only a key in
+ * the terminal closes (the custom API-key question, among the dialogs with
+ * no name), each enough alone.
+ */
+const DIALOG_ANCHORS: readonly {
+  readonly words: readonly string[];
+  readonly dialog?: StartupDialog;
+}[] = [
+  { words: ['running in Bypass Permissions mode', 'Yes, I accept'] },
+  { words: ['Select login method:'] },
+  { words: ['Choose the text style that looks best with your terminal'] },
+  { words: ['Security notes:', 'Press Enter to continue'], dialog: 'onboarding' },
+  { words: ['Enter to confirm · Esc to cancel'] },
+  { words: ['Esc to close'] },
+];
+
+/** The choice's marker row: the selected option, `❯` indented and followed by a word. */
+const MARKER_ROW = /^( +)❯[\u00a0 ](\S.*)$/u;
+
+/** What a choice row says: without its blanks, its `❯`, its tick and its number. */
+const OPTION_WORDS = /^\s*(?:❯\s*)?(?:✔\s*)?(?:\d+[.)]\s*)?/u;
+
+/**
+ * Reads the words of a screen's choice list: the rows of a choice the
+ * person is asked to make, one selected (`❯`) and the others unselected
+ * under it, no conversation above. The marker is the first indented `❯`
+ * row, at column `m`, that a word follows. Its block is the rows
+ * contiguous with it, none blank, that start at column `m` or after. The
+ * options are its rows that start at the options' text column, `m + 2` or
+ * after (the unselected options' text sits under the selected one's), and
+ * the list needs one. A row at column 0 that starts with `❯` or `!` is the
+ * person's prompt echoed above a conversation, which has no choice list
+ * (a permission dialog the agent draws in it is a dialog without one).
+ *
+ * @param rows - The screen, row by row.
+ * @returns The words of the marker's row and of each option's, or
+ * `undefined` when the screen has no choice list.
+ */
+function choiceOf(rows: readonly string[]): readonly string[] | undefined {
+  const shown = rows.map((row) => row.trimEnd());
+  if (shown.some((row) => SIGNED_ROW.test(row))) return undefined;
+  const marker = shown.findIndex((row) => MARKER_ROW.test(row));
+  const column = MARKER_ROW.exec(shown[marker] ?? '')?.[1]?.length;
+  if (column === undefined) return undefined;
+  const inBlock = (row: string | undefined) => row !== undefined && startsAt(row) >= column;
+  let first = marker;
+  while (inBlock(shown[first - 1])) first -= 1;
+  let last = marker;
+  while (inBlock(shown[last + 1])) last += 1;
+  const options = shown
+    .slice(first, last + 1)
+    .filter((row, at) => at + first !== marker && startsAt(row) >= column + 2);
+  if (options.length === 0) return undefined;
+  return [shown[marker] ?? '', ...options].map((row) => row.replace(OPTION_WORDS, ''));
+}
+
+/** The column a row's text starts at, or `-1` for a blank row. */
+function startsAt(row: string): number {
+  return row.search(/\S/u);
+}
+
+/** Gives the name of the dialog whose choice has these words, none when no name's test holds. */
+function nameOf(words: readonly string[]): StartupDialog | undefined {
+  return DIALOG_NAMES.find((known) => known.holds(words))?.dialog;
 }
 
 /**
@@ -70,13 +137,6 @@ const PANELS: readonly { readonly panel: string; readonly words: readonly string
   { panel: 'config', words: ['Settings Status Config Usage Stats', '⌕'] },
   { panel: 'model', words: ['Select model', 'Enter to save · Esc to cancel'] },
 ];
-
-/**
- * The hints of a dialog or a panel that only a key in the terminal closes,
- * when nothing else on screen names it: a choice to confirm (the custom
- * API-key question, among the dialogs with no name) or a panel to leave.
- */
-const UNNAMED_HINTS: readonly string[] = ['Enter to confirm · Esc to cancel', 'Esc to close'];
 
 /**
  * The footer's hint while the agent works on a turn or a compaction: drawn
@@ -105,11 +165,16 @@ const SPINNER_ROW = /^[^\s●❯!] \S[^…]*…/u;
  * by its name, a dialog or panel with no name, a screen it does not know, or
  * nothing it can tell.
  *
- * A dialog that waits for the box, drawn over it, is read first; then the
- * input box: otherwise it is drawn only once every dialog is answered, and
- * the conversation above it may quote any dialog's words.
- * The box is free unless the agent works: the spinner's row above it, or
- * the footer's hint below it, shows that.
+ * The order is the screen's own: a dialog that waits for the box, drawn
+ * over it, is read first; then the input box (a dialog is drawn in its
+ * place, and the conversation above it may quote any dialog's or panel's
+ * words); then a panel, by its words, which the choice list of a panel
+ * would otherwise pass for a dialog's; then a start-up dialog by the
+ * structure of its choice ({@link choiceOf}), named by the words of its
+ * rows alone; then the words that keep a dialog recognized where no choice
+ * is drawn as expected ({@link DIALOG_ANCHORS}). The box is free unless the
+ * agent works: the spinner's row above it, or the footer's hint below it,
+ * shows that.
  *
  * @param text - The screen, row by row.
  * @returns What it shows.
@@ -121,12 +186,17 @@ export function readScreen(text: string): ScreenReading {
   if (box !== undefined) return isWorking(rows, box) ? NOTHING : { shows: 'input-box' };
   const words = matchedForm(text);
   const shows = (word: string) => words.includes(matchedForm(word));
-  const dialog = DIALOGS.find((known) => known.shows(text));
-  if (dialog) return { shows: 'dialog', dialog: dialog.dialog };
   const panel = PANELS.find((known) => known.words.every(shows));
   if (panel) return { shows: 'panel', panel: panel.panel };
-  if (UNNAMED_HINTS.some(shows)) return { shows: 'dialog' };
+  const choice = choiceOf(rows);
+  if (choice) return dialogNamed(nameOf(choice));
+  const anchor = DIALOG_ANCHORS.find((known) => known.words.every(shows));
+  if (anchor) return dialogNamed(anchor.dialog);
   return words.trim() === '' ? NOTHING : { shows: 'unknown' };
+}
+
+function dialogNamed(dialog: StartupDialog | undefined): ScreenReading {
+  return dialog === undefined ? { shows: 'dialog' } : { shows: 'dialog', dialog };
 }
 
 /**

@@ -1,25 +1,17 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import type { ScreenReading } from '../../src/server/driver.ts';
+import { corpus, SCREENS } from '../support/screen-corpus.ts';
 
 /**
- * Screens of Claude Code 2.1.332, as `tmux capture-pane` gave them in a
- * 120×40 pane, trailing blanks removed: each start-up dialog, the ready
- * input box, local commands given as the launch prompt, (`s6-`) the
- * agent busy and idle, a draft in the box or none, in each mode, and
- * (`s7-`) the panels a launch prompt opens and the box once one closed, and
- * (`s8-`) an early Esc's screens: the prompt withdrawn into the empty box,
- * the turn interrupted over a draft, the busy screens before it, a prompt
- * glued to a draft, a permission dialog, a prompt taller than the box
- * withdrawn; (`s9-`) screens of Claude Code 2.1.341, whose key hints are in
- * lower case; (`s10-`) a `/compact` of Claude Code 2.1.346 running, and once an
- * Esc interrupted it; (`s11-`) the folder's trust of Claude Code 2.1.353, whose header
- * and question are no longer 2.1.332's. Named `<case>-<step>`: `-0` after the launch, `-1` after the
- * first keys, and so on; the temporary paths in them differ per capture.
+ * The saved screens (`test/fixtures/screens/`): what Claude Code drew in a
+ * 120×40 pane, as `tmux capture-pane` gave it, trailing blanks removed,
+ * named `<case>-<step>` (`-0` after the launch, `-1` after the first keys,
+ * and so on); the temporary paths in them differ per capture. The version
+ * of the agent that drew each is in `versions.json`, and the corpus loader
+ * gives it with the screen.
  */
-const SCREENS = fileURLToPath(new URL('../fixtures/screens/', import.meta.url));
 
 const TRUST: ScreenReading = { shows: 'dialog', dialog: 'trust-folder' };
 const BYPASS: ScreenReading = { shows: 'dialog', dialog: 'bypass-permissions' };
@@ -222,32 +214,254 @@ function wrap(row: string, width: number): string[] {
   return [row.slice(0, cut), ...wrap(` ${row.slice(cut + 1)}`, width)];
 }
 
+/** The 25 screens of dialogs by the choice list's rule, that the corpus holds. */
+const DIALOGS_BY_CHOICE = [
+  's1-apikey-0',
+  's9-apikey-0',
+  's1-bypass-0',
+  's1-bypass-1',
+  's1-bypass-esc-0',
+  's1-bypass-esc-1',
+  's1-bypass-yes-0',
+  's1-bypass-yes-1',
+  's1-login-noconfig-0',
+  's1-login-noconfig-1',
+  's1-login-nokey-0',
+  's1-login-nokey-1',
+  's1-onboarding-0',
+  's1-trust-0',
+  's1-trust-1',
+  's1-trust-bypass-0',
+  's1-trust-bypass-1',
+  's1-trust-bypass-2',
+  's1-trust-bypass-3',
+  's1-trust-esc-0',
+  's1-trust-esc-1',
+  's1-trust-yes-0',
+  's1-trust-yes-1',
+  's9-trust-0',
+  's11-trust-0',
+];
+
+/** The screens of dialogs with no choice list drawn: the security notes, and the three that wait for the box. */
+const DIALOGS_BY_OTHER_MEANS = [
+  's1-onboarding-1',
+  's9-permission-dialog-over-a-prompt',
+  's9-permission-dialog-over-an-undrawn-sentinel',
+  's9-plan-hidden-over-an-undrawn-sentinel',
+];
+
+/** The rows of a screen that hold any of the words, in the order the screen draws them; each word is on a row. */
+function rowsWith(name: string, ...words: string[]): string {
+  const rows = screen(name).split('\n');
+  for (const word of words) expect(rows.some((row) => row.includes(word))).toBe(true);
+  return rows.filter((row) => words.some((word) => row.includes(word))).join('\n');
+}
+
+/** A screen of the choice rows alone: a marker row and its options, under a neutral line. */
+function choice(...options: string[]): string {
+  const [selected, ...others] = options;
+  return [' Choose', ` ❯ ${selected}`, ...others.map((option) => `   ${option}`)].join('\n');
+}
+
 describe("the Claude Code driver's reading of the screen", () => {
-  it('has an expectation for every saved screen', () => {
+  it('has an expectation for every screen of the corpus', () => {
+    const saved = corpus();
+    const unexpected = saved
+      .filter(({ name }) => !(name in EXPECTED))
+      .map(({ name, version }) => `${name} (Claude Code ${version}) has no expectation`);
+    const unsaved = Object.keys(EXPECTED)
+      .filter((name) => !saved.some((one) => one.name === name))
+      .map((name) => `${name} is expected and not saved`);
+
+    expect([...unexpected, ...unsaved]).toEqual([]);
+    expect(saved.map(({ name }) => name).sort()).toEqual(Object.keys(EXPECTED).sort());
+  });
+
+  it.each(corpus().map(({ name, version }) => [name, version] as const))(
+    'reads %s (Claude Code %s)',
+    (name, version) => {
+      expect(readScreen(screen(name)), `${name} of Claude Code ${version}`).toEqual(EXPECTED[name]);
+    },
+  );
+
+  it('reads as a dialog exactly the screens listed here, and none else', () => {
     const saved = readdirSync(SCREENS)
       .filter((name) => name.endsWith('.txt'))
       .map((name) => name.slice(0, -'.txt'.length));
+    const dialogs = saved.filter((name) => readScreen(screen(name)).shows === 'dialog');
+    const listed = [...DIALOGS_BY_CHOICE, ...DIALOGS_BY_OTHER_MEANS];
 
-    expect(saved.sort()).toEqual(Object.keys(EXPECTED).sort());
-  });
-
-  it.each(Object.entries(EXPECTED))('reads %s', (name, reading) => {
-    expect(readScreen(screen(name))).toEqual(reading);
+    expect({
+      extra: dialogs.filter((name) => !listed.includes(name)),
+      missing: listed.filter((name) => !dialogs.includes(name)),
+    }).toEqual({ extra: [], missing: [] });
   });
 
   it.each([
-    ['s1-trust-0', TRUST],
-    ['s1-bypass-0', BYPASS],
-    ['s1-onboarding-0', ONBOARDING],
-    ['s1-onboarding-1', ONBOARDING],
-    ['s1-login-nokey-1', LOGIN],
-    ['s1-apikey-0', UNNAMED],
-    ['s1-ready-noprompt-final', INPUT_BOX],
-    ['s6-default-busy-draft', NOTHING],
-    ['s6-hook-PreToolUse-draft', NOTHING],
-    ['s6-default-idle-draft', INPUT_BOX],
-  ])('reads %s the same in a terminal 60 columns wide, its sentences wrapped', (name, reading) => {
-    expect(readScreen(narrowed(screen(name), 60))).toEqual(reading);
+    ['s11-trust-0', ['No, exit', 'Yes, I trust this folder']],
+    ['s1-bypass-0', ['No, exit', 'Yes, I accept']],
+    [
+      's1-login-nokey-1',
+      ['Claude account with subscription', 'Anthropic Console account', '3rd-party platform'],
+    ],
+    ['s1-onboarding-0', ['Auto (match terminal)', 'Dark mode', 'Light mode']],
+    ['s1-apikey-0', ['Yes', 'No (recommended)']],
+  ] as const)('reads %s by its choice rows alone', (name, words) => {
+    expect(readScreen(rowsWith(name, ...words))).toEqual(EXPECTED[name]);
+  });
+
+  describe("a dialog's name rests on the words of its choice rows, never on its header or question", () => {
+    const rewritten = (name: string, from: string | RegExp, to: string) => {
+      expect(screen(name)).toMatch(from);
+      return screen(name).replace(from, to);
+    };
+
+    it.each([
+      ['s1-bypass-0', 'Yes, I accept', 'Yes, go on'],
+      ['s1-login-nokey-1', /account/g, 'plan'],
+      ['s1-onboarding-0', /(Dark|Light) mode/g, 'Night'],
+    ] as const)('names none of %s when its choice is reworded %s → %s', (name, from, to) => {
+      expect(readScreen(rewritten(name, from, to))).toEqual(UNNAMED);
+    });
+
+    it('names none by a row outside the choice list, nor by a second list', () => {
+      const question = rewritten(
+        's1-apikey-0',
+        'Do you want to use this API key?',
+        'Yes, I trust this folder',
+      );
+      const second = [' ❯ a', '   b', '', ' ❯ Yes, I trust this folder', '   No'].join('\n');
+
+      expect(readScreen(question)).toEqual(UNNAMED);
+      expect(readScreen(second)).toEqual(UNNAMED);
+    });
+
+    it.each(['s1-bypass-0', 's1-login-nokey-1', 's1-onboarding-0', 's11-trust-0', 's1-apikey-0'])(
+      'falls to the anchors, which name nothing, when %s has no marker row',
+      (name) => {
+        expect(readScreen(rewritten(name, '❯', ' '))).toEqual(UNNAMED);
+      },
+    );
+
+    it('names the security notes by their own words, which have no choice row to rest on', () => {
+      expect(readScreen(screen('s1-onboarding-1'))).toEqual(ONBOARDING);
+    });
+
+    it('reads a dialog with no marker row and no anchor as a screen it does not know', () => {
+      const bare = rewritten('s11-trust-0', '❯', ' ').replace(/^ enter to confirm.*$/m, '');
+
+      expect(readScreen(bare)).toEqual(UNKNOWN);
+    });
+
+    it.each([
+      [['No, exit', 'Yes, I accept'], BYPASS],
+      [['No, exit', 'Yes, I trust this folder'], TRUST],
+      [['1. Claude account with subscription', '2. Anthropic Console account'], LOGIN],
+      [['✔ Auto', 'Dark mode', 'Light mode'], ONBOARDING],
+      [['Yes', 'No (recommended)'], UNNAMED],
+      [['No, exit', 'Yes, I accept the trust of this folder'], TRUST],
+      [['Accept the account', 'Decline'], LOGIN],
+    ] as const)('gives the choice %j the name %j, the first whose test holds', (options, named) => {
+      expect(readScreen(choice(...options))).toEqual(named);
+    });
+
+    it('is not named by a header of another dialog', () => {
+      const warned = [
+        ' WARNING: Claude Code running in Bypass Permissions mode',
+        choice('No, exit', 'Yes, I trust this folder'),
+      ].join('\n');
+
+      expect(readScreen(warned)).toEqual(TRUST);
+    });
+  });
+
+  describe('a choice list is read only where the screen has one', () => {
+    it.each([
+      ['a lone marker', [' Pick', ' ❯ only one']],
+      ['a prompt echoed above a list', ['❯ hello', '● ok', '  ❯ Yes', '    No']],
+      ['a shell command echoed above a list', ['! ls', '● ok', '  ❯ Yes', '    No']],
+      ['an option after a blank row', [' ❯ a', '', '    b']],
+      ["the theme picker's code preview", [' ❯ only', '  1  function greet() {', '  2 -  x']],
+      ['a marker with nothing after it', [' Pick', ' ❯ ', '   b']],
+    ] as const)('reads %s as a screen it does not know', (_what, rows) => {
+      expect(readScreen(rows.join('\n'))).toEqual(UNKNOWN);
+    });
+
+    it("reads a live input box by the box, not by a list or a panel's words in the conversation", () => {
+      const idle = screen('s6-default-idle-draft');
+      const listed = idle.replace('● Ready.', '  ❯ Yes\n    No');
+      const quoted = idle.replace(
+        '● Ready.',
+        '  ❯ Yes\n    No\n  Help General Commands Custom commands Esc to close',
+      );
+
+      expect(readScreen(listed)).toEqual(INPUT_BOX);
+      expect(readScreen(quoted)).toEqual(INPUT_BOX);
+    });
+
+    it.each([
+      's7-config-launch',
+      's7-config-list',
+      's7-model-launch',
+      's9-config-launch',
+      's9-model-launch',
+    ])(
+      "reads %s's list as a dialog once its panel's words are gone: the panel's words are what name it",
+      (name) => {
+        const withoutPanelWords = screen(name)
+          .split('\n')
+          .filter((row) => !/Settings\s+Status\s+Config\s+Usage\s+Stats|Select model/.test(row))
+          .join('\n');
+
+        expect(readScreen(withoutPanelWords)).toEqual(UNNAMED);
+      },
+    );
+
+    it('reads a permission dialog whose conversation is scrolled off as a dialog with no name', () => {
+      const scrolled = screen('s8-permission-dialog')
+        .split('\n')
+        .filter((row) => !/^[❯!]/.test(row))
+        .join('\n');
+
+      expect(readScreen(scrolled)).toEqual(UNNAMED);
+    });
+
+    it.each([
+      [[' Do you trust it?', ' ❯ 1. Yes, I trust this', '      folder', '   2. No, exit']],
+      [[' Trust this folder?', ' ❯ No, exit', '   Yes, I trust this', '     folder']],
+    ])(
+      'reads the options of a wrapped choice as one list, and names none whose words are split: %j',
+      (rows) => {
+        expect(readScreen(rows.join('\n'))).toEqual(UNNAMED);
+      },
+    );
+
+    it('reads a list between two rules as a dialog, never as an input box', () => {
+      const rule = '─'.repeat(120);
+
+      expect(readScreen(`${rule}\n ❯ No, exit\n   Yes\n${rule}`)).toEqual(UNNAMED);
+    });
+  });
+
+  it.each(
+    [
+      ...[
+        's1-trust-0',
+        's1-bypass-0',
+        's1-onboarding-0',
+        's1-onboarding-1',
+        's1-login-nokey-1',
+        's1-apikey-0',
+        's1-ready-noprompt-final',
+        's6-default-busy-draft',
+        's6-hook-PreToolUse-draft',
+        's6-default-idle-draft',
+      ],
+      ...DIALOGS_BY_CHOICE,
+    ].filter((name, at, names) => names.indexOf(name) === at),
+  )('reads %s the same in a terminal 60 columns wide, its sentences wrapped', (name) => {
+    expect(readScreen(narrowed(screen(name), 60)), name).toEqual(EXPECTED[name]);
   });
 
   describe("the folder's trust is named by its choice, not by the agent's header or question", () => {
@@ -256,11 +470,6 @@ describe("the Claude Code driver's reading of the screen", () => {
       expect(trust()).toContain(from);
       return trust().replace(from, to);
     };
-
-    it('reads the header and the question of 2.1.332 and of 2.1.353 alike', () => {
-      expect(readScreen(screen('s1-trust-0'))).toEqual(TRUST);
-      expect(readScreen(trust())).toEqual(TRUST);
-    });
 
     it('reads it with the header gone, or the question rewritten', () => {
       expect(readScreen(rewritten('Trust this folder?', ''))).toEqual(TRUST);
@@ -283,11 +492,6 @@ describe("the Claude Code driver's reading of the screen", () => {
         readScreen(rewritten('Yes, I trust this folder', 'Yes, let Claude work here')),
       ).toEqual(UNNAMED);
     });
-
-    it('takes no other dialog for it', () => {
-      expect(readScreen(screen('s1-bypass-0'))).toEqual(BYPASS);
-      expect(readScreen(screen('s1-apikey-0'))).toEqual(UNNAMED);
-    });
   });
 
   it('tells nothing of a blank screen: the agent has drawn nothing yet', () => {
@@ -308,11 +512,6 @@ describe("the Claude Code driver's reading of the screen", () => {
     const open = screen('s1-ready-noprompt-final').trimEnd().split('\n').slice(0, -2).join('\n');
 
     expect(readScreen(open)).toEqual(UNKNOWN);
-  });
-
-  it('takes the prompt arrow of a list for no input box', () => {
-    const rule = '─'.repeat(120);
-    expect(readScreen(`${rule}\n ❯ No, exit\n   Yes\n${rule}`)).toEqual(UNKNOWN);
   });
 
   it("takes no answer of the model's that ends in an ellipsis for the spinner", () => {

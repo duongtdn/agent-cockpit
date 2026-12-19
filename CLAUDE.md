@@ -695,6 +695,18 @@ to the file (all of them anew when the agent's version changed); a unit
 test fails while the file is not of the pinned version, so the commit that
 moves the pin records them again.
 
+The saved screens (`test/fixtures/screens`) are a corpus: each file's family
+(its name's text before its case) has the agent's version in `versions.json`,
+and `test/support/screen-corpus.ts` gives every screen with it. The unit test
+over them names the version in each case's title (`reads <name> (Claude Code
+<version>)`), so a reading that moves fails saying which agent's screen it
+was. A new agent's dialog screens join the corpus by
+`RECORD_SCREENS=1 pnpm test:contract test/contract/dialogs.test.ts` on that
+agent: the rows that meet a start-up dialog save its screen as
+`v<version>-<case>.txt` and the run adds the family to the manifest; the unit
+test then fails for each new screen until its expectation is written, which is
+a person reading the screen.
+
 One level owns each criterion: unit tests the decisions, state machines,
 interleavings, refusals and edge cases; integration tests only what real
 tmux, processes, files and sockets show; the contract suite the agent's

@@ -36,6 +36,8 @@ export default defineConfig({
             'test/support/tmux-sockets-global.ts',
             // With RECORD_HOOK_PAYLOADS=1, the run records the agent's hook payloads.
             'test/support/hooks/payload-recording-global.ts',
+            // With RECORD_SCREENS=1, the run joins the agent's version to the saved screens.
+            'test/support/screen-recording-global.ts',
           ],
           setupFiles: ['test/support/tmux-sockets-setup.ts', 'test/support/timeline-setup.ts'],
           testTimeout: PATIENCE.contractTest,

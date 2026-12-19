@@ -6,7 +6,18 @@ may break.
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- A start-up dialog of Claude Code is recognized by its choice, not by its
+  header or its question: a screen that asks the person to pick between rows
+  (a `❯` mark on one of them) is a dialog the session waits on in the
+  terminal, with `pending: [{ kind: 'terminal' }]`, where a reworded one used
+  to be taken for a screen the driver did not know and could end a launch
+  `unobservable` after 30 seconds. The bypass warning, the login choice and
+  the first run's theme picker keep their names (`bypass-permissions`,
+  `login`, `onboarding`) when only their header or question changes; a
+  dialog whose choice is worded in a way the driver does not know is a
+  dialog with no name, never another one.
 
 ## 0.5.1 - 2026-12-19
 
