@@ -59,6 +59,12 @@ export default defineConfig({
         },
       },
       {
+        // The nightly's canary: what the driver's reader concludes of the screens and
+        // transcripts the newest agent's rows recorded again, against the corpus's.
+        // It reads files, runs no agent and makes no model call; `pnpm test:canary`.
+        test: { name: 'canary', include: ['test/canary/**/*.test.ts'] },
+      },
+      {
         // CI's sanity check: the main journeys once each, on the pinned agent
         // against the scripted API, one at a time.
         test: {

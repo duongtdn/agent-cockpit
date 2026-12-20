@@ -62,6 +62,7 @@
     "test:coverage:merge": "vitest --merge-reports=test-results/coverage-runs --coverage --reporter=dot",
     "test:coverage:fast": "vitest run --project unit --project integration --coverage --coverage.thresholds.lines=0 --coverage.thresholds.branches=0 --reporter=default --reporter=blob --outputFile.blob=test-results/coverage-runs/fast.json",
     "test:coverage:contract": "vitest run --project contract --coverage --coverage.thresholds.lines=0 --coverage.thresholds.branches=0 --reporter=default --reporter=blob --reporter=./test/contract/results-reporter.ts --outputFile.blob=test-results/coverage-runs/contract.json",
+    "test:canary": "vitest run --project canary",
     "test:smoke": "vitest run --project smoke",
     "test:live": "vitest run --project live --reporter=default --reporter=./test/contract/results-reporter.ts",
     "test:browser": "vitest run --project browser",

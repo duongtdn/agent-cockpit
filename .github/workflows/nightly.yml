@@ -19,6 +19,16 @@
 # issue named with the newest version (or comments on the one open already), each failed row
 # under what the pinned run says of it: changed with the newest release, failing on the pinned
 # agent too, failing on the pinned agent alone, or failing on the minimum machine alone.
+#
+# The canary: the newest release's rows also record again the screens and transcripts the saved
+# corpus holds (`RECORD_SCREENS`, `RECORD_TRANSCRIPTS`, into a folder of the run's own, never the
+# corpus: nothing is committed), and `pnpm test:canary` compares what the driver's reader
+# concludes of each with what it concludes of the saved one of the same case on that version or the
+# nearest earlier one: never their characters. It runs no agent and makes no model call. A screen
+# or transcript read differently is told in the night's issue as its own section, apart from the
+# rows that failed, even when every row passed: the agent's screen changed, which no row may have
+# noticed. Its findings are kept as the artifact `canary-claude-code-<version>`, which the release
+# procedure does not read.
 name: Nightly
 
 on:
@@ -109,7 +119,27 @@ jobs:
           printed="$(node_modules/.bin/claude --version)"
           echo "$printed"
           test "$printed" = "$EXPECTED (Claude Code)"
-      - run: pnpm test:contract
+      # The newest release's rows record their screens and transcripts into a folder of their own.
+      - name: Run the contract rows
+        env:
+          RECORD_SCREENS: ${{ matrix.agent == 'newest' && '1' || '' }}
+          RECORD_TRANSCRIPTS: ${{ matrix.agent == 'newest' && '1' || '' }}
+          RECORD_INTO: ${{ runner.temp }}/canary-recorded
+        run: pnpm test:contract
+      - name: Compare what the newest release recorded with the saved screens and transcripts
+        if: always() && matrix.agent == 'newest'
+        env:
+          CANARY_RECORDED: ${{ runner.temp }}/canary-recorded
+          CANARY_VERSION: ${{ needs.versions.outputs.newest }}
+          CANARY_OUT: test-results/canary.json
+        run: pnpm test:canary
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.agent == 'newest'
+        with:
+          name: canary-claude-code-${{ needs.versions.outputs.newest }}
+          path: test-results/canary.json
+          if-no-files-found: ignore
+          retention-days: 90
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -180,7 +210,13 @@ jobs:
         with:
           pattern: contract-*
           path: results
-      - name: Tell what the run found, in the run's summary and, when a row failed, in an issue
+      # Apart from the contract results: the release procedure reads every `contract-*` folder's
+      # `contract.json` and must not meet a canary's file.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: canary-*
+          path: results
+      - name: Tell what the run found, in the run's summary and, when a row failed or a screen reads differently, in an issue
         env:
           GH_TOKEN: ${{ github.token }}
           PINNED: ${{ needs.versions.outputs.pinned }}
@@ -192,6 +228,7 @@ jobs:
             --pinned "$PINNED" "results/contract-pinned-claude-code-$PINNED/contract.json" \
             --newest "$NEWEST" "results/contract-newest-claude-code-$NEWEST/contract.json" \
             --minimum "results/contract-minimum-claude-code-$PINNED/contract.json" "$MINIMUM_RESULT" \
+            --canary "$NEWEST" "results/canary-claude-code-$NEWEST/canary.json" \
             --ref "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --run "$RUN_URL" \
             --summary "$GITHUB_STEP_SUMMARY" --issue issue.md
           if [ ! -e issue.md ]; then

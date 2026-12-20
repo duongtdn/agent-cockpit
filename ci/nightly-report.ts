@@ -6,11 +6,14 @@
  * the machine each ran on; when a row failed, a run left no results, the
  * minimum machine's run failed elsewhere or ran another tmux, it also
  * writes the issue to open, named with the newest version, each failed row
- * under what the pinned run says of it.
+ * under what the pinned run says of it. The canary's findings, when the
+ * newest release's rows recorded screens the driver's reader now reads
+ * differently from the saved ones, are told in a section of their own, and
+ * open the issue even when every row passed.
  *
  * Usage: `node ci/nightly-report.ts --pinned <version> <contract.json>
  * --newest <version> <contract.json> --minimum <contract.json> <job result>
- * --ref <ref> --commit <sha> --run <url> --summary <file> --issue <file>`
+ * --canary <version> <canary.json> --ref <ref> --commit <sha> --run <url> --summary <file> --issue <file>`
  * (the job result as GitHub gives it: `success`, `failure`, …). The summary
  * is appended to; the issue file is written only when there is one to
  * open: its first line the title, a blank line, then the body.
@@ -34,12 +37,50 @@ export interface MinimumRun extends AgentRun {
   readonly jobFailed: boolean;
 }
 
-/** The night's three runs. */
+/** One case the agent now shows or writes differently, as `pnpm test:canary` writes it. */
+export interface CanaryChange {
+  readonly kind: 'screen' | 'transcript';
+  readonly case: string;
+  /** What the driver's reader concluded of the saved one, and concludes of the recorded one. */
+  readonly was: unknown;
+  readonly is: unknown;
+  readonly oldVersion: string;
+  readonly newVersion: string;
+  /** A screen's text, saved and recorded; a transcript has none. */
+  readonly oldText?: string;
+  readonly newText?: string;
+}
+
+/** What the canary found, `canary.json`. */
+export interface CanaryFindings {
+  readonly compared: number;
+  readonly comparedScreens: number;
+  readonly comparedTranscripts: number;
+  readonly changed: readonly CanaryChange[];
+  /** Cases recorded with no saved one of that version or an earlier one. */
+  readonly noReference: readonly string[];
+  /** Cases saved for that version or an earlier one that the rows did not record again. */
+  readonly notRecorded: readonly string[];
+  /** Cases the canary leaves out of the comparison, each with why: told on every run. */
+  readonly notCompared: readonly { readonly case: string; readonly reason: string }[];
+}
+
+/** The newest release's canary: its version, and what it found, or nothing when it left no file. */
+export interface CanaryRun {
+  readonly version: string;
+  readonly findings: CanaryFindings | undefined;
+}
+
+/** The night's three runs, and the canary of the newest release's. */
 export interface NightlyRuns {
   readonly pinned: AgentRun;
   readonly newest: AgentRun;
   readonly minimum: MinimumRun;
+  readonly canary: CanaryRun;
 }
+
+/** The most of an issue's body the changed screens take: GitHub's limit is 65,536 characters. */
+const BODY_LIMIT = 48_000;
 
 /** Where the night's run ran. */
 export interface RunPlace {
@@ -119,6 +160,107 @@ function minimumProblems(minimum: MinimumRun, failedRows: number): string[] {
   return problems;
 }
 
+/** A fenced block that its own text cannot close: the fence is longer than any run of backticks in it. */
+function fenced(text: string): string[] {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map(({ length }) => length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return [fence, text.replace(/\n$/, ''), fence];
+}
+
+/** A changed screen or transcript, told with what the reader concluded of both, and the screens' text. */
+function changeSection(change: CanaryChange, canary: CanaryRun): string {
+  const what = change.kind === 'screen' ? 'screen' : 'transcript';
+  const readings = [
+    `The driver read the saved ${what} (Claude Code ${change.oldVersion}) as \`${JSON.stringify(change.was)}\``,
+    `and reads the one recorded again (Claude Code ${change.newVersion}) as \`${JSON.stringify(change.is)}\`.`,
+  ];
+  const texts =
+    change.oldText === undefined || change.newText === undefined
+      ? [
+          '',
+          `Its entries are in the artifact \`canary-claude-code-${canary.version}\` of the run, not here.`,
+        ]
+      : [
+          '',
+          `Saved (Claude Code ${change.oldVersion}):`,
+          '',
+          ...fenced(change.oldText),
+          '',
+          `Recorded again (Claude Code ${change.newVersion}):`,
+          '',
+          ...fenced(change.newText),
+        ];
+  return [
+    `### The agent's ${what} for \`${change.case}\` changed (Claude Code ${change.oldVersion} -> ${change.newVersion})`,
+    '',
+    readings.join(' '),
+    ...texts,
+    '',
+  ].join('\n');
+}
+
+/**
+ * The canary's sections: each changed screen or transcript its own, as many
+ * as fit under the bound with the rest of the body, the others named only.
+ */
+function canarySections(canary: CanaryRun, restLength: number): string[] {
+  const changed = canary.findings?.changed ?? [];
+  const told: string[] = [];
+  let length = restLength;
+  let at = 0;
+  for (; at < changed.length; at += 1) {
+    const text = changeSection(changed[at] as CanaryChange, canary);
+    if (length + text.length > BODY_LIMIT) break;
+    told.push(text);
+    length += text.length;
+  }
+  const left = changed.slice(at);
+  if (left.length === 0) return told;
+  return [
+    ...told,
+    [
+      `### Canary: ${left.length} more changed, named only (their texts are in the artifact ` +
+        `\`canary-claude-code-${canary.version}\`)`,
+      '',
+      ...left.map(({ kind, case: name }) => `- the ${kind} for \`${name}\``),
+      '',
+    ].join('\n'),
+  ];
+}
+
+/** The cases the canary could not compare, apart from the ones that changed. */
+function canaryLists(canary: CanaryRun): string[] {
+  const { noReference = [], notRecorded = [], notCompared = [] } = canary.findings ?? {};
+  const list = <Item>(
+    heading: string,
+    items: readonly Item[],
+    show: (item: Item) => string,
+  ): string[] =>
+    items.length === 0
+      ? []
+      : [`### Canary: ${heading}`, '', ...items.map((item) => `- ${show(item)}`), ''];
+  const named = (name: string) => `\`${name}\``;
+  return [
+    ...list('not recorded this night, so not compared with the saved one', notRecorded, named),
+    ...list('no earlier saved one to compare with', noReference, named),
+    ...list(
+      'left out of the comparison, until their rows record what the saved one holds',
+      notCompared,
+      ({ case: name, reason }) => `${named(name)}: ${reason}`,
+    ),
+  ];
+}
+
+/** What the canary compared and found, in a sentence. */
+function canaryCount(canary: CanaryRun): string {
+  const findings = canary.findings;
+  if (findings === undefined) return '';
+  const compared = `${findings.comparedScreens} screens and ${findings.comparedTranscripts} transcripts`;
+  return findings.changed.length === 0
+    ? `The canary compared ${compared} the newest agent's rows recorded with the saved ones: none reads differently.`
+    : `The canary compared ${compared}: ${findings.changed.length} read differently.`;
+}
+
 function section(heading: string, rows: readonly Failure[]): string[] {
   return rows.length === 0
     ? []
@@ -142,7 +284,7 @@ function section(heading: string, rows: readonly Failure[]): string[] {
  * @returns The summary, and the issue when there is one to open.
  */
 export function nightlyReport(runs: NightlyRuns, place: RunPlace): NightlyReport {
-  const { pinned, newest, minimum } = runs;
+  const { pinned, newest, minimum, canary } = runs;
   const onPinned = new Set(failures(pinned).map(({ key }) => key));
   const onNewest = new Set(failures(newest).map(({ key }) => key));
   const changed = failures(newest).filter(({ key }) => !onPinned.has(key));
@@ -155,13 +297,14 @@ export function nightlyReport(runs: NightlyRuns, place: RunPlace): NightlyReport
     { label: newest.version, run: newest },
     { label: `${minimum.version} on the minimum machine`, run: minimum },
   ].filter(({ run }) => run.results === undefined);
+  const canaryMissing = canary.findings === undefined;
   const where = `on \`${place.ref}\` at ${place.commit.slice(0, 12)}`;
   const intro = [
     `The contract suite ran ${where} on Claude Code ${newest.version}, npm's \`latest\`, ` +
       `beside the pinned ${pinned.version}: ${place.url}`,
     '',
   ];
-  const body = [
+  const rest = [
     ...intro,
     ...section(
       `Changed with ${newest.version}: pass on the pinned ${pinned.version}, fail on ${newest.version}`,
@@ -175,7 +318,7 @@ export function nightlyReport(runs: NightlyRuns, place: RunPlace): NightlyReport
       minimumOnly,
     ),
     ...minimumMachine,
-    ...(missing.length === 0
+    ...(missing.length === 0 && !canaryMissing
       ? []
       : [
           '### No results',
@@ -183,13 +326,26 @@ export function nightlyReport(runs: NightlyRuns, place: RunPlace): NightlyReport
           ...missing.map(
             ({ label }) => `- ${label}: the run left no results; its rows are not known.`,
           ),
+          ...(canaryMissing
+            ? [
+                `- the canary on ${canary.version}: it left no findings; the agent's screens were not compared with the saved ones.`,
+              ]
+            : []),
           '',
         ]),
-    ...machines(runs),
   ].join('\n');
+  const tail = [...canaryLists(canary), ...machines(runs)].join('\n');
+  const canaryTold = canarySections(canary, rest.length + tail.length);
+  const body = [rest, ...canaryTold, tail].join('\n');
+  const changedScreens = canary.findings?.changed.length ?? 0;
   const found =
-    changed.length + both.length + pinnedOnly.length + minimumOnly.length + minimumMachine.length;
-  if (found + missing.length === 0) {
+    changed.length +
+    both.length +
+    pinnedOnly.length +
+    minimumOnly.length +
+    minimumMachine.length +
+    changedScreens;
+  if (found + missing.length + (canaryMissing ? 1 : 0) === 0) {
     const count = newest.results?.behaviors.length ?? 0;
     return {
       summary: [
@@ -197,6 +353,9 @@ export function nightlyReport(runs: NightlyRuns, place: RunPlace): NightlyReport
         `Every row passed on each run: ${count} behaviors on ${newest.version}, ` +
           `and on tmux ${minimum.minimumTmux}, the cockpit's minimum.`,
         '',
+        canaryCount(canary),
+        '',
+        ...canaryLists(canary),
         ...machines(runs),
       ].join('\n'),
     };
@@ -219,6 +378,17 @@ function option(name: string, count = 1): string[] {
   const values = at === -1 ? [] : process.argv.slice(at + 1, at + 1 + count);
   if (values.length !== count) throw new Error(`${name} takes ${count} value(s)`);
   return values;
+}
+
+function canaryRun([version, file]: string[]): CanaryRun {
+  if (version === undefined || file === undefined)
+    throw new Error('the canary takes a version and a file');
+  return {
+    version,
+    findings: existsSync(file)
+      ? (JSON.parse(readFileSync(file, 'utf8')) as CanaryFindings)
+      : undefined,
+  };
 }
 
 function agentRun([version, file]: string[]): AgentRun {
@@ -256,6 +426,7 @@ function main(): void {
       pinned,
       newest: agentRun(option('--newest', 2)),
       minimum: minimumRun(pinned, option('--minimum', 2)),
+      canary: canaryRun(option('--canary', 2)),
     },
     { ref, commit, url },
   );

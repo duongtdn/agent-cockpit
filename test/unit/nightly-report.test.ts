@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { type AgentRun, type MinimumRun, nightlyReport } from '../../ci/nightly-report.ts';
+import {
+  type AgentRun,
+  type CanaryChange,
+  type CanaryFindings,
+  type CanaryRun,
+  type MinimumRun,
+  type NightlyRuns,
+  type RunPlace,
+  nightlyReport as reportOf,
+} from '../../ci/nightly-report.ts';
 import type { BehaviorResult, ContractResults } from '../contract/results.ts';
 
 const PLACE = {
@@ -52,6 +61,45 @@ function minimum(
     minimumTmux: '3.2a',
     jobFailed,
   };
+}
+
+/** What the canary finds on a night when nothing reads differently. */
+function canary(findings: Partial<CanaryFindings> | null = {}, version = '2.1.337'): CanaryRun {
+  return {
+    version,
+    findings:
+      findings === null
+        ? undefined
+        : {
+            compared: 20,
+            comparedScreens: 15,
+            comparedTranscripts: 5,
+            changed: [],
+            noReference: [],
+            notRecorded: [],
+            notCompared: [],
+            ...findings,
+          },
+  };
+}
+
+const screenChange = (name: string, newText = 'a dialog\nTrust this folder?'): CanaryChange => ({
+  kind: 'screen',
+  case: name,
+  was: { shows: 'input-box' },
+  is: { shows: 'dialog', dialog: 'trust-folder' },
+  oldVersion: '2.1.332',
+  newVersion: '2.1.337',
+  oldText: '╭─────╮\n│ > │\n╰─────╯',
+  newText,
+});
+
+/** The night's report, with a canary that found nothing unless the test says otherwise. */
+function nightlyReport(
+  runs: Omit<NightlyRuns, 'canary'> & { canary?: CanaryRun },
+  place: RunPlace,
+) {
+  return reportOf({ canary: canary(), ...runs }, place);
 }
 
 describe("the nightly run's report", () => {
@@ -250,5 +298,142 @@ describe("the nightly run's report", () => {
     expect(report.issue?.body).toContain(
       "### The minimum machine ran tmux unknown, not the cockpit's minimum, 3.2a",
     );
+  });
+
+  describe('the canary', () => {
+    const green = { pinned: run('2.1.332', []), newest: run('2.1.337', []), minimum: minimum() };
+
+    it('open an issue for a screen read differently with every row green, as its own section with the old and new text', () => {
+      const report = nightlyReport(
+        { ...green, canary: canary({ changed: [screenChange('box-tall-0')] }) },
+        PLACE,
+      );
+
+      expect(report.issue?.title).toBe('Nightly contract run: Claude Code 2.1.337');
+      const body = report.issue?.body ?? '';
+      expect(body).toContain(
+        "### The agent's screen for `box-tall-0` changed (Claude Code 2.1.332 -> 2.1.337)",
+      );
+      expect(body).toContain('╭─────╮\n│ > │\n╰─────╯');
+      expect(body).toContain('a dialog\nTrust this folder?');
+      expect(body).toContain('{"shows":"input-box"}');
+      expect(body).toContain('{"shows":"dialog","dialog":"trust-folder"}');
+      expect(report.summary).toBe(body);
+    });
+
+    it("keep a changed screen's section apart from the failed rows' sections", () => {
+      const report = nightlyReport(
+        {
+          ...green,
+          newest: run('2.1.337', [2]),
+          canary: canary({ changed: [screenChange('box-tall-0')] }),
+        },
+        PLACE,
+      );
+
+      const body = report.issue?.body ?? '';
+      const rows = body.indexOf('### Changed with 2.1.337');
+      const screen = body.indexOf("### The agent's screen for");
+      expect(rows).toBeGreaterThan(-1);
+      expect(screen).toBeGreaterThan(rows);
+      expect(body.slice(rows, screen)).toContain('- 2 — Row 2');
+      expect(body.slice(screen)).not.toContain('Row 2');
+    });
+
+    it('open no issue when nothing reads differently, and say in the summary what was compared', () => {
+      const report = nightlyReport(green, PLACE);
+
+      expect(report.issue).toBeUndefined();
+      expect(report.summary).toContain(
+        "The canary compared 15 screens and 5 transcripts the newest agent's rows recorded with the saved ones: none reads differently.",
+      );
+      expect(report.summary).not.toContain("The agent's screen");
+    });
+
+    it('count a canary that left no findings as a run with no results, and open the issue', () => {
+      const report = nightlyReport({ ...green, canary: canary(null) }, PLACE);
+
+      expect(report.issue?.body).toContain(
+        "### No results\n\n- the canary on 2.1.337: it left no findings; the agent's screens were not compared with the saved ones.\n",
+      );
+    });
+
+    it('tell the later screens by name only when the first take the body to its bound, the body under 65,536', () => {
+      const wide = 'x'.repeat(5_000);
+      const changed = Array.from({ length: 30 }, (_, at) => screenChange(`box-${at}`, wide));
+
+      const report = nightlyReport({ ...green, canary: canary({ changed }) }, PLACE);
+
+      const body = report.issue?.body ?? '';
+      expect(body.length).toBeLessThan(65_536);
+      expect(body).toContain("### The agent's screen for `box-0` changed");
+      expect(body).not.toContain("### The agent's screen for `box-29` changed");
+      expect(body).toMatch(/### Canary: \d+ more changed, named only/);
+      expect(body).toContain('- the screen for `box-29`');
+      expect(body).toContain('canary-claude-code-2.1.337');
+    });
+
+    it('tell a transcript read differently by both readings, with no entries', () => {
+      const change: CanaryChange = {
+        kind: 'transcript',
+        case: 'interrupts',
+        was: { interruptions: 2 },
+        is: { interruptions: 1 },
+        oldVersion: '2.1.332',
+        newVersion: '2.1.337',
+      };
+
+      const report = nightlyReport({ ...green, canary: canary({ changed: [change] }) }, PLACE);
+
+      const body = report.issue?.body ?? '';
+      expect(body).toContain(
+        "### The agent's transcript for `interrupts` changed (Claude Code 2.1.332 -> 2.1.337)",
+      );
+      expect(body).toContain('{"interruptions":2}');
+      expect(body).toContain('{"interruptions":1}');
+      expect(body).toContain('canary-claude-code-2.1.337');
+      expect(body).not.toContain('```');
+    });
+
+    it('list the cases not recorded and the cases with no reference apart from the changes, and open no issue for them', () => {
+      const report = nightlyReport(
+        { ...green, canary: canary({ notRecorded: ['panel-cost-0'], noReference: ['box-new-0'] }) },
+        PLACE,
+      );
+
+      expect(report.issue).toBeUndefined();
+      expect(report.summary).toContain(
+        '### Canary: not recorded this night, so not compared with the saved one\n\n- `panel-cost-0`\n',
+      );
+      expect(report.summary).toContain(
+        '### Canary: no earlier saved one to compare with\n\n- `box-new-0`\n',
+      );
+      expect(report.summary).not.toContain("The agent's screen");
+    });
+
+    it('list the cases left out of the comparison with their reasons, on a clean night and on a night with an issue', () => {
+      const notCompared = [{ case: 'interrupts', reason: 'its row records one scenario' }];
+      const heading =
+        '### Canary: left out of the comparison, until their rows record what the saved one holds\n\n- `interrupts`: its row records one scenario\n';
+
+      const clean = nightlyReport({ ...green, canary: canary({ notCompared }) }, PLACE);
+      const changed = nightlyReport(
+        { ...green, canary: canary({ notCompared, changed: [screenChange('box-0')] }) },
+        PLACE,
+      );
+
+      expect(clean.issue).toBeUndefined();
+      expect(clean.summary).toContain(heading);
+      expect(changed.issue?.body).toContain(heading);
+    });
+
+    it('fence a screen with a longer fence than any run of backticks it holds', () => {
+      const report = nightlyReport(
+        { ...green, canary: canary({ changed: [screenChange('box-0', 'a ``` b')] }) },
+        PLACE,
+      );
+
+      expect(report.issue?.body).toContain('````\na ``` b\n````');
+    });
   });
 });
