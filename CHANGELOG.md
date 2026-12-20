@@ -4,7 +4,11 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
-## Unreleased
+## 0.5.2 - 2026-12-20
+
+The Claude Code driver's tested range is 2.1.346 to 2.1.353.
+
+Tested on Ubuntu 26.04.1 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
 
 ### Fixed
 
@@ -37,6 +41,17 @@ may break.
   from the first three-number token of the first line `claude --version`
   prints (`Claude Code 2.1.354`, `v2.1.353`), not only a line that begins with
   it.
+
+### Changed
+
+- The driver reads the agent's wording in one module, each reading with the
+  versions of Claude Code it was seen on and a fallback for when the agent
+  rewords it: by structure where the agent gives one (a start-up dialog by its
+  choice, an entry by its fields), by its words otherwise.
+- A nightly run now compares the screens and transcripts of the newest Claude
+  Code release with the saved ones and reports each that reads differently.
+- Tests and documents are restated around what each guards; no change to the
+  package's interface.
 
 ## 0.5.1 - 2026-12-19
 
