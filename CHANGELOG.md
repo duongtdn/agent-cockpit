@@ -4,7 +4,11 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
-## Unreleased
+## 0.5.3 - 2026-12-20
+
+The Claude Code driver's tested range is 2.1.346 to 2.1.353.
+
+Tested on Ubuntu 26.04.1 LTS (tmux 3.6) and Ubuntu 22.04.5 LTS (tmux 3.2a), Linux x64.
 
 ### Fixed
 
