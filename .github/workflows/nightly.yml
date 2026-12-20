@@ -211,11 +211,14 @@ jobs:
           pattern: contract-*
           path: results
       # Apart from the contract results: the release procedure reads every `contract-*` folder's
-      # `contract.json` and must not meet a canary's file.
+      # `contract.json` and must not meet a canary's file. Named and given its own folder: the
+      # action puts a single match straight into `path`, several into one folder each, so the
+      # file's place must not depend on how many artifacts match.
       - uses: actions/download-artifact@v8
+        continue-on-error: true
         with:
-          pattern: canary-*
-          path: results
+          name: canary-claude-code-${{ needs.versions.outputs.newest }}
+          path: results/canary
       - name: Tell what the run found, in the run's summary and, when a row failed or a screen reads differently, in an issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -228,7 +231,7 @@ jobs:
             --pinned "$PINNED" "results/contract-pinned-claude-code-$PINNED/contract.json" \
             --newest "$NEWEST" "results/contract-newest-claude-code-$NEWEST/contract.json" \
             --minimum "results/contract-minimum-claude-code-$PINNED/contract.json" "$MINIMUM_RESULT" \
-            --canary "$NEWEST" "results/canary-claude-code-$NEWEST/canary.json" \
+            --canary "$NEWEST" results/canary/canary.json \
             --ref "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --run "$RUN_URL" \
             --summary "$GITHUB_STEP_SUMMARY" --issue issue.md
           if [ ! -e issue.md ]; then
