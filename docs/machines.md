@@ -206,7 +206,10 @@ Ubuntu 22.04, tmux 3.2a, in a container). It keeps each contract run's
 results as an artifact, `contract-pinned-claude-code-<version>`,
 `contract-newest-claude-code-<version>` and
 `contract-minimum-claude-code-<version>`, each holding a `contract.json`
-that names the machine it ran on. The run is green when all three passed
+that names the machine it ran on. It keeps one more artifact,
+`canary-claude-code-<version>`, with the screens and transcripts of the newest
+release that read differently from the saved ones; the procedure below does not
+read it. The run is green when all three passed
 every row, and the minimum machine's integration tests passed too. The maintainer, cutting a
 release with the GitHub CLI (`gh`) logged in:
 

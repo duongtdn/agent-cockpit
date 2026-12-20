@@ -169,16 +169,23 @@ in all of `src/` (`session-host/pty.ts`; no static or type import);
   (`node ci/check.ts --machine minimum`). Each run keeps its
   `contract.json`, which names the machine it ran on (`machine`: platform,
   system, kernel, architecture, tmux), as an artifact
-  `contract-<pinned|newest|minimum>-claude-code-<version>`, 90 days.
-  `ci/nightly-report.ts` writes the run's summary and, when a row failed or
-  a run left no results, the issue it opens, titled with the newest
+  `contract-<pinned|newest|minimum>-claude-code-<version>`, 90 days. The
+  newest release's rows also record their screens and transcripts again
+  (`RECORD_SCREENS=1`, `RECORD_TRANSCRIPTS=1`, `RECORD_INTO=<folder>`: into
+  that folder, never the corpus), and `pnpm test:canary` compares what the
+  driver's reader concludes of each with what it concludes of the saved one
+  (see "The agent's wording"); its findings are the artifact
+  `canary-claude-code-<version>`, 90 days.
+  `ci/nightly-report.ts` writes the run's summary and, when a row failed, a
+  screen or transcript reads differently, or a run left no results, the issue it opens, titled with the newest
   version (a later failing night comments on the open one): each failed
   row, and each failed test that names no behavior (`otherFailures` in
   `contract.json`), under "changed with" the release, failing on the
   pinned agent "too", or on the pinned agent "alone", or on the minimum
   machine alone; the minimum machine's run failing with no row failed (its
   integration tests), or on another tmux than the cockpit's minimum, opens
-  one too. A run on another
+  one too; each screen or transcript the canary found read differently is a
+  section of its own, apart from the rows that failed. A run on another
   branch than `main` titles its issue with the branch.
 
 ## The contract suite
@@ -718,7 +725,8 @@ prompt) are held by the saved transcripts (`test/fixtures/transcripts`,
 each with the version its entries carry, and are read by the entry's fields
 with the words as the other anchor. Rows record them when the variable is set and are inert
 otherwise, under the fixtures' own names, so that a new run of a version
-replaces its file: `RECORD_TRANSCRIPTS=1` on rows 119
+replaces its file (with `RECORD_INTO=<folder>` they write there instead, the
+corpus and its manifest left alone): `RECORD_TRANSCRIPTS=1` on rows 119
 (`task-notification-shell`), 125 (`local-commands`) and 130 (`interrupts`);
 `RECORD_SCREENS=1` on rows 89 and 122 (the panels), 120 (`working-turn-0`,
 `working-draft-0`), 119 (`dialog-over-draft-0`) and 103, 105 and 107
@@ -728,6 +736,65 @@ row that records them: they are made as the first were, from a scripted
 session, and the unit tests then fail for each new file until a person has
 written what it shows. The
 `input-box/` screens have their own `versions.json`.
+
+### The agent's wording
+
+The agent's words change from one release to the next; a decision that rests
+on them alone breaks the day they do. Four rules keep the driver and the
+contract suite from that.
+
+- **Wording is never the sole evidence.** A decision the driver or a row takes
+  from the agent's screen or record is taken from a structured signal where
+  one exists: a hook, a field of the transcript, the process, the terminal's
+  structure. Where none exists it is taken from the least wording that is
+  stable, and from more than one independent anchor where the decision allows
+  it. A screen the reader cannot name is a declared state, shown as it is,
+  never read as another. The driver's words live in
+  `src/claude-code/agent-wording.ts`, each with the versions it was seen on
+  (above); a new one goes there.
+- **A contract row names the promise it guards.** The title's clause says what
+  an app can rely on, and the row asserts that effect, not how the agent
+  presents it. An agent's text, key or option a row must match goes through
+  `test/contract/dialog-keys.ts` (`test/contract/form-keys.ts` for the form
+  dialog): a signal or a role of its table, whose failure
+  (`AgentSignalError`) says the agent changed, not the driver. A new wording
+  goes into the table, never as a literal in a row.
+- **Every time a row waits under comes from `PATIENCE`**
+  (`test/support/patience.ts`); none is a literal beside a scaled one.
+- **Two unit tests hold the last two**: `test/unit/agent-signals.test.ts` (a
+  signal's words in a row's code) and `test/unit/literal-bounds.test.ts` (a
+  literal bound), each with its allow-list and the reason of each entry. What
+  they cannot see, a new wording no signal holds yet, is review's: ask "what
+  would this row do on a release that rewords this?".
+
+The canary watches what the rules cannot: that the agent's screen for a case
+still reads as it did. The newest release's rows in the nightly run record
+their screens and transcripts again, into a folder of the run's choosing
+(`RECORD_INTO=<folder>` beside `RECORD_SCREENS=1` and `RECORD_TRANSCRIPTS=1`;
+the corpus is never written, and nothing is committed), and `pnpm test:canary`
+(`CANARY_RECORDED=<folder> CANARY_VERSION=<version> CANARY_OUT=<file>`)
+compares, case by case, what the driver's reader concludes of each recorded
+screen or transcript with what it concludes of the saved one of the same case
+on that version or the nearest earlier one: never their characters
+(`test/support/canary.ts`). It runs no agent and makes no model call. A case
+with no earlier saved one, or a saved one the rows did not record, is listed
+in the run's summary; one read differently opens the night's issue, as its own
+section with the old and the new screen, even when every row passed. A person
+then reads the new screen, adds it to the corpus (`RECORD_SCREENS=1`, above)
+with its expectation, and changes the reader or its words in the one module.
+
+Three lists stand in every night's summary (and in its issue), with the reason
+of each entry, so that what the canary cannot watch stays in view: the cases
+recorded with no earlier saved one (`noReference`: dialogs saved under the
+start-up families, which carry no version in their name), the saved ones no
+row records (`notRecorded`: the empty and plain box, the permission dialog,
+the open config panel), and the cases left out of the comparison on purpose
+(`NOT_COMPARED` in `test/support/canary.ts`, each entry with its reason: a row
+that does not yet record the scenario the corpus holds of its case). An entry
+of the last list goes when its row records what the corpus holds. When a row's
+flow changes, the corpus references of its cases are re-recorded in the same
+commit, or the case joins `NOT_COMPARED` with its reason: a stale reference is
+noise on the first night.
 
 One level owns each criterion: unit tests the decisions, state machines,
 interleavings, refusals and edge cases; integration tests only what real
