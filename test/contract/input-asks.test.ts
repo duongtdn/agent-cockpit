@@ -1,12 +1,6 @@
 import { expect, it } from 'vitest';
 import type { InputAsk } from '../../src/shared/ask.ts';
-import {
-  elicitAnswers,
-  elicitServerOf,
-  FORM_SHOWN,
-  giveUp,
-  serverListed,
-} from '../support/elicitations.ts';
+import { elicitAnswers, elicitServerOf, giveUp, serverListed } from '../support/elicitations.ts';
 import { cameTrue } from '../support/eventually.ts';
 import { pacedTurn, type ScriptedAnswer, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
@@ -16,17 +10,23 @@ import {
   askAt,
   askingCockpit,
   eventsRead,
-  markersIn,
   noHookLeftOpen,
   pendingIn,
   settlementOf,
   turnEnded,
-  untilShown,
 } from './asks-harness.ts';
 import { SAID_KEY } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
+import {
+  anyInterruption,
+  form,
+  interruptionForToolUse,
+  recordedIn,
+  shows,
+  untilRecorded,
+  untilShows,
+} from './dialog-keys.ts';
 import { acceptFlat, cancelByEsc } from './form-keys.ts';
-import { INTERRUPTED_FOR_TOOL_USE, INTERRUPTION_MARKERS } from './harness.ts';
 
 /**
  * The cockpit's half of the input request rows: an MCP server's
@@ -89,7 +89,7 @@ function keysSince(asking: AskingCockpit, before: number): (string | undefined)[
 
 /** Whether the session's terminal shows a form within a bound: an absence has no sign to wait for. */
 function formShownWithin(asking: AskingCockpit, ms: number): Promise<boolean> {
-  return cameTrue(async () => (await asking.terminal().screen()).includes(FORM_SHOWN), ms);
+  return cameTrue(async () => shows(await asking.terminal().screen(), form), ms);
 }
 
 it(
@@ -231,7 +231,10 @@ it(
     expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
     expect(keysSince(asking, keysBefore)).toEqual(['Escape']);
     expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
-    expect(markersIn(asking.terminal())).toEqual([INTERRUPTED_FOR_TOOL_USE]);
+    await untilRecorded(asking.terminal(), interruptionForToolUse);
+    await untilRecorded(asking.terminal(), anyInterruption);
+    expect(recordedIn(asking.terminal(), interruptionForToolUse)).toHaveLength(1);
+    expect(recordedIn(asking.terminal(), anyInterruption)).toHaveLength(1);
     expect(await formShownWithin(asking, PATIENCE.keyWithoutEffect)).toBe(false);
     await noHookLeftOpen(cockpit);
   },
@@ -246,9 +249,9 @@ it('155 — The cockpit closed under a held form: the agent shows the form, no m
   await askAt(asking, 0);
   const session = asking.terminal();
   await cockpit.cockpit.close();
-  await untilShown(session, FORM_SHOWN);
+  await untilShows(session, form);
 
-  expect(markersIn(session)).toEqual([]);
+  expect(recordedIn(session, anyInterruption)).toEqual([]);
   expect(seen.settled).toEqual([]);
 });
 
@@ -261,7 +264,7 @@ it(
     await calls(asking, ROOF_TOOL);
     const ask = await askAt(asking, 0);
     const waiting = await cockpit.sessionIn(SAID_KEY, 'waiting');
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     const refused = await cockpit.cockpit.asks.answer(ask.id, { action: 'decline' }).then(
       () => undefined,
       (error: unknown) => error,
@@ -284,12 +287,12 @@ it(
 
     await calls(asking, ROOF_TOOL);
     const accepted = await askAt(asking, 0);
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     await acceptFlat(asking.terminal());
     await turnEnded(cockpit, 'After the form.');
     await calls(asking, ROOF_TOOL, [turn('Cancelled.')]);
     const cancelled = await askAt(asking, 1);
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     await cancelByEsc(asking.terminal());
     await turnEnded(cockpit, 'Cancelled.');
 
@@ -313,7 +316,7 @@ it(
 
     await calls(asking, 'mcp__elicit__choose_roof_given_up');
     const ask = await askAt(asking, 0);
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     giveUp(cockpit.root);
     const settled = await settlementOf(asking, ask.id);
     await turnEnded(cockpit, 'After the form.');
@@ -353,7 +356,7 @@ it(
 
     await calls(asking, ROOF_TOOL, [slowReply()]);
     const ask = await askAt(asking, 0);
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     const keysBefore = cockpit.keysSent().length;
     const interrupting = cockpit.interrupt(SAID_KEY);
     const inOrder = secondKeyAfterTheFormClosed(asking, keysBefore);
@@ -364,9 +367,8 @@ it(
     expect(await inOrder).toBe(true);
     expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
     expect(asking.seen.settled.filter((each) => each.id === ask.id)).toHaveLength(1);
-    const markers = markersIn(asking.terminal());
-    expect(markers).toHaveLength(1);
-    expect(INTERRUPTION_MARKERS).toContain(markers[0]);
+    await untilRecorded(asking.terminal(), anyInterruption);
+    expect(recordedIn(asking.terminal(), anyInterruption)).toHaveLength(1);
   },
   PATIENCE.longContractTest,
 );
@@ -379,7 +381,7 @@ it(
 
     await calls(asking, ROOF_TOOL, [slowReply()]);
     const ask = await askAt(asking, 0);
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     const keysBefore = cockpit.keysSent().length;
     const ended = await cockpit.end(SAID_KEY);
 

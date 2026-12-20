@@ -371,21 +371,32 @@ it('187 — A turn failing on an API error: its end with the error and its time;
   expect(followed.events.map((event) => event.type)).toEqual(['prompt', 'turn-ended']);
 });
 
+/** The text a row streams and cuts with an Esc: one sentence, said again and again. */
+const CUT_SENTENCE = 'Writing a long answer that will be cut.';
+const CUT_TEXT = `${CUT_SENTENCE} `.repeat(20);
+
+/**
+ * Waits until the terminal shows the text the row scripted past its first
+ * sentence: the stream is then under way, and the text is the test's own.
+ */
+async function untilCutTextShown(cockpit: ContractCockpit): Promise<void> {
+  await agentWill(cockpit, async () => {
+    const screen = (await cockpit.terminal(SAID_KEY).screen()).replace(/\s+/gu, ' ');
+    expect(screen).toContain(`${CUT_SENTENCE} Writing`);
+  });
+}
+
 it('188 — Esc while a text streams: the text as far as it was written, then the interruption, under the turn', async () => {
   const { cockpit, followed } = await followedCockpit();
   cockpit.api.script(
-    streamingTurn(turn('Writing a long answer that will be cut. '.repeat(20)), {
+    streamingTurn(turn(CUT_TEXT), {
       pieceLength: 12,
       gapMs: 40,
     }),
   );
   await cockpit.say('write long');
   const held = await cockpit.api.heldRequest(1);
-  // The agent draws a streaming text once its line is whole: its spinner's count says how far it
-  // streamed. Thirty tokens are past the text's first sentence.
-  await agentWill(cockpit, () =>
-    expect(cockpit.terminal(SAID_KEY).screen()).resolves.toMatch(/↓ ([3-9]\d|\d{3,}) tokens/u),
-  );
+  await untilCutTextShown(cockpit);
 
   await cockpit.terminal(SAID_KEY).press('Escape');
   const interrupted = await eventOf(cockpit, followed, (event) => event.type === 'interrupted');
@@ -520,16 +531,14 @@ it('191 — History of a turn failing on an API error: its end with the same err
 it('192 — History of an Esc while a text streams: the cut text and the interruption, in the same turn, as live', async () => {
   const { cockpit, followed } = await followedCockpit();
   cockpit.api.script(
-    streamingTurn(turn('Writing a long answer that will be cut. '.repeat(20)), {
+    streamingTurn(turn(CUT_TEXT), {
       pieceLength: 12,
       gapMs: 40,
     }),
   );
   await cockpit.say('write long');
   const held = await cockpit.api.heldRequest(1);
-  await agentWill(cockpit, () =>
-    expect(cockpit.terminal(SAID_KEY).screen()).resolves.toMatch(/↓ ([3-9]\d|\d{3,}) tokens/u),
-  );
+  await untilCutTextShown(cockpit);
   await cockpit.terminal(SAID_KEY).press('Escape');
   await eventOf(cockpit, followed, (event) => event.type === 'interrupted');
   held.release();

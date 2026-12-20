@@ -10,9 +10,7 @@ import {
   FRUIT,
   ONE_QUESTION,
   PLAN,
-  PLAN_DIALOG,
   planFileNamedIn,
-  QUESTION_DIALOG,
   TWO_QUESTIONS,
 } from '../support/questions-and-plans.ts';
 import {
@@ -20,7 +18,6 @@ import {
   askAt,
   askingCockpit,
   eventsRead,
-  markersIn,
   noHookLeftOpen,
   pendingIn,
   settlementOf,
@@ -34,8 +31,22 @@ import {
   sessionAfter,
 } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
-import { pressOnDialog, typeOnDialog } from './dialog-keys.ts';
-import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
+import {
+  anyInterruption,
+  exitPlan,
+  goneOf,
+  hookRunning,
+  interruptionForToolUse,
+  plan,
+  pressOnDialog,
+  question,
+  recordedIn,
+  selectRole,
+  shows,
+  typeRole,
+  untilRecorded,
+  untilShows,
+} from './dialog-keys.ts';
 
 /**
  * The cockpit's half of the question and plan rows: a question the agent
@@ -168,16 +179,16 @@ it(
     const session = asking.terminal();
 
     const picked = await askAt(asking, 0);
-    await untilShown(session, QUESTION_DIALOG);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(QUESTION_DIALOG));
+    await untilShows(session, question);
+    await pressOnDialog(session, 'Enter', goneOf(question));
     await turnEnded(cockpit, 'Picked.');
 
     cockpit.api.script(turn(askQuestion(ONE_QUESTION)));
     await cockpit.send(SAID_KEY, 'ask once more');
     const escaped = await askAt(asking, 1);
-    await untilShown(session, QUESTION_DIALOG);
+    await untilShows(session, question);
     const beforeEsc = cockpit.timeline.length;
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(QUESTION_DIALOG));
+    await pressOnDialog(session, 'Escape', goneOf(question));
     const cancelled = await settlementOf(asking, escaped.id);
     await sessionAfter(cockpit, 'idle', beforeEsc);
 
@@ -198,14 +209,17 @@ it("150 — cockpit.interrupt on a held question: the hook's interrupt reply sto
   await cockpit.say('ask me');
 
   const ask = await askAt(asking, 0);
-  await untilShown(asking.terminal(), QUESTION_DIALOG);
+  await untilShows(asking.terminal(), question);
   const keysBefore = cockpit.keysSent().length;
   const interrupted = await cockpit.interrupt(SAID_KEY);
 
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
   expect(keysSince(cockpit, keysBefore)).toEqual([]);
   expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
-  expect(markersIn(asking.terminal())).toEqual([INTERRUPTED_FOR_TOOL_USE]);
+  await untilRecorded(asking.terminal(), interruptionForToolUse);
+  await untilRecorded(asking.terminal(), anyInterruption);
+  expect(recordedIn(asking.terminal(), interruptionForToolUse)).toHaveLength(1);
+  expect(recordedIn(asking.terminal(), anyInterruption)).toHaveLength(1);
 });
 
 it("150 — In auto mode, a question is offered to the app as in default, and the app's answer settles it", async () => {
@@ -233,16 +247,19 @@ it('150 — The cockpit closed under a held question: the agent keeps its dialog
   const session = asking.terminal();
 
   await askAt(asking, 0);
-  await untilShown(session, QUESTION_DIALOG);
+  await untilShows(session, question);
   await cockpit.cockpit.close();
   const goneMeanwhile = await cameTrue(
-    async () => !(await session.screen()).includes(QUESTION_DIALOG),
+    async () => !shows(await session.screen(), question),
     PATIENCE.heldAskNotification,
   );
 
   expect(goneMeanwhile).toBe(false);
-  expect(markersIn(session)).toEqual([]);
+  expect(recordedIn(session, anyInterruption)).toEqual([]);
   expect(seen.settled).toEqual([]);
+  // The record is read in this very session: the person's Esc on the dialog writes a marker.
+  await pressOnDialog(session, 'Escape', goneOf(question));
+  await untilRecorded(session, anyInterruption);
 });
 
 it(
@@ -288,7 +305,7 @@ it('151 — An approval into bypassPermissions, a mode the agent ignores after a
   const session = asking.terminal();
 
   const ask = await askAt(asking, 0);
-  await untilShown(session, 'Exit plan mode?');
+  await untilShows(session, exitPlan);
   const refused = await cockpit.cockpit.asks
     .answer(ask.id, { approve: true, mode: 'bypassPermissions' })
     .then(
@@ -305,7 +322,7 @@ it('151 — An approval into bypassPermissions, a mode the agent ignores after a
     issues: [{ path: ['mode'], message: expect.stringContaining('bypassPermissions') }],
   });
   expect(pendingAfterRefusal).toEqual([ask]);
-  expect(shownAfterRefusal).toContain('Exit plan mode?');
+  expect(shows(shownAfterRefusal, exitPlan)).toBe(true);
   expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'app' });
 });
 
@@ -344,37 +361,37 @@ it(
     );
     await cockpit.send(SAID_KEY, 'plan it');
     const changed = await askAt(asking, 0);
-    await untilShown(session, '3. Tell Claude what to change');
-    await typeOnDialog(session, '3', (screen) => /❯ 3\./u.test(screen ?? ''));
+    await untilShows(session, plan);
+    await selectRole(session, plan, 'amend');
     await session.type('Keep the old API.');
-    await untilShown(session, '3. Keep the old API.');
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PLAN_DIALOG));
+    await untilShown(session, 'Keep the old API.');
+    await pressOnDialog(session, 'Enter', goneOf(plan));
     await turnEnded(cockpit, 'Changing it.');
 
     cockpit.api.script(turn(exitPlanMode()));
     await cockpit.send(SAID_KEY, 'plan again');
     const escaped = await askAt(asking, 1);
-    await untilShown(session, PLAN_DIALOG);
+    await untilShows(session, plan);
     const beforeEsc = cockpit.timeline.length;
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PLAN_DIALOG));
+    await pressOnDialog(session, 'Escape', goneOf(plan));
     const escapedSettled = await settlementOf(asking, escaped.id);
     await sessionAfter(cockpit, 'idle', beforeEsc);
 
     cockpit.api.script(turn(exitPlanMode()));
     await cockpit.send(SAID_KEY, 'plan once more');
     const interrupted = await askAt(asking, 2);
-    await untilShown(session, PLAN_DIALOG);
-    const markersBefore = markersIn(session).length;
+    await untilShows(session, plan);
+    const markersBefore = recordedIn(session, anyInterruption).length;
     const keysBefore = cockpit.keysSent().length;
     const result = await cockpit.interrupt(SAID_KEY);
     const keys = keysSince(cockpit, keysBefore);
-    const markers = markersIn(session).length - markersBefore;
+    const markers = recordedIn(session, anyInterruption).length - markersBefore;
 
     cockpit.api.script(turn(exitPlanMode()), turn('Approved.'));
     await cockpit.send(SAID_KEY, 'plan at last');
     const approved = await askAt(asking, 3);
-    await untilShown(session, '2. Yes');
-    await typeOnDialog(session, '2', (screen) => !screen?.includes(PLAN_DIALOG));
+    await untilShows(session, plan);
+    await typeRole(session, plan, 'yes-default');
     await turnEnded(cockpit, 'Approved.');
 
     expect(await settlementOf(asking, changed.id)).toMatchObject({
@@ -405,7 +422,7 @@ it(
     const session = asking.terminal();
 
     const ask = await askAt(asking, 0);
-    await untilShown(session, 'running PreToolUse hook');
+    await untilShows(session, hookRunning, { event: 'PreToolUse' });
     await cameTrue(() => false, PATIENCE.heldAskNotification);
     const shown = await session.screen();
     const pending = pendingIn(asking.seen);
@@ -413,7 +430,7 @@ it(
     await turnEnded(cockpit, 'Answered.');
 
     expect(ask).toMatchObject({ kind: 'question', answerable: 'app', questions: [FRUIT_ASKED] });
-    expect(shown).not.toContain(QUESTION_DIALOG);
+    expect(shows(shown, question)).toBe(false);
     expect(pending).toEqual([ask]);
     expect(seen.asks).toEqual([ask]);
     expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'app' });
@@ -433,7 +450,7 @@ it('152 — In dontAsk mode, cockpit.interrupt on a question held on its PreTool
   const session = asking.terminal();
 
   const ask = await askAt(asking, 0);
-  await untilShown(session, 'running PreToolUse hook');
+  await untilShows(session, hookRunning, { event: 'PreToolUse' });
   const keysBefore = cockpit.keysSent().length;
   const interrupted = await cockpit.interrupt(SAID_KEY);
   const settled = await settlementOf(asking, ask.id);
@@ -441,5 +458,8 @@ it('152 — In dontAsk mode, cockpit.interrupt on a question held on its PreTool
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
   expect(keysSince(cockpit, keysBefore)).toEqual(['Escape']);
   expect(settled).toMatchObject({ by: 'cancelled' });
-  expect(markersIn(session)).toEqual([INTERRUPTED_FOR_TOOL_USE]);
+  await untilRecorded(session, interruptionForToolUse);
+  await untilRecorded(session, anyInterruption);
+  expect(recordedIn(session, interruptionForToolUse)).toHaveLength(1);
+  expect(recordedIn(session, anyInterruption)).toHaveLength(1);
 });

@@ -13,7 +13,6 @@ import {
   SAID_KEY,
   startContractCockpit,
 } from './cockpit-harness.ts';
-import { userTexts } from './harness.ts';
 
 /**
  * The asks of a cockpit the contract rows drive, followed as an app
@@ -117,11 +116,6 @@ export function hooksOf(cockpit: ContractCockpit, event: string, tool: string): 
   return eventsRead(cockpit).filter(
     (hook) => hook.hook_event_name === event && hook.tool_name === tool,
   );
-}
-
-/** Gives the interruption markers the session's transcript records. */
-export function markersIn(session: AgentSession): string[] {
-  return userTexts(session).filter((text) => text.startsWith('[Request interrupted'));
 }
 
 /**

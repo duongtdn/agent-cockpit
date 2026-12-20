@@ -17,6 +17,7 @@ import { type AppLock, takeAppLock } from '../../src/server/state/lock.ts';
 import { UntrustedStateError } from '../../src/server/state/own-files.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
 import { killLockHolders, type LockHolder, startLockHolder } from '../support/lock-holders.ts';
+import { PATIENCE } from '../support/patience.ts';
 
 let root: string;
 let folder: string;
@@ -87,7 +88,7 @@ describe('the app’s lock', () => {
 
   it('lets a newcomer pass when its holder exits within the wait', async () => {
     const holder = await holding();
-    const newcomer = take(folder, { waitMs: 5000 });
+    const newcomer = take(folder, { waitMs: PATIENCE.condition });
     holder.send('exit');
     await newcomer;
     expect(await holder.exited).toBe(0);

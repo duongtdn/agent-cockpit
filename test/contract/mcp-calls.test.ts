@@ -121,7 +121,7 @@ function callsAtOnce(count: number): Promise<OneCall[]> {
   return Promise.all(Array.from({ length: count }, start));
 }
 
-it("34 — A remote MCP call that sends no byte is not cut (2.1.332: nothing within 7 minutes; earlier versions cut it at 60 s), and one sent SSE headers at once and progress every 15 s, as the channel's runtime does, runs past the same bound and returns its answer. 35 — A call sent headers and no progress is not cut either (2.1.332: nothing within 7 minutes; earlier versions failed it at about 5 minutes)", {
+it("34 — A remote MCP call that sends no byte is not cut, and one sent SSE headers at once and progress every 15 s, as the channel's runtime does, runs past the same bound and returns its answer. 35 — A call sent headers and no progress is not cut either (2.1.332: nothing within 7 minutes at either; earlier versions cut a silent call at 60 s and failed one sent headers at about 5 minutes)", {
   tags: ['slow'],
   timeout: PATIENCE.slowContractTest,
 }, async () => {
@@ -142,7 +142,7 @@ it("34 — A remote MCP call that sends no byte is not cut (2.1.332: nothing wit
   });
 });
 
-it('36 — A call running at 120 s is moved to the background (the turn ends; the answer returns as a <task-notification> turn), unless CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 keeps it in the turn', {
+it('36 — A call running past the agent’s own limit is moved to the background (the turn ends; the answer returns as a <task-notification> turn; 2.1.332: 120 s), unless CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 keeps it in the turn', {
   tags: ['slow'],
   timeout: PATIENCE.slowContractTest,
 }, async () => {

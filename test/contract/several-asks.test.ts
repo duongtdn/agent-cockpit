@@ -9,15 +9,20 @@ import {
   askAt,
   askingCockpit,
   filesIn,
-  markersIn,
   outsideFolder,
   settlementOf,
   turnEnded,
-  untilShown,
 } from './asks-harness.ts';
 import { SAID_KEY } from './cockpit-harness.ts';
-import { pressOnDialog } from './dialog-keys.ts';
-import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
+import {
+  anyInterruption,
+  goneOf,
+  interruptionForToolUse,
+  permission,
+  pressOnDialog,
+  recordedIn,
+  untilShows,
+} from './dialog-keys.ts';
 
 /**
  * The cockpit's half of several asks at once: the session's own asks of
@@ -27,8 +32,6 @@ import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
  * the terminal, in either order; and one interrupt settling them all. The
  * agent's half is `several-and-task-asks.test.ts`'s.
  */
-
-const PERMISSION_DIALOG = 'Do you want to proceed?';
 
 /** The three asks of one reply, in the order the model called them. */
 interface ThreeAsks {
@@ -73,8 +76,8 @@ async function threeAsks(asking: AskingCockpit, reply?: string): Promise<ThreeAs
 /** The person's Yes on the permission dialog at the front of the terminal's queue: Enter, until it is gone. */
 async function yesInTerminal(asking: AskingCockpit): Promise<void> {
   const session = asking.terminal();
-  await untilShown(session, PERMISSION_DIALOG);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilShows(session, permission);
+  await pressOnDialog(session, 'Enter', goneOf(permission));
 }
 
 it(
@@ -148,7 +151,8 @@ it(
     for (const ask of [first, question, second]) {
       expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
     }
-    expect(markersIn(asking.terminal())).toEqual([INTERRUPTED_FOR_TOOL_USE]);
+    expect(recordedIn(asking.terminal(), interruptionForToolUse)).toHaveLength(1);
+    expect(recordedIn(asking.terminal(), anyInterruption)).toHaveLength(1);
   },
   PATIENCE.longContractTest,
 );

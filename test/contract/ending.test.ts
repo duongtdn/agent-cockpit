@@ -13,6 +13,7 @@ import type { AgentSession } from '../support/real-agent/runner.ts';
 import {
   type ContractAgent,
   conversationTexts,
+  spinnerRow,
   startContractAgent,
   submitPrompt,
   userTexts,
@@ -232,8 +233,9 @@ it('32 — SIGTERM mid-turn, the answer partly written: the transcript keeps the
   await agent.hook('SessionStart');
   await submitPrompt(agent, session, prompt);
   await agent.waitFor('the request the API holds', agent.api.heldRequest());
-  // The agent shows a text once its block ends; while it streams, the tokens it took.
-  await agent.eventually(async () => expect(await session.screen()).toMatch(/↓ \d+ tokens/u));
+  // The agent draws no text of this model until the message ends: the text was sent before the
+  // hold, and the spinner's row says the agent works on it.
+  await agent.eventually(async () => expect(spinnerRow(await session.screen())).toBeDefined());
 
   await agent.end(session, 'SIGTERM');
 

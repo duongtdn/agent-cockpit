@@ -2,12 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { Ask } from '../../src/shared/ask.ts';
-import {
-  elicitAnswers,
-  elicitServerOf,
-  FORM_SHOWN,
-  serverListed,
-} from '../support/elicitations.ts';
+import { elicitAnswers, elicitServerOf, serverListed } from '../support/elicitations.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import {
   type HeldRequest,
@@ -27,7 +22,6 @@ import {
   pendingIn,
   settlementOf,
   turnEnded,
-  untilShown,
 } from './asks-harness.ts';
 import {
   type ContractCockpitOptions,
@@ -35,7 +29,7 @@ import {
   SAID_KEY,
   sessionAfter,
 } from './cockpit-harness.ts';
-import { pressOnDialog } from './dialog-keys.ts';
+import { form, goneOf, permission, pressOnDialog, shows, untilShows } from './dialog-keys.ts';
 import { cancelByEsc } from './form-keys.ts';
 import { conversationTexts } from './harness.ts';
 
@@ -52,8 +46,6 @@ import { conversationTexts } from './harness.ts';
 
 /** What the session's background task is told: its conversation is scripted by it. */
 const TASK = 'Make the inner file.';
-
-const PERMISSION_DIALOG = 'Do you want to proceed?';
 
 /** The model's call that starts the background task. */
 const startTask = () =>
@@ -123,8 +115,8 @@ function tasksHooks(asking: AskingCockpit, event: string): HookPayload[] {
 /** The person's Yes on the permission dialog in the terminal: Enter, once it shows, until it is gone. */
 async function yesInTerminal(asking: AskingCockpit): Promise<void> {
   const session = asking.terminal();
-  await untilShown(session, PERMISSION_DIALOG);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilShows(session, permission);
+  await pressOnDialog(session, 'Enter', goneOf(permission));
 }
 
 /** Waits for an ask to be given again to the app, answerable in the terminal, within the bound of a condition. */
@@ -242,12 +234,12 @@ it(
     taskHeld.release();
     const ask = await askAt(asking, 0);
     const dialogWhileHeld = await cameTrue(
-      async () => (await asking.terminal().screen()).includes(PERMISSION_DIALOG),
+      async () => shows(await asking.terminal().screen(), permission),
       PATIENCE.keyWithoutEffect,
     );
     await cockpit.attachTerminal(SAID_KEY);
     const again = await deliveredToTheTerminal(asking, ask.id);
-    await untilShown(asking.terminal(), PERMISSION_DIALOG);
+    await untilShows(asking.terminal(), permission);
     const refused = await refusalOf(cockpit.cockpit.asks.answer(ask.id, { allow: true }));
     await yesInTerminal(asking);
 
@@ -315,7 +307,7 @@ it(
 
     taskHeld.release();
     const ask = await askAt(asking, 0);
-    await untilShown(asking.terminal(), PERMISSION_DIALOG);
+    await untilShows(asking.terminal(), permission);
     const keysBefore = cockpit.keysSent().length;
     const refused = await refusalOf(cockpit.interrupt(SAID_KEY));
     const keys = cockpit.keysSent().slice(keysBefore);
@@ -364,7 +356,7 @@ it(
 
     taskHeld.release();
     const ask = await askAt(asking, 0);
-    await untilShown(asking.terminal(), PERMISSION_DIALOG);
+    await untilShows(asking.terminal(), permission);
     const keysBefore = cockpit.keysSent().length;
     const ended = await cockpit.end(SAID_KEY);
 
@@ -431,7 +423,7 @@ it(
     const asking = await taskFormStarted('terminal');
 
     const ask = await askAt(asking, 0);
-    await untilShown(asking.terminal(), FORM_SHOWN);
+    await untilShows(asking.terminal(), form);
     await cancelByEsc(asking.terminal());
 
     expect(ask).toMatchObject({

@@ -7,19 +7,13 @@ import type { Ask, AskSettled } from '../../src/shared/ask.ts';
 import type { Session } from '../../src/shared/session.ts';
 import type { AgentSession } from '../support/agent-session.ts';
 import { HOUSE } from '../support/channel-client.ts';
-import { elicitServerOf, FORM_SHOWN, serverListed } from '../support/elicitations.ts';
+import { elicitServerOf, serverListed } from '../support/elicitations.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { heldTurn, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
-import {
-  ONE_QUESTION,
-  PLAN,
-  PLAN_DIALOG,
-  planFileNamedIn,
-  QUESTION_DIALOG,
-} from '../support/questions-and-plans.ts';
+import { ONE_QUESTION, PLAN, planFileNamedIn } from '../support/questions-and-plans.ts';
 import { findTranscript } from '../support/transcript-files.ts';
-import { agentWill, askAt, askingCockpit, turnEnded, untilShown } from './asks-harness.ts';
+import { agentWill, askAt, askingCockpit, turnEnded } from './asks-harness.ts';
 import {
   type ContractCockpit,
   type HookPayload,
@@ -27,7 +21,15 @@ import {
   sessionAfter,
   startContractCockpit,
 } from './cockpit-harness.ts';
-import { pressOnDialog } from './dialog-keys.ts';
+import {
+  form,
+  goneOf,
+  permission,
+  plan,
+  pressOnDialog,
+  question,
+  untilShows,
+} from './dialog-keys.ts';
 import { acceptFlat } from './form-keys.ts';
 
 /**
@@ -47,8 +49,6 @@ const READY = {
   args: keyed,
   key: ({ key }: z.output<typeof keyed>) => key,
 } satisfies Job<typeof keyed>;
-
-const PERMISSION_DIALOG = 'Do you want to proceed?';
 
 /** The session of the key, as the cockpit (the new one, after a restart) lists it now. */
 function listed(cockpit: ContractCockpit, key = SAID_KEY): Session | undefined {
@@ -207,7 +207,7 @@ it('209 — an ask held when the cockpit closes: after the restart the session w
   await cockpit.say('make the file');
   const asked = await askAt(asking, 0);
   const session = cockpit.terminal(SAID_KEY);
-  await untilShown(session, PERMISSION_DIALOG);
+  await untilShows(session, permission);
 
   await cockpit.restart();
   const settled = settlementsOf(cockpit);
@@ -229,8 +229,8 @@ it('209 — an ask held when the cockpit closes: after the restart the session w
   ]);
   expect(taken?.id).not.toBe(asked.id);
   expect(listedPending(cockpit)).toEqual([{ kind: 'terminal', id: taken?.id }]);
-  await untilShown(session, PERMISSION_DIALOG);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilShows(session, permission);
+  await pressOnDialog(session, 'Enter', goneOf(permission));
   expect(await settledAs(cockpit, settled, taken?.id as string)).toMatchObject({ by: 'terminal' });
   expect(hooksSince(cockpit, hooksFrom).map((hook) => hook.hook_event_name)).toContain(
     'PostToolUse',
@@ -260,7 +260,7 @@ it('211 — a question held when the cockpit closes is taken back from the recor
   await cockpit.say('ask me');
   const asked = await askAt(asking, 0);
   const session = cockpit.terminal(SAID_KEY);
-  await untilShown(session, QUESTION_DIALOG);
+  await untilShows(session, question);
 
   await cockpit.restart();
   const settled = settlementsOf(cockpit);
@@ -273,7 +273,7 @@ it('211 — a question held when the cockpit closes is taken back from the recor
     answerable: 'terminal',
   });
   expect(listedPending(cockpit)).toEqual([{ kind: 'terminal', id: taken?.id }]);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(QUESTION_DIALOG));
+  await pressOnDialog(session, 'Enter', goneOf(question));
   expect(await settledAs(cockpit, settled, taken?.id as string)).toMatchObject({ by: 'terminal' });
   expect(await sessionAfter(cockpit, 'idle', from)).toMatchObject({ lastMessage: 'Picked.' });
 });
@@ -297,7 +297,7 @@ it('212 — a plan held when the cockpit closes, in plan mode, is taken back fro
   await cockpit.send(SAID_KEY, 'plan it');
   const asked = await askAt(asking, 0);
   const session = cockpit.terminal(SAID_KEY);
-  await untilShown(session, PLAN_DIALOG);
+  await untilShows(session, plan);
 
   await cockpit.restart();
   const settled = settlementsOf(cockpit);
@@ -308,7 +308,7 @@ it('212 — a plan held when the cockpit closes, in plan mode, is taken back fro
   expect(taken).toMatchObject({ kind: 'plan', plan: PLAN, answerable: 'terminal' });
   expect(listedPending(cockpit)).toEqual([{ kind: 'terminal', id: taken?.id }]);
   const hooksFrom = cockpit.hooksRead.length;
-  await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PLAN_DIALOG));
+  await pressOnDialog(session, 'Escape', goneOf(plan));
   expect(await settledAs(cockpit, settled, taken?.id as string)).toMatchObject({
     by: 'cancelled',
   });
@@ -335,7 +335,11 @@ it('213 — an MCP form held for the app when the cockpit closes: after the rest
   const session = cockpit.terminal(SAID_KEY);
 
   // The agent draws the form only once its hook is dropped, a moment after the close.
-  await cockpit.restart({ beforeStart: () => untilShown(session, FORM_SHOWN) });
+  await cockpit.restart({
+    beforeStart: async () => {
+      await untilShows(session, form);
+    },
+  });
   const from = cockpit.timeline.length;
 
   expect(listedPending(cockpit)).toEqual([{ kind: 'terminal' }]);

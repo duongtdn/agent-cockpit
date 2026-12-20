@@ -14,7 +14,17 @@ import { DENIED_BY_HOOK, escaped, REFUSED_CALL } from '../support/hooks/payload-
 import { PATIENCE, POLL } from '../support/patience.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
 import { toolResults } from './confinement-probes.ts';
-import { answerYes, pressOnDialog, selectOnDialog } from './dialog-keys.ts';
+import {
+  amendPrompt,
+  autoModeCheck,
+  chooseRole,
+  goneOf,
+  permission,
+  pressOnDialog,
+  selectRole,
+  shows,
+  untilShows,
+} from './dialog-keys.ts';
 import { type ContractAgent, startContractAgent, submitPrompt } from './harness.ts';
 
 /**
@@ -24,8 +34,6 @@ import { type ContractAgent, startContractAgent, submitPrompt } from './harness.
  * answer or the person's in the terminal. The driver reads these payloads,
  * and a recording run keeps them for its unit tests and the fake agent.
  */
-
-const PERMISSION_DIALOG = 'Do you want to proceed?';
 
 /** The hook's answer that lets the call run. */
 const ALLOW = {
@@ -57,17 +65,13 @@ function touch(file: string) {
 }
 
 /** Waits until the session shows its permission dialog. */
-function untilDialog(agent: ContractAgent, session: AgentSession): Promise<void> {
-  return agent.eventually(async () => expect(await session.screen()).toContain(PERMISSION_DIALOG));
+async function untilDialog(agent: ContractAgent, session: AgentSession): Promise<void> {
+  await untilShows(session, permission, undefined, agent.eventually);
 }
 
 /** Tells whether the permission dialog is gone from the session's screen within a bound. */
 function dialogGoneWithin(session: AgentSession, ms: number): Promise<boolean> {
-  return cameTrue(
-    async () => !(await session.screen()).includes(PERMISSION_DIALOG),
-    ms,
-    POLL.screen,
-  );
+  return cameTrue(async () => !shows(await session.screen(), permission), ms, POLL.screen);
 }
 
 /** The events of the hooks the receiver got since a count of them. */
@@ -169,7 +173,7 @@ it("10 — A Yes in the terminal while the PermissionRequest hook waits: PostToo
   const pre = await agent.hook('PreToolUse');
   const ask = await agent.hook('PermissionRequest');
   await untilDialog(agent, session);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await pressOnDialog(session, 'Enter', goneOf(permission));
   const ran = await agent.hook('PostToolUse');
   await agent.hook('Stop');
   // Asserted before the late answer, which only an open connection can take.
@@ -191,15 +195,11 @@ it.each([
   [
     'a plain "No"',
     async (session: AgentSession) => {
-      await selectOnDialog(session, /❯ 4\. No$/mu, 'Down', 4);
-      await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+      await selectRole(session, permission, 'no');
+      await pressOnDialog(session, 'Enter', goneOf(permission));
     },
   ],
-  [
-    'Esc',
-    (session: AgentSession) =>
-      pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG)),
-  ],
+  ['Esc', (session: AgentSession) => pressOnDialog(session, 'Escape', goneOf(permission))],
 ])(
   "11 — %s in the terminal closes the waiting PermissionRequest hook's connection and fires no hook",
   async (_how, refuse) => {
@@ -406,8 +406,8 @@ it("142 — A Bash call allowed in the terminal whose command fails: PostToolUse
 
   const pre = await agent.hook('PreToolUse');
   await agent.hook('PermissionRequest');
-  await agent.eventually(async () => expect(await session.screen()).toContain(PERMISSION_DIALOG));
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilDialog(agent, session);
+  await pressOnDialog(session, 'Enter', goneOf(permission));
   const failure = await agent.hook('PostToolUseFailure');
   await agent.hook('Stop');
 
@@ -434,16 +434,12 @@ it('144 — A "No" amended in the terminal (No selected, Tab, a text, Enter): no
 
   const pre = await agent.hook('PreToolUse');
   await agent.hook('PermissionRequest');
-  await agent.eventually(async () => expect(await session.screen()).toContain(PERMISSION_DIALOG));
-  await selectOnDialog(session, /❯ 4\. No/u, 'Down', 4);
+  await untilDialog(agent, session);
+  await selectRole(session, permission, 'no');
   await session.press('Tab');
-  await agent.eventually(async () =>
-    expect(await session.screen()).toContain('❯ 4. No, and tell Claude what to do differently'),
-  );
+  await untilShows(session, amendPrompt, undefined, agent.eventually);
   await session.type(amendment);
-  await agent.eventually(async () =>
-    expect(await session.screen()).toContain(`❯ 4. No, ${amendment}`),
-  );
+  await agent.eventually(async () => expect(await session.screen()).toContain(amendment));
   await session.press('Enter');
   const batch = await agent.hook('PostToolBatch');
   await agent.hook('Stop');
@@ -525,14 +521,13 @@ it('147 — In auto mode, a command that needs the server-side check the scripte
   );
   const session = await startedSession(agent, { permissionMode: 'auto' });
   await submitPrompt(agent, session, 'run python');
-  const panel = 'enter to stay in auto mode';
 
-  await agent.eventually(async () => expect(await session.screen()).toContain(panel));
+  await untilShows(session, autoModeCheck, undefined, agent.eventually);
   await notification(agent, 'agent_needs_input');
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(panel));
-  await agent.eventually(async () => expect(await session.screen()).toContain(PERMISSION_DIALOG));
+  await pressOnDialog(session, 'Enter', goneOf(autoModeCheck));
+  await untilDialog(agent, session);
   await notification(agent, 'permission_prompt');
-  await answerYes(session, PERMISSION_DIALOG, 'Down');
+  await chooseRole(session, permission, 'yes');
   await agent.hook('PostToolUse');
   await agent.hook('Stop');
 

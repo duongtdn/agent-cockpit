@@ -19,6 +19,17 @@ export function pinnedAgentBinary(): string {
 }
 
 /**
+ * Gives the first token of a text that is three numbers joined by dots (and
+ * what clings to it, as a pre-release suffix), wherever it stands in it:
+ * what the agent says around its version is not read.
+ *
+ * @returns The version, such as `2.1.332`; `undefined` when the text holds none.
+ */
+export function versionIn(printed: string): string | undefined {
+  return /\d+\.\d+\.\d+\S*/u.exec(printed)?.[0];
+}
+
+/**
  * Asks the pinned agent its version (`--version`), which starts no session
  * and calls no one.
  *
@@ -32,7 +43,7 @@ export function pinnedAgentVersion(): string {
     // Nothing of the person's: not their configuration folder, not their keys.
     env: { PATH: '/usr/bin:/bin' },
   });
-  const [version] = /^\d+\.\d+\.\d+\S*/.exec(printed.trim()) ?? [];
+  const version = versionIn(printed);
   if (version === undefined) throw new Error(`The pinned agent printed no version: ${printed}`);
   return version;
 }

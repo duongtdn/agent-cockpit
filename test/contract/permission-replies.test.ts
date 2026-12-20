@@ -16,15 +16,13 @@ import { toolUse, turn } from '../support/fake-api/index.ts';
 import { closedWithin, staysOpen } from '../support/hooks/hook-receiver.ts';
 import { PATIENCE } from '../support/patience.ts';
 import {
-  type ContractAgent,
-  INTERRUPTED_FOR_TOOL_USE,
-  startContractAgent,
-  submitPrompt,
-  userTexts,
-} from './harness.ts';
-
-/** The permission dialog's question, as the terminal shows it. */
-const PERMISSION_DIALOG = 'Do you want to proceed?';
+  interruptionForToolUse,
+  permission,
+  shows,
+  untilRecorded,
+  untilShows,
+} from './dialog-keys.ts';
+import { type ContractAgent, startContractAgent, submitPrompt } from './harness.ts';
 
 /**
  * Starts the agent with no rule of the person's, so that every call that may ask, asks.
@@ -62,7 +60,7 @@ it('26 — A PermissionRequest answered deny with interrupt: true interrupts the
   const ask = await agent.hook('PermissionRequest');
   const before = agent.hooks.received.length;
   ask.answer(INTERRUPT_REPLY);
-  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+  await untilRecorded(session, interruptionForToolUse, agent.eventually);
   const hooked = await cameTrue(
     () => eventsSince(agent, before).some((event) => ['Stop', 'PostToolUse'].includes(event)),
     PATIENCE.keyWithoutEffect,
@@ -82,8 +80,9 @@ it('45 — A PermissionRequest hook that times out is one with no decision: the 
   const shortSession = await startedSession(short);
   await submitPrompt(short, shortSession, 'make the file');
   const shortAsk = await short.hook('PermissionRequest');
+  await untilShows(shortSession, permission, undefined, short.eventually);
   const timedOut = await closedWithin(shortAsk, PATIENCE.agentStep);
-  const stillShown = (await shortSession.screen()).includes(PERMISSION_DIALOG);
+  const stillShown = shows(await shortSession.screen(), permission);
 
   // The driver's own timeout for the hook: 30 days.
   const long = await askingAgent({ PermissionRequest: HOOK_TIMEOUTS.PermissionRequest as number });
@@ -92,10 +91,11 @@ it('45 — A PermissionRequest hook that times out is one with no decision: the 
   const longSession = await startedSession(long);
   await submitPrompt(long, longSession, 'make the file');
   const longAsk = await long.hook('PermissionRequest');
+  await untilShows(longSession, permission, undefined, long.eventually);
   const heldOpen = await staysOpen(longAsk, PATIENCE.agentStep);
 
   expect(timedOut).toBe(true);
   expect(stillShown).toBe(true);
   expect(heldOpen).toBe(true);
-  expect(await longSession.screen()).toContain(PERMISSION_DIALOG);
+  expect(shows(await longSession.screen(), permission)).toBe(true);
 });

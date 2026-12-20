@@ -11,9 +11,9 @@ import type {
 import { heldTurn, TEXT_WRITTEN, toolUse, turn } from '../support/fake-api/index.ts';
 import type { AgentSession, TranscriptEntry } from '../support/real-agent/runner.ts';
 import { findTranscript } from '../support/transcript-files.ts';
+import { anyInterruption, isRecordOf, permission, untilShows } from './dialog-keys.ts';
 import {
   type ContractAgent,
-  INTERRUPTION_MARKERS,
   sameText,
   spinnerRow,
   startContractAgent,
@@ -79,7 +79,7 @@ const isCallOf = (tool: string) => (entry: TranscriptEntry) =>
   entry.type === 'assistant' && blocksOf(entry).some((block) => block.name === tool);
 
 const isMarker = (entry: TranscriptEntry) =>
-  blocksOf(entry).some((block) => INTERRUPTION_MARKERS.includes(block.text as string));
+  blocksOf(entry).some((block) => isRecordOf(block.text as string, anyInterruption));
 
 /** The open call a `tool_use` entry records, as the driver tells it. */
 function openCallOf(entry: TranscriptEntry | undefined): OpenCall {
@@ -122,9 +122,7 @@ async function atAPermissionDialog(): Promise<{ agent: ContractAgent; session: A
   agent.api.script(turn(toolUse('Bash', { command: 'touch made', description: 'Make a file' })));
   const session = await agent.startNew({ prompt: 'make' });
   await agent.hook('PermissionRequest');
-  await agent.eventually(async () =>
-    expect(await session.screen()).toContain('Do you want to proceed?'),
-  );
+  await untilShows(session, permission, undefined, agent.eventually);
   await agent.eventually(() => expect(lastEntry(session, isCallOf('Bash'))).toBeDefined());
   return { agent, session };
 }

@@ -1,7 +1,7 @@
 /**
  * What the agent is scripted to ask in the question and plan tests and in
- * the examples' scripted agent: its questions, its plan, what its dialogs
- * show, and where plan mode tells the model to write the plan. One copy,
+ * the examples' scripted agent: its questions, its plan, and where plan mode
+ * tells the model to write the plan. One copy,
  * so that the contract rows and the examples ask the same.
  */
 
@@ -36,12 +36,6 @@ export const TWO_QUESTIONS = { questions: [FRUIT, COLORS] };
 
 /** The plan the model writes to its plan file. */
 export const PLAN = '# Plan\n\n1. Add `greet.txt`.\n2. Say hello in it.\n';
-
-/** What the question dialog offers below its options, gone once it is answered. */
-export const QUESTION_DIALOG = 'Type something else';
-
-/** What the plan dialog asks when the model wrote its plan file. */
-export const PLAN_DIALOG = 'Would you like to proceed?';
 
 /** Where plan mode tells the model to write its plan, as the agent names it in a request. */
 const PLAN_FILE = /[^"\\ ]*\/plans\/[a-z0-9-]+\.md/;

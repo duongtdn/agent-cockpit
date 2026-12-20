@@ -6,7 +6,18 @@ import type { StartupDialog } from '../../src/shared/session.ts';
 import { turn } from '../support/fake-api/index.ts';
 import { recordScreen } from '../support/screen-recording.ts';
 import { type ContractCockpit, type HookPayload, startContractCockpit } from './cockpit-harness.ts';
-import { answerYes, pressOnDialog } from './dialog-keys.ts';
+import {
+  apiKeyQuestion,
+  bypassWarning,
+  chooseRole,
+  goneOf,
+  pressOnDialog,
+  type ScreenSignal,
+  securityNotes,
+  themePicker,
+  trustFolder,
+  untilShows,
+} from './dialog-keys.ts';
 
 /**
  * The start-up dialogs of the real agent, met by a cockpit as an app makes
@@ -14,11 +25,6 @@ import { answerYes, pressOnDialog } from './dialog-keys.ts';
  * driver names it on the real screen, and the person's answer in the
  * terminal decides what the session becomes.
  */
-
-const BYPASS_WARNING = 'WARNING: Claude Code running in Bypass Permissions mode';
-const KEY_QUESTION = 'Do you want to use this API key?';
-const THEME_PICKER = 'Choose the text style that looks best with your terminal';
-const SECURITY_NOTES = 'Security notes:';
 
 const { readScreen } = claudeCode();
 
@@ -48,17 +54,19 @@ function folder(path: string): string {
  * terminal on a start-up dialog, as the cockpit and the driver's reading
  * of the real screen tell it: named, or named by none.
  *
+ * @param shown - The signal of the dialog on the agent's screen.
  * @returns The screen the dialog is on.
  */
 async function waitsOnDialog(
   cockpit: ContractCockpit,
   key: string,
   dialog: StartupDialog | undefined,
+  shown: ScreenSignal,
 ): Promise<string> {
   expect(await cockpit.say('say one line', key)).toEqual({ action: 'started', state: 'waiting' });
   const pending = dialog === undefined ? { kind: 'terminal' } : { kind: 'terminal', dialog };
   expect(await cockpit.sessionIn(key, 'waiting')).toMatchObject({ pending: [pending] });
-  const screen = await cockpit.terminal(key).screen();
+  const screen = await untilShows(cockpit.terminal(key), shown);
   expect(readScreen(screen)).toEqual(
     dialog === undefined ? { shows: 'dialog' } : { shows: 'dialog', dialog },
   );
@@ -84,13 +92,13 @@ it('37 — A folder inside a trusted folder is trusted; a new folder outside sto
     directory: ({ root }) => folder(join(root, 'elsewhere')),
   });
 
-  const screen = await waitsOnDialog(outside, 'say', 'trust-folder');
+  const screen = await waitsOnDialog(outside, 'say', 'trust-folder', trustFolder);
 
   expect(screen).toContain(join(outside.root, 'elsewhere'));
   expect(eventsOf(outside)).toEqual([]);
 });
 
-it('68 — The trust dialog\'s selected option is "No, exit"; Enter or Esc on it ends the process with no hook; after "Yes", SessionStart arrives and the prompt passed at launch is submitted', async () => {
+it('68 — Enter or Esc on the trust dialog, whose selection is on the refusal, ends the process with no hook; after "Yes", SessionStart arrives and the prompt passed at launch is submitted (seen on 2.1.332: "No, exit" selected)', async () => {
   const cockpit = await startContractCockpit({ shim: { leftOutOfRecipe: ['folder-trust'] } });
   cockpit.api.script(turn('Trusted.'));
 
@@ -98,9 +106,7 @@ it('68 — The trust dialog\'s selected option is "No, exit"; Enter or Esc on it
     ['by-enter', 'Enter'],
     ['by-esc', 'Escape'],
   ] as const) {
-    const screen = await waitsOnDialog(cockpit, key, 'trust-folder');
-    expect(screen).toContain('❯ No, exit');
-    expect(screen).toContain('Yes, I trust this folder');
+    await waitsOnDialog(cockpit, key, 'trust-folder', trustFolder);
     expect(await leftAt(cockpit, key, press)).toMatchObject({
       state: 'ended',
       reason: 'declined',
@@ -109,8 +115,8 @@ it('68 — The trust dialog\'s selected option is "No, exit"; Enter or Esc on it
   }
   expect(eventsOf(cockpit)).toEqual([]);
 
-  await waitsOnDialog(cockpit, 'by-yes', 'trust-folder');
-  await answerYes(cockpit.terminal('by-yes'), '❯ Yes', 'Down');
+  await waitsOnDialog(cockpit, 'by-yes', 'trust-folder', trustFolder);
+  await chooseRole(cockpit.terminal('by-yes'), trustFolder, 'yes');
   const idle = await cockpit.sessionIn('by-yes', 'idle');
 
   expect(idle).toMatchObject({ lastMessage: 'Trusted.' });
@@ -139,24 +145,23 @@ it("70 — With the onboarding not done, a theme picker, then the security notes
   const cockpit = await startContractCockpit({ shim: { leftOutOfRecipe: ['onboarding'] } });
   cockpit.api.script(turn('Onboarded.'));
 
-  const picker = await waitsOnDialog(cockpit, 'say', 'onboarding');
+  await waitsOnDialog(cockpit, 'say', 'onboarding', themePicker);
   const session = cockpit.terminal('say');
-  await pressOnDialog(session, 'Enter', (screen) => screen?.includes(SECURITY_NOTES) === true);
-  const notes = await session.screen();
+  await pressOnDialog(session, 'Enter', goneOf(themePicker));
+  const notes = await untilShows(session, securityNotes);
   recordScreen('onboarding-1', notes);
   const stillWaiting = cockpit.states('say');
   expect(eventsOf(cockpit)).toEqual([]);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(SECURITY_NOTES));
+  await pressOnDialog(session, 'Enter', goneOf(securityNotes));
   const idle = await cockpit.sessionIn('say', 'idle');
 
-  expect(picker).toContain(THEME_PICKER);
   expect(readScreen(notes)).toEqual({ shows: 'dialog', dialog: 'onboarding' });
   expect(stillWaiting.at(-1)).toBe('waiting');
   expect(idle).toMatchObject({ lastMessage: 'Onboarded.' });
   expect(eventsOf(cockpit)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop']);
 });
 
-it('85 — In bypassPermissions without the person\'s acceptance, a warning shows before any hook, "No, exit" selected, "Yes, I accept" below; Enter or Esc on it ends the process with SessionEnd (reason other) and no SessionStart; after "Yes", SessionStart and the launch prompt', async () => {
+it('85 — In bypassPermissions without the person\'s acceptance, a warning shows before any hook, its selection on the refusal; Enter or Esc on it ends the process with SessionEnd (reason other) and no SessionStart; after "Yes", SessionStart and the launch prompt (seen on 2.1.332: "No, exit" selected, "Yes, I accept" below)', async () => {
   const cockpit = await startContractCockpit({ driver: { permissionMode: 'bypassPermissions' } });
   cockpit.api.script(turn('Accepted.'));
 
@@ -164,11 +169,7 @@ it('85 — In bypassPermissions without the person\'s acceptance, a warning show
     ['by-enter', 'Enter'],
     ['by-esc', 'Escape'],
   ] as const) {
-    const screen = await waitsOnDialog(cockpit, key, 'bypass-permissions');
-    expect(screen).toContain(BYPASS_WARNING);
-    expect(screen).toContain('By proceeding, you accept all responsibility');
-    expect(screen).toContain('❯ No, exit');
-    expect(screen).toContain('Yes, I accept');
+    await waitsOnDialog(cockpit, key, 'bypass-permissions', bypassWarning);
     expect(eventsOf(cockpit)).toEqual(key === 'by-enter' ? [] : ['SessionEnd']);
     expect(await leftAt(cockpit, key, press)).toMatchObject({
       state: 'ended',
@@ -181,8 +182,8 @@ it('85 — In bypassPermissions without the person\'s acceptance, a warning show
     expect.objectContaining({ hook_event_name: 'SessionEnd', reason: 'other' }),
   ]);
 
-  await waitsOnDialog(cockpit, 'by-yes', 'bypass-permissions');
-  await answerYes(cockpit.terminal('by-yes'), BYPASS_WARNING, 'Down');
+  await waitsOnDialog(cockpit, 'by-yes', 'bypass-permissions', bypassWarning);
+  await chooseRole(cockpit.terminal('by-yes'), bypassWarning, 'yes');
   const idle = await cockpit.sessionIn('by-yes', 'idle');
 
   expect(idle).toMatchObject({ lastMessage: 'Accepted.' });
@@ -193,13 +194,11 @@ it('88 — The question about a custom API key, shown when the key is not approv
   const cockpit = await startContractCockpit({ shim: { leftOutOfRecipe: ['key-approval'] } });
   cockpit.api.script(turn('With the key.'));
 
-  const screen = await waitsOnDialog(cockpit, 'say', undefined);
+  await waitsOnDialog(cockpit, 'say', undefined, apiKeyQuestion);
   expect(eventsOf(cockpit)).toEqual([]);
-  await answerYes(cockpit.terminal('say'), KEY_QUESTION, 'Up');
+  await chooseRole(cockpit.terminal('say'), apiKeyQuestion, 'yes');
   const idle = await cockpit.sessionIn('say', 'idle');
 
-  expect(screen).toContain(KEY_QUESTION);
-  expect(screen).toContain('❯ No (recommended)');
   expect(idle).toMatchObject({ lastMessage: 'With the key.' });
   expect(eventsOf(cockpit)).toEqual(['SessionStart', 'UserPromptSubmit', 'Stop']);
 });

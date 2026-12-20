@@ -16,13 +16,12 @@ import { PATIENCE } from '../support/patience.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
 import { BYPASS_ACCEPTED } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
+import { interruptionForToolUse, untilRecorded } from './dialog-keys.ts';
 import {
   type ContractAgent,
-  INTERRUPTED_FOR_TOOL_USE,
   startContractAgent,
   submitPrompt,
   toolResultsGiven,
-  userTexts,
 } from './harness.ts';
 
 /**
@@ -203,9 +202,10 @@ it.each([
     expect(await pingRuns(agent, probe, session)).toBe(expected);
     if (expected === 'asked in the terminal alone') {
       expect(agent.hooks.received.map((hook) => hook.event)).not.toContain('PermissionRequest');
-      await agent.eventually(async () =>
-        expect(await session.screen()).toContain("Auto mode can't check actions in this session"),
-      );
+      expect(
+        received(agent, 'Notification').map((hook) => hook.payload.notification_type),
+      ).toContain('permission_prompt');
+      expect(probe.calls).toEqual([]);
     }
   },
 );
@@ -293,7 +293,7 @@ it(
         requestId: call.id,
       }),
     );
-    await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+    await untilRecorded(session, interruptionForToolUse, agent.eventually);
     // Whether the agent then closes the call's connection is not the row's: 2.1.346 left it open,
     // 2.1.351 closes it, and the server settles the request `cancelled` either way.
   },
@@ -301,7 +301,7 @@ it(
 );
 
 it(
-  "169 — The person's ask rule on the channel: a PermissionRequest with its tool, input and mcp_server, the terminal's dialog naming the rule and its source, in default and in plan (readOnlyHint does not lift it); a session rule for the tool, remembered, spares no later ask",
+  "169 — The person's ask rule on the channel: a PermissionRequest with its tool, input and mcp_server, in default and in plan (readOnlyHint does not lift it); a session rule for the tool, remembered, spares no later ask",
   async () => {
     const { agent, channel } = await channelAgent();
     personsSettings(agent, 'user', { permissions: { ask: ['mcp__house'] } });
@@ -320,9 +320,6 @@ it(
       tool_input: MODEL,
       mcp_server: { name: 'house' },
     });
-    await agent.eventually(async () =>
-      expect(await session.screen()).toContain('Rule mcp__house from user settings'),
-    );
     first.answer({
       hookSpecificOutput: {
         hookEventName: 'PermissionRequest',

@@ -20,6 +20,7 @@ import {
   sessionAfter,
   startContractCockpit,
 } from './cockpit-harness.ts';
+import { permission, shows, untilShows, waitsForTheBox } from './dialog-keys.ts';
 import { boxOf, conversationTexts, typeDraft } from './harness.ts';
 
 /**
@@ -411,11 +412,11 @@ it('118 — A send keeps a person’s draft of several lines: the prompt typed o
  *
  * @returns How many Enters it took.
  */
-async function answerYes(session: AgentSession): Promise<number> {
+async function answerShellDialog(session: AgentSession): Promise<number> {
   for (let enters = 1; ; enters++) {
     await session.press('Enter');
     const gone = await eventually(
-      async () => expect(await session.screen()).not.toContain('Do you want'),
+      async () => expect(shows(await session.screen(), permission)).toBe(false),
       undefined,
       PATIENCE.dialogAnswered,
     ).then(
@@ -477,19 +478,14 @@ it('119 — A permission dialog drawn while a send types (a turn the agent began
   );
   writeFileSync(release, '');
   const refused = await sending;
-  const overTheDraft = await eventually(async () => {
-    const shown = await session.screen();
-    expect(shown).toContain('Do you want');
-    return shown;
-  });
+  const overTheDraft = await untilShows(session, permission);
   recordScreen('dialog-over-draft-0', overTheDraft);
+  expect(shows(overTheDraft, waitsForTheBox)).toBe(true);
   // What was typed of the prompt cleared from the box, the dialog no longer waits for it.
-  await eventually(async () =>
-    expect(await session.screen()).not.toContain('Send or clear your message to answer'),
-  );
+  await eventually(async () => expect(shows(await session.screen(), waitsForTheBox)).toBe(false));
   const unanswered = existsSync(made);
   const from = cockpit.timeline.length;
-  await answerYes(session);
+  await answerShellDialog(session);
   await sessionAfter(cockpit, 'idle', from);
   const keys = keysToBringBack(refused.message);
   if (keys.length > 0) await session.press(...keys);

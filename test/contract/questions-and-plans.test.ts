@@ -16,21 +16,27 @@ import {
   FRUIT,
   ONE_QUESTION,
   PLAN,
-  PLAN_DIALOG,
   planFileNamedIn,
-  QUESTION_DIALOG,
   TWO_QUESTIONS,
 } from '../support/questions-and-plans.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
 import { toolResults } from './confinement-probes.ts';
-import { pressOnDialog, typeOnDialog } from './dialog-keys.ts';
 import {
-  type ContractAgent,
-  INTERRUPTED_FOR_TOOL_USE,
-  startContractAgent,
-  submitPrompt,
-  userTexts,
-} from './harness.ts';
+  chatAboutThis,
+  exitPlan,
+  goneOf,
+  hookRunning,
+  interruptionForToolUse,
+  plan,
+  pressOnDialog,
+  question,
+  selectRole,
+  shows,
+  typeRole,
+  untilRecorded,
+  untilShows,
+} from './dialog-keys.ts';
+import { type ContractAgent, startContractAgent, submitPrompt } from './harness.ts';
 
 /**
  * A question the agent asks (`AskUserQuestion`) and a plan it asks to have
@@ -40,9 +46,6 @@ import {
  * `dontAsk`. The driver reads these payloads, and a recording run keeps
  * them for its unit tests.
  */
-
-/** What the plan dialog asks when the model wrote no plan file. */
-const EXIT_DIALOG = 'Exit plan mode?';
 
 /** The hook's bare allow, as a permission's: no answer in it. */
 const BARE_ALLOW = {
@@ -213,7 +216,8 @@ it(
     await nextWhere(agent, 'Notification', (p) => p.notification_type === 'permission_prompt');
     const shownAfterBareAllow = await session.screen();
     const endsAfterBareAllow = endsOf(agent, barePre.payload.tool_use_id);
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(QUESTION_DIALOG));
+    await untilShows(session, question, undefined, agent.eventually);
+    await pressOnDialog(session, 'Escape', goneOf(question));
 
     expect(pre.payload).toMatchObject({ tool_input: TWO_QUESTIONS, permission_mode: 'default' });
     expect(ask.payload).toMatchObject({
@@ -250,7 +254,8 @@ it(
     const picked = await nextOf(agent, 'PreToolUse', 'AskUserQuestion');
     const pickedAsk = await nextOf(agent, 'PermissionRequest', 'AskUserQuestion');
     await untilShown(agent, session, FRUIT.question);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(QUESTION_DIALOG));
+    await untilShows(session, question, undefined, agent.eventually);
+    await pressOnDialog(session, 'Enter', goneOf(question));
     const ran = await nextOf(agent, 'PostToolUse', 'AskUserQuestion');
     await agent.hook('Stop');
     const openAfterPick = pickedAsk.isOpen();
@@ -259,18 +264,17 @@ it(
     agent.api.script(turn(toolUse('AskUserQuestion', ONE_QUESTION)));
     await submitPrompt(agent, session, 'ask once more');
     const escAsk = await nextOf(agent, 'PermissionRequest', 'AskUserQuestion');
-    await untilShown(agent, session, QUESTION_DIALOG);
-    const dialog = await session.screen();
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(QUESTION_DIALOG));
+    const dialog = await untilShows(session, question, undefined, agent.eventually);
+    await pressOnDialog(session, 'Escape', goneOf(question));
     await closed(agent, escAsk);
-    await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+    await untilRecorded(session, interruptionForToolUse, agent.eventually);
 
     expect(ran.payload).toMatchObject({
       tool_use_id: picked.payload.tool_use_id,
       tool_input: { ...ONE_QUESTION, answers: { [FRUIT.question]: 'Mango' } },
     });
     expect(openAfterPick).toBe(true);
-    expect(dialog).not.toContain('Chat about this');
+    expect(shows(dialog, chatAboutThis)).toBe(false);
     expect(received(agent, 'Stop')).toHaveLength(1);
   },
   PATIENCE.longContractTest,
@@ -332,19 +336,19 @@ it.each([
     const shownWhileHeld =
       how === 'answered with no decision' &&
       (await cameTrue(
-        async () => (await session.screen()).includes(QUESTION_DIALOG),
+        async () => shows(await session.screen(), question),
         PATIENCE.heldAskNotification,
       ));
     const asked = how === 'answered with no decision' && agent.hook('PermissionRequest');
     await letGo(pre, agent);
-    await untilShown(agent, session, QUESTION_DIALOG);
+    await untilShows(session, question, undefined, agent.eventually);
 
     expect(shownWhileHeld).toBe(false);
     if (asked) expect((await asked).payload).toMatchObject({ tool_name: 'AskUserQuestion' });
   },
 );
 
-it("13 — In dontAsk mode, a question's PreToolUse allowed with updatedInput's answers answers it: PostToolUse and the model given the answer, and the terminal prints it", async () => {
+it("13 — In dontAsk mode, a question's PreToolUse allowed with updatedInput's answers answers it: PostToolUse and the model given the answer", async () => {
   const agent = await askingAgent();
   agent.hooks.hold('PreToolUse');
   const session = await startedSession(agent, { permissionMode: 'dontAsk' });
@@ -361,18 +365,18 @@ it("13 — In dontAsk mode, a question's PreToolUse allowed with updatedInput's 
     },
   });
   const ran = await nextOf(agent, 'PostToolUse', 'AskUserQuestion');
-  await agent.hook('Stop');
-  const screen = await agent.eventually(async () => {
-    const shown = await session.screen();
-    expect(shown).toMatch(/→ \S+/u);
-    return shown;
+  // The agent draws the answer it was given: the question and the answer are the test's own text.
+  await agent.eventually(async () => {
+    const screen = await session.screen();
+    expect(screen).toContain(FRUIT.question);
+    expect(screen).toContain('Kiwi');
   });
+  await agent.hook('Stop');
 
   expect(ran.payload).toMatchObject({ tool_input: { answers } });
   expect(toolResults(agent.api)).toEqual([
     { text: expect.stringContaining('Kiwi'), isError: false },
   ]);
-  expect(screen).toContain(`${FRUIT.question} → Kiwi`);
 });
 
 it("47 — In dontAsk mode, a question's PreToolUse held: the terminal shows the hook running and no question; held past the agent's notice no Notification comes; answered with permissionDecision allow and updatedInput (the input and answers), PostToolUse carries the answers", async () => {
@@ -383,7 +387,7 @@ it("47 — In dontAsk mode, a question's PreToolUse held: the terminal shows the
   await submitPrompt(agent, session, 'ask me');
 
   const pre = await nextOf(agent, 'PreToolUse', 'AskUserQuestion');
-  await untilShown(agent, session, 'running PreToolUse hook');
+  await untilShows(session, hookRunning, { event: 'PreToolUse' }, agent.eventually);
   const notified = await notificationsWithin(agent, PATIENCE.heldAskNotification);
   const shown = await session.screen();
   const answers = { [FRUIT.question]: 'Mango' };
@@ -414,10 +418,10 @@ it("47 — In dontAsk mode, Esc while a question's PreToolUse is held closes the
   await submitPrompt(agent, session, 'ask me');
 
   const pre = await nextOf(agent, 'PreToolUse', 'AskUserQuestion');
-  await untilShown(agent, session, 'running PreToolUse hook');
+  await untilShows(session, hookRunning, { event: 'PreToolUse' }, agent.eventually);
   await session.press('Escape');
   await closed(agent, pre);
-  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+  await untilRecorded(session, interruptionForToolUse, agent.eventually);
 
   expect(received(agent, 'Stop')).toEqual([]);
 });
@@ -428,12 +432,12 @@ it(
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
     const { session, planFile, ask: bare } = await plannedSession(agent);
-    await untilShown(agent, session, PLAN_DIALOG);
+    await untilShows(session, plan, undefined, agent.eventually);
     bare.answer(BARE_ALLOW);
     await nextWhere(agent, 'Notification', (p) => p.notification_type === 'permission_prompt');
     const shownAfterBareAllow = await session.screen();
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PLAN_DIALOG));
-    await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+    await pressOnDialog(session, 'Escape', goneOf(plan));
+    await untilRecorded(session, interruptionForToolUse, agent.eventually);
 
     const { pre, ask } = await plannedExit(agent, session, planFile, 'Approved.');
     ask.answer(allowWith(ask.payload.tool_input as object));
@@ -443,7 +447,7 @@ it(
 
     const input = { plan: PLAN, planFilePath: planFile };
     expect(bare.payload).toMatchObject({ tool_input: input, permission_mode: 'plan' });
-    expect(shownAfterBareAllow).toContain(PLAN_DIALOG);
+    expect(shows(shownAfterBareAllow, plan)).toBe(true);
     expect(pre.payload).toMatchObject({ tool_input: input });
     expect(ask.payload).toMatchObject({ tool_input: input, prompt_id: pre.payload.prompt_id });
     expect(ask.payload).not.toHaveProperty('tool_use_id');
@@ -463,7 +467,7 @@ it(
     await submitPrompt(agent, session, 'plan it');
     const pre = await nextOf(agent, 'PreToolUse', 'ExitPlanMode');
     const ask = await nextOf(agent, 'PermissionRequest', 'ExitPlanMode');
-    await untilShown(agent, session, EXIT_DIALOG);
+    await untilShows(session, exitPlan, undefined, agent.eventually);
     ask.answer({
       hookSpecificOutput: {
         hookEventName: 'PermissionRequest',
@@ -512,16 +516,16 @@ it.each([
 );
 
 it.each([
-  ['1', 'auto'],
-  ['2', 'default'],
+  ['yes-auto', 'auto'],
+  ['yes-default', 'default'],
 ])(
-  '149 — A plan approved in the terminal by %s while its hook is held: PostToolUse, the hook left open, the next call in %s',
-  async (option, went) => {
+  '149 — A plan approved in the terminal by the option %s while its hook is held: PostToolUse, the hook left open, the next call in %s',
+  async (role, went) => {
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
     const { session, pre, ask } = await plannedSession(agent, 'Approved.');
-    await untilShown(agent, session, `${option}. Yes`);
-    await typeOnDialog(session, option, (screen) => !screen?.includes(PLAN_DIALOG));
+    await untilShows(session, plan, undefined, agent.eventually);
+    await typeRole(session, plan, role);
     const ran = await nextOf(agent, 'PostToolUse', 'ExitPlanMode');
     await agent.hook('Stop');
     const openAfter = ask.isOpen();
@@ -540,11 +544,11 @@ it(
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
     const { session, pre, ask } = await plannedSession(agent, 'Changing it.');
-    await untilShown(agent, session, '3. Tell Claude what to change');
-    await typeOnDialog(session, '3', (screen) => /❯ 3\./u.test(screen ?? ''));
+    await untilShows(session, plan, undefined, agent.eventually);
+    await selectRole(session, plan, 'amend');
     await session.type('Keep the old API.');
-    await untilShown(agent, session, '3. Keep the old API.');
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PLAN_DIALOG));
+    await untilShown(agent, session, 'Keep the old API.');
+    await pressOnDialog(session, 'Enter', goneOf(plan));
     const batch = await nextWhere(agent, 'PostToolBatch', (payload) =>
       JSON.stringify(payload.tool_calls).includes('ExitPlanMode'),
     );
@@ -570,11 +574,11 @@ it(
     const agent = await askingAgent();
     agent.hooks.hold('PermissionRequest');
     const { session, ask } = await plannedSession(agent);
-    await untilShown(agent, session, PLAN_DIALOG);
+    await untilShows(session, plan, undefined, agent.eventually);
     const stops = received(agent, 'Stop').length;
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PLAN_DIALOG));
+    await pressOnDialog(session, 'Escape', goneOf(plan));
     await closed(agent, ask);
-    await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+    await untilRecorded(session, interruptionForToolUse, agent.eventually);
 
     expect(received(agent, 'Stop')).toHaveLength(stops);
   },
@@ -588,10 +592,10 @@ it('149 — With no plan file, the exit dialog\'s "No" while its hook is held cl
   agent.api.script(turn(toolUse('ExitPlanMode', {})));
   await submitPrompt(agent, session, 'plan it');
   const ask = await nextOf(agent, 'PermissionRequest', 'ExitPlanMode');
-  await untilShown(agent, session, '2. No');
-  await typeOnDialog(session, '2', (screen) => !screen?.includes(EXIT_DIALOG));
+  await untilShows(session, exitPlan, undefined, agent.eventually);
+  await typeRole(session, exitPlan, 'no');
   await closed(agent, ask);
-  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+  await untilRecorded(session, interruptionForToolUse, agent.eventually);
 
   expect(received(agent, 'Stop')).toEqual([]);
 });

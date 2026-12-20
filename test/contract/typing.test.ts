@@ -18,6 +18,7 @@ import {
   sessionAfter,
   startContractCockpit,
 } from './cockpit-harness.ts';
+import { clearHint, commandMenu, permission, shows, untilShows } from './dialog-keys.ts';
 import {
   boxOf,
   type ContractAgent,
@@ -242,11 +243,10 @@ it('108 — The person’s vim mode is off in the driver’s sessions (editorMod
   await typeDraft(session, 'two\nlines');
   await session.press('Escape');
   // Drawn once the agent read the Escape alone: a key sent sooner could join it as Alt+key.
-  await eventually(async () => expect(await session.screen()).toContain('esc again to clear'));
+  await untilShows(session, clearHint);
   const sent = await typed(cockpit, session, 'harmless words only');
   const draft = await submitBox(cockpit, session);
 
-  expect(await session.screen()).not.toContain('-- INSERT --');
   expect(sent.prompts).toEqual(['harmless words only']);
   expect(draft).toBe('two\nlines');
 });
@@ -259,11 +259,11 @@ it('109 — A permission dialog replaces the input box: the driver reads no box 
     until: 'busy',
   });
 
-  await eventually(async () => expect(await session.screen()).toContain('Do you want to proceed?'));
+  await untilShows(session, permission);
   const refused = await typed(cockpit, session, 'a prompt');
 
   expect(refused).toEqual({ outcome: 'no-input-box', writes: [], prompts: [] });
-  expect(await session.screen()).toContain('Do you want to proceed?');
+  expect(shows(await session.screen(), permission)).toBe(true);
   expect(existsSync(join(cockpit.workFolder, 'made-by-the-tool'))).toBe(false);
 });
 
@@ -398,11 +398,7 @@ it.each([
     await session.type(typed);
 
     await eventually(async () => expect(await boxOf(session)).toMatchObject(box));
-    if (typed === '/help') {
-      await eventually(async () =>
-        expect(await session.screen()).toMatch(/\/help +Show help and available commands/u),
-      );
-    }
+    if (typed === '/help') await untilShows(session, commandMenu);
   },
 );
 

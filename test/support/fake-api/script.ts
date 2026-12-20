@@ -240,3 +240,11 @@ export function pacedTurn(
  * one delta.
  */
 export const TEXT_WRITTEN = 3;
+
+/**
+ * How many stream events of a turn whose first block is a text are sent
+ * once that block is closed: the three of {@link TEXT_WRITTEN} and the
+ * block's stop. The agent shows a text once its block is closed, so a turn
+ * held here has its text on the screen while the message is still open.
+ */
+export const TEXT_BLOCK_CLOSED = TEXT_WRITTEN + 1;

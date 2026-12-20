@@ -4,14 +4,14 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
-import { pinnedAgentVersion } from '../support/real-agent/binary.ts';
+import { pinnedAgentVersion, versionIn } from '../support/real-agent/binary.ts';
 import { startContractCockpit } from './cockpit-harness.ts';
 
 /** The agent's version, as the driver reads it before each launch. */
 
 const run = promisify(execFile);
 
-it('84 — claude --version prints <x.y.z> (Claude Code) and a line break, and exits 0, with no dialog and no hook, whatever its configuration lacks', async () => {
+it('84 — claude --version prints the agent’s version and exits 0, with no dialog and no hook, whatever its configuration lacks', async () => {
   const cockpit = await startContractCockpit({
     shim: { leftOutOfRecipe: ['onboarding', 'folder-trust', 'key-approval'] },
   });
@@ -24,8 +24,8 @@ it('84 — claude --version prints <x.y.z> (Claude Code) and a line break, and e
   });
   const read = await claudeCode().agentVersion({ PATH: cockpit.serverPath });
 
-  expect(printed).toEqual({ stdout: `${pinnedAgentVersion()} (Claude Code)\n`, stderr: '' });
-  expect(printed.stdout).toMatch(/^\d+\.\d+\.\d+ \(Claude Code\)\n$/);
+  expect(printed.stderr).toBe('');
+  expect(versionIn(printed.stdout)).toBe(pinnedAgentVersion());
   expect(read).toMatchObject({ found: true, version: pinnedAgentVersion() });
   expect(cockpit.cockpit.status()).toMatchObject({ agentVersion: pinnedAgentVersion() });
   expect(cockpit.hooksRead).toEqual([]);

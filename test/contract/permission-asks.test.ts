@@ -15,13 +15,11 @@ import {
   filesIn,
   hooksOf,
   hooksPortOf,
-  markersIn,
   noHookLeftOpen,
   outsideFolder,
   permissionsIn,
   settlementOf,
   turnEnded,
-  untilGone,
   untilShown,
 } from './asks-harness.ts';
 import {
@@ -32,8 +30,21 @@ import {
   sessionAfter,
 } from './cockpit-harness.ts';
 import { toolResults } from './confinement-probes.ts';
-import { answerYes, pressOnDialog, selectOnDialog, typeOnDialog } from './dialog-keys.ts';
-import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
+import {
+  amendPrompt,
+  anyInterruption,
+  autoModeCheck,
+  chooseRole,
+  goneOf,
+  interruptionForToolUse,
+  permission,
+  pressOnDialog,
+  recordedIn,
+  selectRole,
+  typeRole,
+  untilGoneOf,
+  untilShows,
+} from './dialog-keys.ts';
 
 /**
  * The cockpit's half of the permission rows: a tool call the agent asks
@@ -46,12 +57,10 @@ import { INTERRUPTED_FOR_TOOL_USE } from './harness.ts';
  * `permissions.test.ts`'s.
  */
 
-const PERMISSION_DIALOG = 'Do you want to proceed?';
-
 /** Presses a key on the permission dialog, once it shows, until the dialog is gone. */
 async function answerDialog(session: AgentSession, key: string): Promise<void> {
-  await untilShown(session, PERMISSION_DIALOG);
-  await pressOnDialog(session, key, (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilShows(session, permission);
+  await pressOnDialog(session, key, goneOf(permission));
 }
 
 /** A `Bash` call of the model's, with the description the agent shows. */
@@ -73,28 +82,29 @@ function settingsFiles(cockpit: ContractCockpit): Record<string, string | null> 
 }
 
 /**
- * Answers an ask in the terminal by an option's digit, once the dialog
- * shows that option.
+ * Answers an ask in the terminal by an option's number, as the dialog
+ * shows it, once the dialog shows.
  *
  * @param index - The ask's place in the order the asks were told in.
+ * @param role - The option, by its role in the permission dialog.
  * @returns The ask's settlement.
  */
-async function yesByOption(asking: AskingCockpit, index: number, option: string) {
+async function yesByOption(asking: AskingCockpit, index: number, role: string) {
   const ask = await askAt(asking, index);
   const session = asking.terminal();
-  await untilShown(session, `${option}. Yes`);
-  await typeOnDialog(session, option, (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilShows(session, permission);
+  await typeRole(session, permission, role);
   return settlementOf(asking, ask.id);
 }
 
 /** Answers the permission dialog "No" with a text, as a person does: No selected, Tab, the text, Enter. */
 async function amendedNo(session: AgentSession, text: string): Promise<void> {
-  await untilShown(session, PERMISSION_DIALOG);
-  await selectOnDialog(session, /❯ \d\. No$/mu, 'Down', 4);
+  await untilShows(session, permission);
+  await selectRole(session, permission, 'no');
   await session.press('Tab');
-  await untilShown(session, 'No, and tell Claude what to do differently');
+  await untilShows(session, amendPrompt);
   await session.type(text);
-  await untilShown(session, `No, ${text}`);
+  await untilShown(session, text);
   await session.press('Enter');
 }
 
@@ -106,9 +116,9 @@ it("137 — The app's allow, through cockpit.asks.answer, of a held Bash call: t
   const session = asking.terminal();
 
   const ask = await askAt(asking, 0);
-  await untilShown(session, PERMISSION_DIALOG);
+  await untilShows(session, permission);
   await cockpit.cockpit.asks.answer(ask.id, { allow: true });
-  await untilGone(session, PERMISSION_DIALOG);
+  await untilGoneOf(session, permission);
   await turnEnded(cockpit, 'Done.');
 
   expect(ask).toMatchObject({ tool: 'Bash', answerable: 'app' });
@@ -221,7 +231,7 @@ it('140 — Remembered file calls: a Write remembered (Edit(//<path>)) lets a Wr
   expect(settingsFiles(cockpit)).toEqual(settingsBefore);
 });
 
-it('141 — In one session, answers in the terminal with the hook held: a Yes by 1, by 2 (the folder for the session) settled terminal at PostToolUse; a Yes whose command fails (row 142) at PostToolUseFailure; an amended "No" (row 144), the agent going on, at PostToolBatch, the session busy, then idle; a Yes by 3 (auto mode) at PostToolUse; no hook the agent left open stays open, the cockpit having ended each', async () => {
+it('141 — In one session, answers in the terminal with the hook held: a Yes, a Yes for the folder for the session settled terminal at PostToolUse; a Yes whose command fails (row 142) at PostToolUseFailure; an amended "No" (row 144), the agent going on, at PostToolBatch, the session busy, then idle; a Yes that switches to auto mode at PostToolUse; no hook the agent left open stays open, the cockpit having ended each', async () => {
   const asking = await askingCockpit();
   const { cockpit } = asking;
   const amendment = 'use mkdir instead';
@@ -240,10 +250,10 @@ it('141 — In one session, answers in the terminal with the hook held: a Yes by
   const session = () => asking.terminal();
 
   await cockpit.say('make file 1');
-  const byOne = await yesByOption(asking, 0, '1');
+  const byOne = await yesByOption(asking, 0, 'yes');
   await turnEnded(cockpit, 'Done 1.');
   await cockpit.send(SAID_KEY, 'make file 2');
-  const byTwo = await yesByOption(asking, 1, '2');
+  const byTwo = await yesByOption(asking, 1, 'yes-remember');
   await turnEnded(cockpit, 'Done 2.');
 
   await cockpit.send(SAID_KEY, 'fail');
@@ -260,7 +270,7 @@ it('141 — In one session, answers in the terminal with the hook held: a Yes by
   const states = cockpit.states(SAID_KEY);
 
   await cockpit.send(SAID_KEY, 'make file 3');
-  const byThree = await yesByOption(asking, 4, '3');
+  const byThree = await yesByOption(asking, 4, 'yes-and-switch-mode');
   await turnEnded(cockpit, 'Done 3.');
   await noHookLeftOpen(cockpit);
 
@@ -288,10 +298,10 @@ it('143 — A plain "No" in the terminal, then Esc: the agent closes the held ho
   const session = asking.terminal();
 
   const refused = await askAt(asking, 0);
-  await untilShown(session, PERMISSION_DIALOG);
-  await selectOnDialog(session, /❯ \d\. No$/mu, 'Down', 4);
+  await untilShows(session, permission);
+  await selectRole(session, permission, 'no');
   const fromNo = cockpit.timeline.length;
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await pressOnDialog(session, 'Enter', goneOf(permission));
   const refusedSettled = await settlementOf(asking, refused.id);
   const idleAfterNo = await sessionAfter(cockpit, 'idle', fromNo);
 
@@ -305,7 +315,8 @@ it('143 — A plain "No" in the terminal, then Esc: the agent closes the held ho
   expect(refusedSettled).toMatchObject({ by: 'cancelled' });
   expect(leftSettled).toMatchObject({ by: 'cancelled' });
   expect([idleAfterNo.state, idleAfterEsc.state]).toEqual(['idle', 'idle']);
-  expect(markersIn(session)).toEqual([INTERRUPTED_FOR_TOOL_USE, INTERRUPTED_FOR_TOOL_USE]);
+  expect(recordedIn(session, interruptionForToolUse)).toHaveLength(2);
+  expect(recordedIn(session, anyInterruption)).toHaveLength(2);
   expect(hooksOf(cockpit, 'PostToolUse', 'Bash')).toEqual([]);
 });
 
@@ -322,7 +333,10 @@ it('145 — cockpit.interrupt on one held ask, then on three: the agent stops ea
 
   await askAt(asking, 0);
   const one = await cockpit.interrupt(SAID_KEY);
-  const markersAfterOne = markersIn(session);
+  const afterOne = {
+    forToolUse: recordedIn(session, interruptionForToolUse).length,
+    all: recordedIn(session, anyInterruption).length,
+  };
   await cockpit.send(SAID_KEY, 'read the files');
   await askAt(asking, 3);
   const three = await cockpit.interrupt(SAID_KEY);
@@ -331,8 +345,9 @@ it('145 — cockpit.interrupt on one held ask, then on three: the agent stops ea
     { action: 'interrupted', state: 'idle' },
     { action: 'interrupted', state: 'idle' },
   ]);
-  expect(markersAfterOne).toEqual([INTERRUPTED_FOR_TOOL_USE]);
-  expect(markersIn(session)).toEqual([INTERRUPTED_FOR_TOOL_USE, INTERRUPTED_FOR_TOOL_USE]);
+  expect(afterOne).toEqual({ forToolUse: 1, all: 1 });
+  expect(recordedIn(session, interruptionForToolUse)).toHaveLength(2);
+  expect(recordedIn(session, anyInterruption)).toHaveLength(2);
   expect(seen.settled.map((settled) => settled.by)).toEqual(Array(4).fill('cancelled'));
   expect(hooksOf(cockpit, 'PostToolUse', 'Read')).toEqual([]);
   expect(existsSync(join(cockpit.workFolder, 'held.txt'))).toBe(false);
@@ -349,7 +364,8 @@ it('145 — cockpit.end with a permission held: the interrupt reply stops the tu
 
   expect(ended).toEqual({ action: 'ended', stoppedTasks: [] });
   expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
-  expect(markersIn(asking.terminal())).toEqual([INTERRUPTED_FOR_TOOL_USE]);
+  expect(recordedIn(asking.terminal(), interruptionForToolUse)).toHaveLength(1);
+  expect(recordedIn(asking.terminal(), anyInterruption)).toHaveLength(1);
   expect(existsSync(join(cockpit.workFolder, 'held.txt'))).toBe(false);
 });
 
@@ -463,11 +479,10 @@ it("147 — In auto mode through the cockpit, behind an endpoint that does not p
   const ask = await askAt(asking, 0);
   const waiting = await cockpit.sessionIn(SAID_KEY, 'waiting');
   const session = asking.terminal();
-  const panel = 'enter to stay in auto mode';
-  await untilShown(session, panel);
-  await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(panel));
-  await untilShown(session, PERMISSION_DIALOG);
-  await answerYes(session, PERMISSION_DIALOG, 'Down');
+  await untilShows(session, autoModeCheck);
+  await pressOnDialog(session, 'Enter', goneOf(autoModeCheck));
+  await untilShows(session, permission);
+  await chooseRole(session, permission, 'yes');
   const settled = await settlementOf(asking, ask.id);
   await turnEnded(cockpit, 'Done 2.');
 
@@ -496,7 +511,8 @@ it("147 — In plan mode through the cockpit, behind an endpoint that does not p
   expect(waiting).toMatchObject({ pending: [{ kind: 'terminal', id: ask.id }] });
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
   expect(await settlementOf(asking, ask.id)).toMatchObject({ by: 'cancelled' });
-  expect(markersIn(asking.terminal())).toEqual([INTERRUPTED_FOR_TOOL_USE]);
+  expect(recordedIn(asking.terminal(), interruptionForToolUse)).toHaveLength(1);
+  expect(recordedIn(asking.terminal(), anyInterruption)).toHaveLength(1);
   expect(existsSync(join(cockpit.workFolder, 'plan.txt'))).toBe(false);
 });
 
@@ -536,7 +552,7 @@ it('148 — The cockpit closed under a held ask: the agent keeps its dialog; a Y
   const session = asking.terminal();
 
   await askAt(asking, 0);
-  await untilShown(session, PERMISSION_DIALOG);
+  await untilShows(session, permission);
   const port = hooksPortOf(cockpit);
   await cockpit.cockpit.close();
   const received = await listenerOn(port);

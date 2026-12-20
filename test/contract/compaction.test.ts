@@ -12,18 +12,24 @@ import {
   sessionAfter,
   startContractCockpit,
 } from './cockpit-harness.ts';
-import { inputBoxText } from './harness.ts';
+import {
+  isRecordOf,
+  localCommandCaveat,
+  localCommandError,
+  localCommandName,
+  localCommandOutput,
+  localCommandTags,
+  type RecordSignal,
+  recordedIn,
+  untilRecorded,
+} from './dialog-keys.ts';
+import { inputBoxText, spinnerRow } from './harness.ts';
 
 const driver = claudeCode();
 
-/** The footer's hint while the agent works, which the driver reads the screen by. */
-const BUSY_HINT = 'esc to interrupt';
-
-/** The rows below the input box's lower rule: its footer. */
-function inputBoxFooter(screen: string): string {
-  const rows = screen.split('\n');
-  const lastRule = rows.findLastIndex((row) => /^─{8,}$/u.test(row.trim()));
-  return rows.slice(lastRule + 1).join('\n');
+/** Waits until the agent shows that it works: the spinner's row above the input box. */
+function untilBusy(session: AgentSession): Promise<void> {
+  return eventually(async () => expect(spinnerRow(await session.screen())).toBeDefined());
 }
 
 /** A person's draft typed while the agent compacts. */
@@ -66,7 +72,7 @@ it('16 — /compact fires PreCompact and PostCompact, and no turn hooks', async 
   expect(after).toMatchObject({ state: 'idle', since: before.since });
 });
 
-it('94 — Esc while /compact runs ends it with no PostCompact, and the input box comes back without the busy hint; the session returns to the idle session it left', async () => {
+it('94 — Esc while /compact runs ends it with no PostCompact, and the input box comes back with no spinner above it; the session returns to the idle session it left', async () => {
   const cockpit = await startContractCockpit();
   // A turn to compact, then the compaction's first request, held until the Esc.
   cockpit.api.script(turn('Something to compact.'), heldTurn());
@@ -77,7 +83,7 @@ it('94 — Esc while /compact runs ends it with no PostCompact, and the input bo
   await cockpit.submitInTerminal(SAID_KEY, '/compact', 'PreCompact');
   const held = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  await eventually(async () => expect(await session.screen()).toContain(BUSY_HINT));
+  await untilBusy(session);
   const escAt = cockpit.timeline.length;
   await session.press('Escape');
   const after = await sessionAfter(cockpit, 'idle', escAt);
@@ -92,7 +98,9 @@ it('94 — Esc while /compact runs ends it with no PostCompact, and the input bo
   expect(hooks).toContain('PreCompact');
   expect(hooks).not.toContain('PostCompact');
   expect(statesBeforeTheEsc).toEqual(['busy']);
-  expect(inputBoxFooter(await session.screen())).not.toContain(BUSY_HINT);
+  const screenAfter = await session.screen();
+  expect(inputBoxText(screenAfter)).toBeDefined();
+  expect(spinnerRow(screenAfter)).toBeUndefined();
   // The compaction kept the idle session it found, with its idle time.
   expect(after).toEqual(before);
 });
@@ -104,16 +112,31 @@ function entryText(entry: TranscriptEntry): string | undefined {
   return typeof message?.content === 'string' ? message.content : undefined;
 }
 
-/** The texts of the local commands' entries a session's transcript holds, from a count of entries on. */
-function commandEntries(cockpit: ContractCockpit, from: number): string[] {
-  return cockpit
-    .terminal(SAID_KEY)
-    .transcript()
-    .slice(from)
-    .flatMap(
-      (entry) => /^<(?:local-command-[a-z]+|command-name)>/.exec(entryText(entry) ?? '') ?? [],
-    )
-    .map(String);
+/** Waits until the transcript holds a record of each of the kinds given, one after the other. */
+async function untilRecordedAs(session: AgentSession, ...kinds: RecordSignal[]): Promise<void> {
+  for (const kind of kinds) await untilRecorded(session, kind);
+}
+
+/** Every record a local command leaves, its own entry too: what the row reads in the order it was written. */
+const COMMAND_RECORDS: RecordSignal = {
+  ...localCommandTags,
+  name: 'a local command’s records',
+  words: [...localCommandTags.words, ...localCommandName.words],
+};
+
+/** What a record of a local command is, by the signal that reads it. */
+const KINDS = [
+  ['caveat', localCommandCaveat],
+  ['command', localCommandName],
+  ['output', localCommandOutput],
+  ['error', localCommandError],
+] as const;
+
+/** The records of the local commands a session's transcript holds, each by its kind, in order. */
+function commandRecords(session: AgentSession): string[] {
+  return recordedIn(session, COMMAND_RECORDS).map(
+    (text) => KINDS.find(([, signal]) => isRecordOf(text, signal))?.[0] ?? 'other',
+  );
 }
 
 /** The hooks read since a moment of the timeline. */
@@ -130,21 +153,22 @@ it("123 — A /compact that fails on an API error fires PreCompact, then StopFai
 
   await cockpit.say('say one line');
   const before = await cockpit.sessionIn(SAID_KEY, 'idle');
-  const entriesBefore = cockpit.terminal(SAID_KEY).transcript().length;
   const from = cockpit.timeline.length;
   await cockpit.submitInTerminal(SAID_KEY, '/compact', 'PreCompact');
   const after = await sessionAfter(cockpit, 'idle', from);
   const hooks = hooksSince(cockpit, from);
-  const entries = await eventually(() => {
-    const written = commandEntries(cockpit, entriesBefore);
-    expect(written).toContain('<local-command-stderr>');
-    return written;
-  });
+  await untilRecordedAs(
+    cockpit.terminal(SAID_KEY),
+    localCommandCaveat,
+    localCommandName,
+    localCommandError,
+  );
+  const entries = commandRecords(cockpit.terminal(SAID_KEY));
 
   expect(hooks.map((hook) => hook.hook_event_name)).toEqual(['PreCompact', 'StopFailure']);
   expect(hooks[1]).toMatchObject({ error: 'server_error', agent_id: expect.any(String) });
   expect(hooks[1]).not.toHaveProperty('agent_type');
-  expect(entries).toEqual(['<local-command-caveat>', '<command-name>', '<local-command-stderr>']);
+  expect(entries).toEqual(['caveat', 'command', 'error']);
   expect(cockpit.states(SAID_KEY).slice(-2)).toEqual(['busy', 'idle']);
   // The compaction kept the idle session it found, with its idle time.
   expect(after).toEqual(before);
@@ -157,12 +181,11 @@ it("124 — Esc while /compact runs, the input box empty, fires no PostCompact a
 
   await cockpit.say('say one line');
   const before = await cockpit.sessionIn(SAID_KEY, 'idle');
-  const entriesBefore = cockpit.terminal(SAID_KEY).transcript().length;
   const from = cockpit.timeline.length;
   await cockpit.submitInTerminal(SAID_KEY, '/compact', 'PreCompact');
   const held = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  await eventually(async () => expect(await session.screen()).toContain(BUSY_HINT));
+  await untilBusy(session);
   await session.press('Escape');
   const after = await sessionAfter(cockpit, 'idle', from);
   const screen = await session.screen();
@@ -178,17 +201,16 @@ it("124 — Esc while /compact runs, the input box empty, fires no PostCompact a
   expect(after).toEqual(before);
   expect(driver.screenStateSigns.compactionWithdrawn(screen)).toBe(true);
   expect(next).toMatchObject({ action: 'sent' });
-  expect(commandEntries(cockpit, entriesBefore)).toEqual([]);
+  expect(commandRecords(session)).toEqual([]);
 });
 
-it("124 — Esc while /compact runs, a draft in the input box, fires no PostCompact and no StopFailure; the transcript records the command, its <local-command-caveat> first; the driver reads it as the compaction's end: the session returns to the idle session it left, the draft kept", async () => {
+it("124 — Esc while /compact runs, a draft in the input box, fires no PostCompact and no StopFailure; the transcript records the command, its caveat first; the driver reads it as the compaction's end: the session returns to the idle session it left, the draft kept", async () => {
   const cockpit = await startContractCockpit();
   // A turn to compact, then the compaction's first request, held until the Esc.
   cockpit.api.script(turn('Something to compact.'), heldTurn());
 
   await cockpit.say('say one line');
   const before = await cockpit.sessionIn(SAID_KEY, 'idle');
-  const entriesBefore = cockpit.terminal(SAID_KEY).transcript().length;
   const from = cockpit.timeline.length;
   await cockpit.submitInTerminal(SAID_KEY, '/compact', 'PreCompact');
   const held = await cockpit.api.heldRequest();
@@ -196,15 +218,12 @@ it("124 — Esc while /compact runs, a draft in the input box, fires no PostComp
   await typeADraft(session);
   await session.press('Escape');
   const after = await sessionAfter(cockpit, 'idle', from);
-  const entries = await eventually(() => {
-    const written = commandEntries(cockpit, entriesBefore);
-    expect(written).toContain('<local-command-stdout>');
-    return written;
-  });
+  await untilRecordedAs(session, localCommandCaveat, localCommandName, localCommandOutput);
+  const entries = commandRecords(session);
 
   expect(await held.ended).toBe('client-gone');
   expect(hooksSince(cockpit, from).map((hook) => hook.hook_event_name)).toEqual(['PreCompact']);
-  expect(entries).toEqual(['<local-command-caveat>', '<command-name>', '<local-command-stdout>']);
+  expect(entries).toEqual(['caveat', 'command', 'output']);
   expect(inputBoxText(await session.screen())).toBe(DRAFT);
   // The compaction kept the idle session it found, with its idle time.
   expect(after).toEqual(before);
@@ -221,7 +240,7 @@ it('226 — cockpit.interrupt while /compact runs: interrupted, the session back
   await cockpit.submitInTerminal(SAID_KEY, '/compact', 'PreCompact');
   const held = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  await eventually(async () => expect(await session.screen()).toContain(BUSY_HINT));
+  await untilBusy(session);
   const interrupted = await cockpit.interrupt(SAID_KEY);
   const after = await sessionAfter(cockpit, 'idle', from);
 
@@ -231,7 +250,7 @@ it('226 — cockpit.interrupt while /compact runs: interrupted, the session back
   expect(inputBoxText(await session.screen())).toBe('');
 });
 
-it("125 — /context, then /compact submitted at once: /context records its output, with no caveat, whenever it lands, and the session stays busy while the compaction runs; an Esc's <local-command-caveat>, a draft in the input box, recorded after the compaction began, is what returns the session to the idle session it left", async () => {
+it("125 — /context, then /compact submitted at once: /context records its output, with no caveat, whenever it lands, and the session stays busy while the compaction runs; an Esc's caveat, a draft in the input box, recorded after the compaction began, is what returns the session to the idle session it left", async () => {
   const cockpit = await startContractCockpit();
   // A turn to compact, then the compaction's first request, held until the Esc.
   cockpit.api.script(turn('Something to compact.'), heldTurn());
@@ -239,7 +258,6 @@ it("125 — /context, then /compact submitted at once: /context records its outp
   await cockpit.say('say one line');
   const before = await cockpit.sessionIn(SAID_KEY, 'idle');
   const session = cockpit.terminal(SAID_KEY);
-  const entriesBefore = session.transcript().length;
   const fromContext = cockpit.timeline.length;
   await session.type('/context');
   await session.press('Enter');
@@ -268,11 +286,11 @@ it("125 — /context, then /compact submitted at once: /context records its outp
   const escAt = cockpit.timeline.length;
   await session.press('Escape');
   const after = await sessionAfter(cockpit, 'idle', escAt);
+  await untilRecordedAs(session, localCommandName, localCommandOutput, localCommandCaveat);
   const caveat = await eventually(() => {
     const written = session
       .transcript()
-      .slice(entriesBefore)
-      .filter((entry) => entryText(entry)?.startsWith('<local-command-caveat>'));
+      .filter((entry) => isRecordOf(entryText(entry) ?? '', localCommandCaveat));
     expect(written).toHaveLength(1);
     return written[0];
   });
@@ -281,15 +299,9 @@ it("125 — /context, then /compact submitted at once: /context records its outp
     .flatMap((moment) => ('session' in moment ? [moment.session.state] : []));
 
   expect(await held.ended).toBe('client-gone');
-  await eventually(() => expect(commandEntries(cockpit, entriesBefore)).toHaveLength(5));
+  await eventually(() => expect(commandRecords(session)).toHaveLength(5));
   recordTranscript('local-commands', session, cockpit.root);
-  expect(commandEntries(cockpit, entriesBefore)).toEqual([
-    '<command-name>',
-    '<local-command-stdout>',
-    '<local-command-caveat>',
-    '<command-name>',
-    '<local-command-stdout>',
-  ]);
+  expect(commandRecords(session)).toEqual(['command', 'output', 'caveat', 'command', 'output']);
   expect(statesBeforeTheEsc).toEqual(['busy']);
   expect(Date.parse(String(caveat?.timestamp))).toBeGreaterThanOrEqual(
     Date.parse(compacting.since),

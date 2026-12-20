@@ -39,7 +39,7 @@ export interface Transcript {
 }
 
 /** What Claude Code writes when a person interrupts a turn while a tool call is open. */
-const INTERRUPTED_FOR_TOOL_USE = '[Request interrupted by user for tool use]';
+const TOOL_USE_MARKER = '[Request interrupted by user for tool use]';
 
 /**
  * Opens a conversation's transcript for writing. The file appears with its
@@ -78,6 +78,6 @@ export function openTranscript(path: string, sessionId: string): Transcript {
     recordTurnEnd: () =>
       record({ type: 'system', subtype: 'stop_hook_summary', hookCount: 1, hookErrors: [] }),
     recordInterruption: (promptId) =>
-      ofTheUser([{ type: 'text', text: INTERRUPTED_FOR_TOOL_USE }], { promptId }),
+      ofTheUser([{ type: 'text', text: TOOL_USE_MARKER }], { promptId }),
   };
 }

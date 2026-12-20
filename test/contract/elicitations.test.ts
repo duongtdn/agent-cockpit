@@ -13,12 +13,9 @@ import {
   elicitAnswers,
   elicitationReply,
   elicitServerOf,
-  FORM_SHOWN,
   giveUp,
-  HOOK_RUNNING,
   PLUGIN_ROOT,
   serverListed,
-  URL_SHOWN,
 } from '../support/elicitations.ts';
 import { cameTrue } from '../support/eventually.ts';
 import { pacedTurn, type ScriptedAnswer, toolUse, turn } from '../support/fake-api/index.ts';
@@ -26,16 +23,24 @@ import type { ReceivedHook } from '../support/hooks/hook-receiver.ts';
 import { PATIENCE } from '../support/patience.ts';
 import type { LaunchOptions } from '../support/real-agent/runner.ts';
 import { toolResults } from './confinement-probes.ts';
-import { pressOnDialog } from './dialog-keys.ts';
-import { acceptFlat, cancelByEsc, decline } from './form-keys.ts';
 import {
-  type ContractAgent,
-  INTERRUPTED_FOR_TOOL_USE,
-  INTERRUPTION_MARKERS,
-  startContractAgent,
-  submitPrompt,
-  userTexts,
-} from './harness.ts';
+  anyInterruption,
+  form,
+  goneOf,
+  hookRunning,
+  interruptionForToolUse,
+  pressOnDialog,
+  recordedIn,
+  rewindMenu,
+  type ScreenSignal,
+  type SignalArgs,
+  shows,
+  untilRecorded,
+  untilShows,
+  url,
+} from './dialog-keys.ts';
+import { acceptFlat, cancelByEsc, decline } from './form-keys.ts';
+import { type ContractAgent, startContractAgent, submitPrompt } from './harness.ts';
 
 /**
  * An MCP server's input request (an elicitation), met by the agent alone:
@@ -89,19 +94,38 @@ function received(agent: ContractAgent, event: string): ReceivedHook[] {
   return agent.hooks.received.filter((hook) => hook.event === event);
 }
 
-/** Waits until the session's terminal shows a text. */
+/** Waits until the session's terminal shows a text of the test's own (the address its server scripted). */
 function untilShown(agent: ContractAgent, session: AgentSession, text: string): Promise<void> {
   return agent.eventually(async () => expect(await session.screen()).toContain(text));
 }
 
-/** Waits until the session's terminal no longer shows a text. */
-function untilGone(agent: ContractAgent, session: AgentSession, text: string): Promise<void> {
-  return agent.eventually(async () => expect(await session.screen()).not.toContain(text));
+/** Waits until the session's terminal shows a signal, the agent's own step bounding it. */
+function untilSignal(
+  agent: ContractAgent,
+  session: AgentSession,
+  signal: ScreenSignal,
+  args?: SignalArgs,
+): Promise<string> {
+  return untilShows(session, signal, args, agent.eventually);
 }
 
-/** Whether a text shows on the session's terminal at some point within a bound: an absence has no sign to wait for. */
-function shownWithin(session: AgentSession, text: string, ms: number): Promise<boolean> {
-  return cameTrue(async () => (await session.screen()).includes(text), ms);
+/** Waits until the session's terminal no longer shows a signal. */
+function untilGone(
+  agent: ContractAgent,
+  session: AgentSession,
+  signal: ScreenSignal,
+): Promise<void> {
+  return agent.eventually(async () => expect(shows(await session.screen(), signal)).toBe(false));
+}
+
+/** Whether a signal shows on the session's terminal at some point within a bound: an absence has no sign to wait for. */
+function shownWithin(
+  session: AgentSession,
+  signal: ScreenSignal,
+  ms: number,
+  args?: SignalArgs,
+): Promise<boolean> {
+  return cameTrue(async () => shows(await session.screen(), signal, args), ms);
 }
 
 /** The Notifications' types the agent sent from a point on. */
@@ -144,8 +168,8 @@ it(
     });
     expect(asked.payload.prompt_id).toEqual(expect.any(String));
     expect(asked.payload).not.toHaveProperty('tool_use_id');
-    await untilShown(agent, session, HOOK_RUNNING);
-    expect(await shownWithin(session, FORM_SHOWN, PATIENCE.heldAskNotification)).toBe(false);
+    await untilSignal(agent, session, hookRunning, { event: 'Elicitation' });
+    expect(await shownWithin(session, form, PATIENCE.heldAskNotification)).toBe(false);
     expect(notificationsSince(agent, notificationsBefore)).toEqual([]);
 
     asked.answer(elicitationReply('accept', { roof: 'pitched' }));
@@ -208,7 +232,7 @@ it(
       continue: false,
       stopReason: 'Stopped by the app.',
     });
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     await cancelByEsc(session);
     await agent.hook('Stop');
 
@@ -232,15 +256,13 @@ it(
     const session = await startedSession(agent);
 
     const held = await called(agent, session, ROOF_TOOL, []);
-    await untilShown(agent, session, HOOK_RUNNING);
+    await untilSignal(agent, session, hookRunning, { event: 'Elicitation' });
     await session.press('Escape');
-    await agent.eventually(async () =>
-      expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE),
-    );
+    await untilRecorded(session, interruptionForToolUse, agent.eventually);
     await agent.eventually(() => expect(callsCancelled(agent.root)).toBe(1));
     await agent.eventually(() => expect(held.isOpen()).toBe(false));
 
-    expect(await shownWithin(session, FORM_SHOWN, PATIENCE.keyWithoutEffect)).toBe(false);
+    expect(await shownWithin(session, form, PATIENCE.keyWithoutEffect)).toBe(false);
     expect(received(agent, 'Stop')).toEqual([]);
   },
   PATIENCE.longContractTest,
@@ -254,7 +276,7 @@ it(
     const notificationsBefore = received(agent, 'Notification').length;
 
     await called(agent, session, ROOF_TOOL);
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     for (;;) {
       const told = await agent.hook('Notification');
       if (told.payload.notification_type === 'elicitation_dialog') break;
@@ -272,13 +294,13 @@ it(
     await agent.hook('Stop');
 
     await called(agent, session, ROOF_TOOL);
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     await decline(session);
     expect((await agent.hook('ElicitationResult')).payload).toMatchObject({ action: 'decline' });
     await agent.hook('Stop');
 
     await called(agent, session, ROOF_TOOL);
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     await cancelByEsc(session);
     expect((await agent.hook('ElicitationResult')).payload).toMatchObject({ action: 'cancel' });
     await agent.hook('Stop');
@@ -304,21 +326,17 @@ it(
       { pieceLength: 6, gapMs: 200 },
     );
     await called(agent, session, ROOF_TOOL, [slow]);
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     await session.press('C-c');
     expect(
-      await cameTrue(
-        async () => !(await session.screen()).includes(FORM_SHOWN),
-        PATIENCE.keyWithoutEffect,
-      ),
+      await cameTrue(async () => !shows(await session.screen(), form), PATIENCE.keyWithoutEffect),
     ).toBe(false);
     await cancelByEsc(session);
     await agent.hook('ElicitationResult');
     await session.press('Escape');
-    const markers = () => userTexts(session).filter((text) => INTERRUPTION_MARKERS.includes(text));
-    await agent.eventually(() => expect(markers()).not.toEqual([]));
+    await untilRecorded(session, anyInterruption, agent.eventually);
 
-    expect(markers()).toHaveLength(1);
+    expect(recordedIn(session, anyInterruption)).toHaveLength(1);
     expect(received(agent, 'Stop')).toEqual([]);
   },
   PATIENCE.longContractTest,
@@ -331,14 +349,18 @@ it(
     const session = await startedSession(agent);
 
     await called(agent, session, ROOF_TOOL);
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     await cancelByEsc(session);
     await agent.hook('ElicitationResult');
     await agent.hook('Stop');
     await session.press('Escape');
 
-    expect(await shownWithin(session, 'Rewind', PATIENCE.keyWithoutEffect)).toBe(false);
-    expect(userTexts(session).filter((text) => INTERRUPTION_MARKERS.includes(text))).toEqual([]);
+    expect(await shownWithin(session, rewindMenu, PATIENCE.keyWithoutEffect)).toBe(false);
+    expect(recordedIn(session, anyInterruption)).toEqual([]);
+    // What the menu looks like is the signal's: two quick Escs open it in this very session.
+    await session.press('Escape');
+    await session.press('Escape');
+    await untilSignal(agent, session, rewindMenu);
   },
   PATIENCE.longContractTest,
 );
@@ -350,9 +372,9 @@ it(
     const session = await startedSession(agent);
 
     await called(agent, session, 'mcp__elicit__open_link');
-    await untilShown(agent, session, URL_SHOWN);
+    await untilSignal(agent, session, url);
     await untilShown(agent, session, 'https://example.com/connect?state=abc');
-    await pressOnDialog(session, 'Enter', (screen) => screen?.includes(URL_SHOWN) === false);
+    await pressOnDialog(session, 'Enter', goneOf(url));
     const result = await agent.hook('ElicitationResult');
     expect(result.payload).toMatchObject({
       mcp_server_name: 'elicit',
@@ -389,9 +411,9 @@ it(
     const session = await startedSession(agent);
 
     await called(agent, session, 'mcp__elicit__choose_roof_given_up');
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     giveUp(agent.root);
-    await untilGone(agent, session, FORM_SHOWN);
+    await untilGone(agent, session, form);
     const ran = await agent.hook('PostToolUse');
     expect(ran.payload.tool_name).toBe('mcp__elicit__choose_roof_given_up');
     await agent.hook('Stop');

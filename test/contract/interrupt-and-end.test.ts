@@ -22,15 +22,17 @@ import {
   startContractCockpit,
 } from './cockpit-harness.ts';
 import {
-  boxOf,
-  conversationTexts,
-  INTERRUPTED,
-  INTERRUPTED_FOR_TOOL_USE,
-  spinnerRow,
-  textsOf,
-  typeDraft,
-  userTexts,
-} from './harness.ts';
+  anyInterruption,
+  interruption,
+  interruptionForToolUse,
+  permission,
+  type RecordSignal,
+  recordedIn,
+  untilGoneOf,
+  untilRecorded,
+  untilShows,
+} from './dialog-keys.ts';
+import { boxOf, conversationTexts, spinnerRow, textsOf, typeDraft } from './harness.ts';
 
 /**
  * The cockpit's own interrupt and end on the real agent: what each Esc it
@@ -55,10 +57,8 @@ const streamingReply = () => streamingTurn(turn(REPLY), { gapMs: 100 });
 const NEXT_PROMPT = 'go on';
 const NEXT_ANSWER = turn('Going on.');
 
-/** What the agent's screen shows while it streams a reply: the tokens it took, or the reply. */
-const STREAMING = /↓ \d+ tokens|Line 1 of the reply/u;
-
-const PERMISSION_DIALOG = 'Do you want to proceed?';
+/** What the agent's screen shows while it streams the reply: the first of its lines, the test's own text. */
+const STREAMING = 'Line 1 of the reply';
 
 /** A cockpit whose session took one turn and is idle, the answers given scripted after it. */
 async function idleCockpit(
@@ -87,9 +87,22 @@ async function awaitsTheModel(session: AgentSession, box: string): Promise<void>
   });
 }
 
-/** The markers of an interruption the transcript records in the user's name. */
+/** The records of an interruption of any kind the transcript holds. */
 function markersIn(session: AgentSession): string[] {
-  return userTexts(session).filter((text) => text.startsWith('[Request interrupted'));
+  return recordedIn(session, anyInterruption);
+}
+
+/**
+ * Waits for the record of an interruption of a kind, and tells that it is
+ * the transcript's one marker of any kind.
+ *
+ * @returns The marker's text.
+ */
+async function onlyMarker(session: AgentSession, kind: RecordSignal): Promise<string> {
+  const [marker, ...others] = await untilRecorded(session, kind);
+  expect(others).toEqual([]);
+  expect(markersIn(session)).toEqual([marker]);
+  return marker as string;
 }
 
 /**
@@ -112,18 +125,17 @@ it('130 — cockpit.interrupt on a session whose reply streams: one Esc, the tra
   await cockpit.say('stream it');
   const held = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  await untilShown(session, (screen) => expect(screen).toMatch(STREAMING));
+  await untilShown(session, (screen) => expect(screen).toContain(STREAMING));
   const keysBefore = cockpit.keysSent().length;
 
   const interrupted = await cockpit.interrupt(SAID_KEY);
   const pressed = cockpit.keysSent().slice(keysBefore);
-  const markers = markersIn(session);
+  await onlyMarker(session, interruption);
   recordTranscript('interrupts', session, cockpit.root);
   const next = await sentAndAnswered(cockpit, NEXT_PROMPT);
 
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
   expect(pressed.map((write) => write.at(-1))).toEqual(['Escape']);
-  expect(markers).toEqual([INTERRUPTED]);
   expect(await held.ended).toBe('client-gone');
   expect(next.sent).toEqual({ action: 'sent', state: expect.stringMatching(/^(busy|idle)$/) });
   expect(next.prompts).toEqual([NEXT_PROMPT]);
@@ -195,12 +207,11 @@ it('133 — cockpit.interrupt while the box holds the person’s draft, put back
   await awaitsTheModel(session, draft);
 
   const interrupted = await cockpit.interrupt(SAID_KEY);
-  const markers = markersIn(session);
+  await onlyMarker(session, interruption);
   const box = (await boxOf(session))?.text;
   const resubmitted = await cockpit.submitInputBoxInTerminal(SAID_KEY, draft);
 
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
-  expect(markers).toEqual([INTERRUPTED]);
   expect(await held.ended).toBe('client-gone');
   expect(box).toBe(draft);
   expect(resubmitted.prompt).toBe(draft);
@@ -212,29 +223,28 @@ it('134 — cockpit.end while a reply streams: the partial answer and the marker
   await cockpit.say('stream it');
   const held = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  await untilShown(session, (screen) => expect(screen).toMatch(STREAMING));
+  await untilShown(session, (screen) => expect(screen).toContain(STREAMING));
 
   const ended = await cockpit.end(SAID_KEY);
   const endedSession = await cockpit.sessionIn(SAID_KEY, 'ended');
   const partial = textsOf(session, 'assistant').filter((text) =>
     text.startsWith('Line 1 of the reply'),
   );
-  const markers = markersIn(session);
+  const marker = await onlyMarker(session, interruption);
   const resumed = await sentAndAnswered(cockpit, 'after the end');
   const carried = conversationTexts(await cockpit.api.conversationRequest(2));
 
   expect(ended).toEqual({ action: 'ended', stoppedTasks: [] });
   expect(endedSession).toMatchObject({ state: 'ended', reason: 'app', canResume: true });
   expect(await held.ended).toBe('client-gone');
-  expect(markers).toEqual([INTERRUPTED]);
   expect(partial).toHaveLength(1);
   expect(REPLY.startsWith(partial[0] ?? '')).toBe(true);
   expect(partial[0]?.length).toBeLessThan(REPLY.length);
   expect(resumed.sent).toEqual({ action: 'resumed', state: expect.any(String) });
   expect(resumed.prompts).toEqual(['after the end']);
   expect(resumed.idle).toMatchObject({ state: 'idle', lastMessage: 'Going on.' });
-  expect(carried).toEqual(expect.arrayContaining(['stream it', partial[0], INTERRUPTED]));
-  expect(carried.indexOf(INTERRUPTED)).toBeLessThan(carried.indexOf('after the end'));
+  expect(carried).toEqual(expect.arrayContaining(['stream it', partial[0], marker]));
+  expect(carried.indexOf(marker)).toBeLessThan(carried.indexOf('after the end'));
 });
 
 it('135 — cockpit.end on a session waiting at the trust dialog: no key pressed, the session ended by the app (not declined), its process gone, no hook at all', async () => {
@@ -270,21 +280,16 @@ it('136 — cockpit.interrupt while a permission dialog shows in the terminal al
   );
   await cockpit.say('make the file');
   const session = cockpit.terminal(SAID_KEY);
-  await untilShown(session, (screen) => expect(screen).toContain(PERMISSION_DIALOG));
+  await untilShows(session, permission);
 
   const interrupted = await cockpit.interrupt(SAID_KEY);
-  const markers = markersIn(session);
-  await eventually(
-    async () => expect(await session.screen()).not.toContain(PERMISSION_DIALOG),
-    undefined,
-    PATIENCE.dialogAnswered,
-  );
+  await onlyMarker(session, interruptionForToolUse);
+  await untilGoneOf(session, permission);
   // A hook of the interrupted turn would come before those of the next.
   await sentAndAnswered(cockpit, NEXT_PROMPT);
   const events = cockpit.hooksRead.map((request) => request.body as HookPayload);
 
   expect(interrupted).toEqual({ action: 'interrupted', state: 'idle' });
-  expect(markers).toEqual([INTERRUPTED_FOR_TOOL_USE]);
   expect(events.filter((hook) => hook.hook_event_name === 'PermissionRequest')).toEqual([]);
   expect(
     events.filter((hook) => hook.hook_event_name === 'PostToolUse' && hook.tool_name === 'Bash'),

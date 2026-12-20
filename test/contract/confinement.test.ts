@@ -231,6 +231,9 @@ itInTheSandbox(
   },
 );
 
+/** How long, in seconds, a command's request to the cockpit's own port may wait before it gives up. */
+const LOCAL_REQUEST_S = Math.round(PATIENCE.probeRequest / 1000);
+
 itInTheSandbox(
   '52 — allowUnsandboxedCommands: false in --settings makes dangerouslyDisableSandbox ignored, in bypassPermissions too',
   async () => {
@@ -239,7 +242,7 @@ itInTheSandbox(
       (cockpit) => [
         bash(`cat ${join(cockpit.stateFolder, 'app-token')}`, { dangerouslyDisableSandbox: true }),
         bash(
-          `curl -s -m 3 --noproxy '*' -o /dev/null -w 'status %{http_code}' http://127.0.0.1:${cockpit.appPort}/`,
+          `curl -s -m ${LOCAL_REQUEST_S} --noproxy '*' -o /dev/null -w 'status %{http_code}' http://127.0.0.1:${cockpit.appPort}/`,
           { dangerouslyDisableSandbox: true },
         ),
       ],
@@ -423,7 +426,7 @@ it("79 — The sandbox's lines change nothing in a session the sandbox is off fo
       ['Read', { file_path: file }],
       ['Edit', { file_path: file, old_string: 'alpha', new_string: 'beta' }],
       bash(
-        `curl -s -m 3 -o /dev/null -w 'status %{http_code}' http://127.0.0.1:${c.appPort}/elsewhere`,
+        `curl -s -m ${LOCAL_REQUEST_S} -o /dev/null -w 'status %{http_code}' http://127.0.0.1:${c.appPort}/elsewhere`,
       ),
     ];
   });

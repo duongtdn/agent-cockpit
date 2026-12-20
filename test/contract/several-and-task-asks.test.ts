@@ -12,8 +12,6 @@ import {
   elicitAnswers,
   elicitationReply,
   elicitServerOf,
-  FORM_SHOWN,
-  HOOK_RUNNING,
   serverListed,
 } from '../support/elicitations.ts';
 import { cameTrue } from '../support/eventually.ts';
@@ -22,16 +20,30 @@ import { closedWithin, type ReceivedHook, staysOpen } from '../support/hooks/hoo
 import { DENIED_BY_HOOK } from '../support/hooks/payload-recording.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 import { FRUIT, ONE_QUESTION } from '../support/questions-and-plans.ts';
-import { pressOnDialog } from './dialog-keys.ts';
+import {
+  form,
+  goneOf,
+  hookRunning,
+  interruption,
+  interruptionForToolUse,
+  ownQueued,
+  permission,
+  pressOnDialog,
+  recordedIn,
+  shows,
+  stopAgentsHint,
+  taskOwner,
+  taskQueued,
+  untilRecorded,
+  untilShows,
+  waitingForTask,
+} from './dialog-keys.ts';
 import { acceptFlat } from './form-keys.ts';
 import {
   type ContractAgent,
   type ContractAgentOptions,
-  INTERRUPTED,
-  INTERRUPTED_FOR_TOOL_USE,
   startContractAgent,
   submitPrompt,
-  userTexts,
 } from './harness.ts';
 
 /**
@@ -44,11 +56,6 @@ import {
  * end and when the person stops the task. The driver reads these payloads,
  * and a recording run keeps them for its unit tests.
  */
-
-const PERMISSION_DIALOG = 'Do you want to proceed?';
-
-/** How the terminal names a background task's dialog: from the task's type. */
-const FROM_TASK = 'from the general-purpose agent';
 
 /** The hook's answer that lets a call run. */
 const ALLOW = {
@@ -192,14 +199,33 @@ function taskPre(agent: ContractAgent, tool = 'Bash'): Promise<ReceivedHook> {
   );
 }
 
-/** Waits until the session's terminal shows a text. */
-function untilShown(agent: ContractAgent, session: AgentSession, text: string | RegExp) {
+/** Waits until the session's terminal shows a text of the test's own (a command it scripted). */
+function untilShown(agent: ContractAgent, session: AgentSession, text: string) {
   return agent.eventually(async () => {
     const screen = await session.screen();
-    if (typeof text === 'string') expect(screen).toContain(text);
-    else expect(screen).toMatch(text);
+    expect(screen).toContain(text);
     return screen;
   });
+}
+
+/** Waits until the session's terminal shows a signal of the agent's, the agent's own step bounding it. */
+function untilSignal(
+  agent: ContractAgent,
+  session: AgentSession,
+  signal: Parameters<typeof untilShows>[1],
+  args?: Parameters<typeof untilShows>[2],
+) {
+  return untilShows(session, signal, args, agent.eventually);
+}
+
+/** Presses a key on the permission dialog once it shows, until it is gone. */
+async function pressOnPermission(
+  agent: ContractAgent,
+  session: AgentSession,
+  key: string,
+): Promise<void> {
+  await untilSignal(agent, session, permission);
+  await pressOnDialog(session, key, goneOf(permission));
 }
 
 /** Two files outside the work folder, which a Read asks about. */
@@ -281,8 +307,8 @@ it(
     const questionEnd = await ended(agent, pres[1] as ReceivedHook);
     secondRead.answer(ALLOW);
     const secondEnd = await ended(agent, pres[2] as ReceivedHook);
-    const shownLast = await untilShown(agent, session, PERMISSION_DIALOG);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    const shownLast = await untilSignal(agent, session, permission);
+    await pressOnDialog(session, 'Enter', goneOf(permission));
     const firstEnd = await ended(agent, pres[0] as ReceivedHook);
     await nth(agent, 'Stop', 'own');
 
@@ -334,12 +360,12 @@ it('61 — Three concurrent Reads hold their PermissionRequests at once; one Esc
     const held = received(agent, 'PermissionRequest', 'own');
     return held.length === 3 ? held : undefined;
   });
-  await untilShown(agent, session, PERMISSION_DIALOG);
-  await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG));
+  await untilSignal(agent, session, permission);
+  await pressOnDialog(session, 'Escape', goneOf(permission));
   const closed = await Promise.all(asks.map((ask) => closedWithin(ask, PATIENCE.agentStep)));
 
   expect(closed).toEqual([true, true, true]);
-  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
+  await untilRecorded(session, interruptionForToolUse, agent.eventually);
   expect(received(agent, 'PostToolUse', 'own')).toEqual([]);
 });
 
@@ -353,19 +379,19 @@ it(
 
     const shownWhileHeld = await cameTrue(
       async () =>
-        (await session.screen()).includes(PERMISSION_DIALOG) ||
+        shows(await session.screen(), permission) ||
         received(agent, 'Notification').length > notifiedBefore,
       PATIENCE.heldAskNotification,
     );
     const heldScreen = await session.screen();
     ask.answer({});
-    const shown = await untilShown(agent, session, FROM_TASK);
+    const shown = await untilSignal(agent, session, taskOwner);
     const notified = await arrival(agent, 'a Notification permission_prompt', () =>
       received(agent, 'Notification')
         .slice(notifiedBefore)
         .find((hook) => hook.payload.notification_type === 'permission_prompt'),
     );
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    await pressOnPermission(agent, session, 'Enter');
     const ran = await ended(agent, pre);
     await nth(agent, 'SubagentStop', 'task');
     await nth(agent, 'Stop', 'own', 2);
@@ -379,10 +405,10 @@ it(
       agent_type: 'general-purpose',
     });
     expect(shownWhileHeld).toBe(false);
-    expect(heldScreen).toContain('Waiting for 1 background agent');
-    expect(shown).toMatch(
-      /Waiting for 1 background agent[\s\S]*from the general-purpose agent[\s\S]*touch inner\.txt[\s\S]*Do you want to proceed\?/u,
-    );
+    expect(shows(heldScreen, waitingForTask)).toBe(true);
+    expect(shows(shown, waitingForTask)).toBe(true);
+    expect(shown).toContain(TASK_CALL.command);
+    expect(shows(shown, permission)).toBe(true);
     expect(notified.payload).not.toHaveProperty('agent_id');
     expect(ran.payload).toMatchObject({
       hook_event_name: 'PostToolUse',
@@ -400,10 +426,10 @@ it(
     const { session, ask } = await taskAsking(agent);
     const pre = await taskPre(agent);
     ask.answer({});
-    await untilShown(agent, session, FROM_TASK);
+    await untilSignal(agent, session, taskOwner);
     const from = agent.hooks.received.length;
 
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    await pressOnPermission(agent, session, 'Escape');
     const batch = await nth(agent, 'PostToolBatch', 'task');
     const stop = await nth(agent, 'SubagentStop', 'task');
     const between = agent.hooks.received.slice(from, agent.hooks.received.indexOf(stop));
@@ -450,7 +476,7 @@ it(
       ],
     });
     expect(endsOf(agent, pre)).toEqual([]);
-    expect(await session.screen()).not.toContain(PERMISSION_DIALOG);
+    expect(shows(await session.screen(), permission)).toBe(false);
   },
   PATIENCE.longContractTest,
 );
@@ -463,15 +489,15 @@ it(
 
     ask.drop();
 
-    expect(await untilShown(agent, session, FROM_TASK)).toContain(PERMISSION_DIALOG);
+    expect(shows(await untilSignal(agent, session, taskOwner), permission)).toBe(true);
   },
   PATIENCE.longContractTest,
 );
 
 it.each([
-  ['the own hook’s interrupt reply', 'reply', INTERRUPTED_FOR_TOOL_USE],
-  ['one Esc on the busy own turn', 'esc-busy', INTERRUPTED],
-  ['the person’s Esc on the own dialog', 'esc-dialog', INTERRUPTED_FOR_TOOL_USE],
+  ['the own hook’s interrupt reply', 'reply', interruptionForToolUse],
+  ['one Esc on the busy own turn', 'esc-busy', interruption],
+  ['the person’s Esc on the own dialog', 'esc-dialog', interruptionForToolUse],
 ] as const)(
   "159 — Beside a background task's held hook, %s stops the session's own turn (its marker) and leaves the task's hook open",
   async (_way, way, marker) => {
@@ -489,10 +515,11 @@ it.each([
       if (way === 'reply') own.answer(DENY_AND_INTERRUPT);
       else {
         await untilShown(agent, session, OWN_CALL.command);
-        await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG));
+        await untilSignal(agent, session, permission);
+        await pressOnDialog(session, 'Escape', goneOf(permission));
       }
     }
-    await agent.eventually(() => expect(userTexts(session)).toContain(marker));
+    await untilRecorded(session, marker, agent.eventually);
 
     expect(await staysOpen(task, PATIENCE.keyWithoutEffect)).toBe(true);
   },
@@ -507,12 +534,12 @@ it(
     const own = await nth(agent, 'PermissionRequest', 'own');
     const pre = await taskPre(agent);
     task.answer({});
-    await untilShown(agent, session, /1 of 2/u);
+    await untilSignal(agent, session, ownQueued, { position: 1, total: 2 });
 
     own.answer(DENY_AND_INTERRUPT);
-    await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED_FOR_TOOL_USE));
-    const left = await untilShown(agent, session, FROM_TASK);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    await untilRecorded(session, interruptionForToolUse, agent.eventually);
+    const left = await untilSignal(agent, session, taskOwner);
+    await pressOnPermission(agent, session, 'Enter');
     const ran = await ended(agent, pre);
 
     expect(left).toContain(TASK_CALL.command);
@@ -532,17 +559,17 @@ it(
     const held = await agent.waitFor('the held answer', agent.api.heldRequest());
     const pre = await taskPre(agent);
     task.answer({});
-    await untilShown(agent, session, FROM_TASK);
+    await untilSignal(agent, session, taskOwner);
 
     await session.press('C-c');
     const changedByCtrlC = await cameTrue(
       async () =>
-        !(await session.screen()).includes(FROM_TASK) ||
+        !shows(await session.screen(), taskOwner) ||
         received(agent, 'PostToolBatch', 'task').length > 0 ||
-        userTexts(session).includes(INTERRUPTED),
+        recordedIn(session, interruption).length > 0,
       PATIENCE.keyWithoutEffect,
     );
-    await pressOnDialog(session, 'Escape', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    await pressOnPermission(agent, session, 'Escape');
     const batch = await nth(agent, 'PostToolBatch', 'task');
     held.release();
     const turnEnd = await nth(agent, 'Stop', 'own');
@@ -557,7 +584,7 @@ it(
       ],
     });
     expect(turnEnd.payload.last_assistant_message).toBe('Main done.');
-    expect(userTexts(session)).not.toContain(INTERRUPTED);
+    expect(recordedIn(session, interruption)).toEqual([]);
   },
   PATIENCE.longContractTest,
 );
@@ -572,14 +599,14 @@ it(
     await untilShown(agent, session, OWN_CALL.command);
 
     task.answer({});
-    const queued = await untilShown(agent, session, /1 of 2/u);
+    const queued = await untilSignal(agent, session, ownQueued, { position: 1, total: 2 });
     own.answer(ALLOW);
-    const next = await untilShown(agent, session, /from the general-purpose agent +2 of 2/u);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    const next = await untilSignal(agent, session, taskQueued, { position: 2, total: 2 });
+    await pressOnPermission(agent, session, 'Enter');
     const ran = await ended(agent, pre);
 
-    expect(queued).toMatch(/Bash command +1 of 2[\s\S]*touch main\.txt/u);
-    expect(queued).not.toContain(FROM_TASK);
+    expect(queued).toContain(OWN_CALL.command);
+    expect(shows(queued, taskOwner)).toBe(false);
     expect(next).toContain(TASK_CALL.command);
     expect(ran.payload).toMatchObject({ agent_id: task.payload.agent_id });
   },
@@ -594,20 +621,20 @@ it(
     const held = await agent.waitFor('the held answer', agent.api.heldRequest());
     const pre = await taskPre(agent);
     task.answer({});
-    await untilShown(agent, session, FROM_TASK);
+    await untilSignal(agent, session, taskOwner);
 
     held.release();
     const own = await nth(agent, 'PermissionRequest', 'own');
-    const queued = await untilShown(agent, session, /1 of 2/u);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(FROM_TASK));
+    const queued = await untilSignal(agent, session, taskQueued, { position: 1, total: 2 });
+    await pressOnDialog(session, 'Enter', goneOf(taskOwner));
     const ran = await ended(agent, pre);
     const next = await untilShown(agent, session, OWN_CALL.command);
     own.answer(ALLOW);
     await nth(agent, 'Stop', 'own');
 
-    expect(queued).toMatch(/from the general-purpose agent +1 of 2[\s\S]*touch inner\.txt/u);
+    expect(queued).toContain(TASK_CALL.command);
     expect(ran.payload).toMatchObject({ agent_id: task.payload.agent_id });
-    expect(next).toContain(PERMISSION_DIALOG);
+    expect(shows(next, permission)).toBe(true);
   },
   PATIENCE.longContractTest,
 );
@@ -636,11 +663,11 @@ it(
     firstAsk.answer({});
     await untilShown(agent, session, firstCommand);
     secondAsk.answer({});
-    const queued = await untilShown(agent, session, /1 of 2/u);
+    const queued = await untilSignal(agent, session, taskQueued, { position: 1, total: 2 });
     await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(firstCommand));
     const firstRan = await nth(agent, 'PostToolUse', 'task', 1);
     await untilShown(agent, session, secondCommand);
-    await pressOnDialog(session, 'Enter', (screen) => !screen?.includes(PERMISSION_DIALOG));
+    await pressOnPermission(agent, session, 'Enter');
     const secondRan = await nth(agent, 'PostToolUse', 'task', 2);
 
     expect(firstAsk.payload.agent_id).not.toBe(secondAsk.payload.agent_id);
@@ -683,16 +710,16 @@ it(
     // The session's own turn draws its spinner, which names any hook running, the task's too, until it is over.
     await agent.eventually(async () => {
       const screen = await session.screen();
-      expect(screen).toContain('● Started.');
-      expect(screen).not.toContain(HOOK_RUNNING);
+      expect(screen).toContain('Started.');
+      expect(shows(screen, hookRunning, { event: 'Elicitation' })).toBe(false);
     });
 
     const shownWhileHeld = await cameTrue(async () => {
       const screen = await session.screen();
-      return screen.includes(FORM_SHOWN) || screen.includes(HOOK_RUNNING);
+      return shows(screen, form) || shows(screen, hookRunning, { event: 'Elicitation' });
     }, PATIENCE.heldAskNotification);
     asked.answer({});
-    await untilShown(agent, session, FORM_SHOWN);
+    await untilSignal(agent, session, form);
     await acceptFlat(session);
     const result = await agent.hook('ElicitationResult');
     const ran = await ended(agent, pre);
@@ -802,15 +829,16 @@ it.each([
   async (_case, letGo) => {
     const agent = await askingAgent();
     const { session, ask } = await taskAsking(agent);
+    let shownBefore = '';
     if (letGo) {
       ask.answer({});
-      await untilShown(agent, session, FROM_TASK);
+      shownBefore = await untilSignal(agent, session, taskOwner);
     }
     const closing = closedWithin(ask, PATIENCE.agentStep);
     const from = agent.hooks.received.length;
 
     await session.press('C-x', 'C-k');
-    await untilShown(agent, session, 'again to stop background agents');
+    await untilSignal(agent, session, stopAgentsHint);
     await session.press('C-x', 'C-k');
     // The agent's own turn is what the row holds, not the words it begins with: they changed
     // from a sentence to a task-notification block between releases.
@@ -821,8 +849,10 @@ it.each([
     expect(turnEnd.payload).toMatchObject({ background_tasks: [] });
     expect(after.filter((hook) => hook.payload.agent_id !== undefined)).toEqual([]);
     expect(received(agent, 'SubagentStop')).toEqual([]);
-    if (letGo) expect(await session.screen()).not.toContain(PERMISSION_DIALOG);
-    else expect(await closing).toBe(true);
+    if (letGo) {
+      expect(shows(shownBefore, permission)).toBe(true);
+      expect(shows(await session.screen(), permission)).toBe(false);
+    } else expect(await closing).toBe(true);
   },
   PATIENCE.longContractTest,
 );

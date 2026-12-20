@@ -93,12 +93,3 @@ export function elicitationReply(action: 'accept' | 'decline' | 'cancel', conten
 /** How a plugin's `.mcp.json` names the plugin's folder: a variable the agent expands. */
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the agent's own variable, not a template.
 export const PLUGIN_ROOT = '${CLAUDE_PLUGIN_ROOT}';
-
-/** What the agent's terminal shows of a form an MCP server asks. */
-export const FORM_SHOWN = 'requests your input';
-
-/** What the agent's terminal shows of a URL an MCP server asks to open. */
-export const URL_SHOWN = 'wants to open a URL';
-
-/** What the agent's terminal shows while the `Elicitation` hook holds. */
-export const HOOK_RUNNING = 'running Elicitation hook';

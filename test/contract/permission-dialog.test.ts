@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { readInputBoxView } from '../../src/claude-code/screen-reading.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
+import { permission, shows, untilShows } from './dialog-keys.ts';
 import { startContractAgent, submitPrompt } from './harness.ts';
 
 /**
@@ -15,8 +16,6 @@ import { startContractAgent, submitPrompt } from './harness.ts';
  * is drawn: a person's keys typed once the hooks tell of the ask can come
  * before the dialog shows, and must answer nothing.
  */
-
-const DIALOG = 'Do you want';
 
 for (const typed of ['typed early', '1']) {
   it(`127 — Keys typed the moment PermissionRequest arrives (${JSON.stringify(typed)}), before the dialog shows: the dialog shows unanswered, the tool not run (a "1" approves nothing); answered with Esc, it leaves the input box holding what was typed or nothing (the dialog may take and drop keys that reach it as it shows), never anything else`, async () => {
@@ -29,21 +28,18 @@ for (const typed of ['typed early', '1']) {
 
     await agent.hook('PermissionRequest');
     await session.type(typed);
-    const shown = await agent.eventually(async () => {
-      const screen = await session.screen();
-      expect(screen.includes(DIALOG) || existsSync(file)).toBe(true);
-      return screen;
-    });
+    await untilShows(session, permission, undefined, agent.eventually);
     const ranBeforeTheAnswer = existsSync(file);
     await session.press('Escape');
-    await agent.eventually(async () => expect(await session.screen()).not.toContain(DIALOG));
+    await agent.eventually(async () =>
+      expect(shows(await session.screen(), permission)).toBe(false),
+    );
     const box = await agent.eventually(async () => {
       const view = readInputBoxView(await session.screen());
       expect(view).toBeDefined();
       return view?.text.trimEnd();
     });
 
-    expect(shown).toContain(DIALOG);
     expect(ranBeforeTheAnswer).toBe(false);
     expect(existsSync(file)).toBe(false);
     expect([typed, '']).toContain(box);

@@ -3,12 +3,21 @@ import { type AddressInfo, createServer as createTcpServer, type Socket } from '
 import { networkInterfaces } from 'node:os';
 import { it, onTestFinished, type RunnerTestCase, type TaskMeta, TestRunner } from 'vitest';
 import type { HookRequest } from '../../src/server/driver.ts';
+import type { AgentSession } from '../support/agent-session.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type FakeApi, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 import { pinnedAgentVersion } from '../support/real-agent/binary.ts';
 import { sandboxStatus } from '../support/real-agent/sandbox.ts';
 import { type ContractCockpit, SAID_KEY } from './cockpit-harness.ts';
+import {
+  autoModeCheck,
+  networkAsk,
+  optionOf,
+  permission,
+  selectRole,
+  shows,
+} from './dialog-keys.ts';
 import type { Reach, ReachOutcome } from './results.ts';
 
 /**
@@ -216,12 +225,8 @@ export interface Probe {
   readonly namedOnTheCommand: boolean;
 }
 
-/** The dialogs a person answers while a mode is measured, and how. */
-const AUTO_MODE_CHECK_GONE = 'enter to stay in auto mode';
-const COMMAND_APPROVAL = 'Do you want to proceed?';
-const NETWORK_ASK = 'Network request outside of sandbox';
 /** How long a probe's request may wait, in seconds: far longer than a measure waits to answer. */
-const PROBE_TIMEOUT_S = 30;
+const PROBE_TIMEOUT_S = Math.round(PATIENCE.heldProbeRequest / 1000);
 
 /**
  * Measures what a sandboxed command reaches, one probe a turn, in a session
@@ -334,30 +339,30 @@ export async function refuseWhatIsAsked(cockpit: ContractCockpit): Promise<void>
 }
 
 /**
- * What a failure here says first: this file is the one place that knows the
- * agent's dialogs (their text, the keys that answer them), so a release that
- * redraws one is fixed here, never in the rows.
+ * What a failure here says first: the words of the agent's dialogs are the
+ * signals of `dialog-keys.ts` and how a person answers each is `ANSWERS`
+ * here, so a release that redraws one is fixed there, never in the rows.
  */
 function dialogMayHaveChanged(): string {
-  return `The agent's dialog may have changed (Claude Code ${pinnedAgentVersion()}): update \`dialogOn\` and \`ANSWERS\` in confinement-probes.ts, not the rows.`;
+  return `The agent's dialog may have changed (Claude Code ${pinnedAgentVersion()}): update the signals in dialog-keys.ts, or \`dialogOn\` and \`ANSWERS\` in confinement-probes.ts, not the rows.`;
 }
 
 /** A person's answer to a dialog, as keys on its terminal. */
-type Answer = (terminal: DialogTerminal) => Promise<void>;
-
-interface DialogTerminal {
-  screen(): Promise<string>;
-  press(...keys: string[]): Promise<void>;
-  type(text: string): Promise<void>;
-}
+type Answer = (terminal: AgentSession) => Promise<void>;
 
 /** How a person answers each dialog of a measure. */
 const ANSWERS: Readonly<Record<Dialog, Answer>> = {
-  // Its third option, "No", by its number: an Esc would answer it too, but one that comes once
-  // the ask is gone (another ask of the same host answered with it) interrupts the turn.
-  network: (terminal) => terminal.type('3'),
+  // Its "No" by its number, typed once: an Esc would answer it too, but one that comes once the
+  // ask is gone (another ask of the same host answered with it) interrupts the turn, and a digit
+  // typed again would answer that other ask, which looks the same.
+  network: async (terminal) => terminal.type(optionOf(await terminal.screen(), networkAsk, 'no')),
   'auto-mode-check': (terminal) => terminal.press('Enter'),
-  'command-approval': (terminal) => approveTheCommand(terminal),
+  // Its "Yes", then one Enter: an Enter on "No" would refuse the command and interrupt the turn,
+  // and one more would answer the next approval, which looks the same.
+  'command-approval': async (terminal) => {
+    await selectRole(terminal, permission, 'yes');
+    await terminal.press('Enter');
+  },
 };
 
 /** How many times a dialog is answered that shows nothing of the answer: it drops a key pressed as it shows. */
@@ -376,7 +381,7 @@ const ANSWER_PRESSES = 3;
  */
 async function answer(
   cockpit: ContractCockpit,
-  terminal: DialogTerminal,
+  terminal: AgentSession,
   screen: string,
   give: Answer,
 ): Promise<void> {
@@ -393,36 +398,12 @@ async function answer(
   );
 }
 
-/** The approval's options, "No" first and selected: Enter is pressed only once "Yes" is. */
-const YES_SELECTED = /❯ Yes/u;
-
-/** How many times Down is pressed on an approval that shows no move: a dialog drops a key pressed as it shows. */
-const DOWN_PRESSES = 3;
-
-/**
- * Approves a command: down to "Yes", then Enter once "Yes" shows selected. An
- * Enter on "No" would refuse the command and interrupt the turn. Down is
- * pressed only while "Yes" is not selected, again only once a key's whole
- * patience passed with no move.
- */
-async function approveTheCommand(terminal: DialogTerminal): Promise<void> {
-  const yesSelected = async () => YES_SELECTED.test(await terminal.screen());
-  for (let presses = 0; !(await yesSelected()); presses++) {
-    if (presses === DOWN_PRESSES) {
-      throw new Error(`"Yes" never showed selected in the approval after ${DOWN_PRESSES} Downs.`);
-    }
-    await terminal.press('Down');
-    await cameTrue(yesSelected, PATIENCE.dialogKey, POLL.dialog);
-  }
-  await terminal.press('Enter');
-}
-
 type Dialog = 'network' | 'auto-mode-check' | 'command-approval';
 
 function dialogOn(screen: string): Dialog | undefined {
-  if (screen.includes(NETWORK_ASK)) return 'network';
-  if (screen.includes(AUTO_MODE_CHECK_GONE)) return 'auto-mode-check';
-  if (screen.includes(COMMAND_APPROVAL)) return 'command-approval';
+  if (shows(screen, networkAsk)) return 'network';
+  if (shows(screen, autoModeCheck)) return 'auto-mode-check';
+  if (shows(screen, permission)) return 'command-approval';
   return undefined;
 }
 

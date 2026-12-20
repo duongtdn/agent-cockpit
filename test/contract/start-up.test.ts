@@ -1,12 +1,18 @@
 import { expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
-import type { TranscriptEntry } from '../support/agent-session.ts';
 import { eventually } from '../support/eventually.ts';
 import { turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
 import { recordScreen } from '../support/screen-recording.ts';
 import { type HookPayload, SAID_KEY, startContractCockpit } from './cockpit-harness.ts';
-import { pressOnDialog } from './dialog-keys.ts';
+import {
+  localCommandError,
+  localCommandOutput,
+  localCommandTags,
+  pressOnDialog,
+  recordedIn,
+  untilRecorded,
+} from './dialog-keys.ts';
 import { conversationTexts } from './harness.ts';
 
 /**
@@ -91,29 +97,19 @@ it('89 — A local command as the launch prompt (/help) fires SessionStart only 
   );
 });
 
-/** The text of a transcript's entry: a `system` entry's own, a `user` message's when it is one text. */
-function entryText(entry: TranscriptEntry): string | undefined {
-  if (typeof entry.content === 'string') return entry.content;
-  const message = entry.message as { content?: unknown } | undefined;
-  return typeof message?.content === 'string' ? message.content : undefined;
-}
-
-/** The entries a local command's end writes, as the driver reads them: its output, its error, its caveat, an unknown name's. */
-const COMMAND_END = /^(?:<local-command-(?:stdout|stderr|caveat)>|Unknown command: )/;
-
 /** The hooks a cockpit read, by event. */
 function hookEvents(cockpit: { hooksRead: readonly { body: unknown }[] }): unknown[] {
   return cockpit.hooksRead.map((request) => (request.body as HookPayload).hook_event_name);
 }
 
-for (const { prompt, end } of [
-  { prompt: '/context', end: /^<local-command-stdout>/ },
-  { prompt: '/clear', end: /^<local-command-stdout>/ },
+for (const { prompt, kind, says } of [
+  { prompt: '/context', kind: localCommandOutput, says: undefined },
+  { prompt: '/clear', kind: localCommandOutput, says: undefined },
   // Nothing to compact yet.
-  { prompt: '/compact', end: /^<local-command-stderr>Error: No messages to compact/ },
-  { prompt: '/nosuchcommand', end: /^Unknown command: \/nosuchcommand$/ },
+  { prompt: '/compact', kind: localCommandError, says: /No messages to compact/u },
+  { prompt: '/nosuchcommand', kind: localCommandTags, says: /\/nosuchcommand$/u },
 ]) {
-  it(`121 — A local command as the launch prompt that ends by itself (${prompt}) fires no hook of its own (/clear's SessionEnd and SessionStart of source clear aside) and records its end in the transcript of the conversation the hooks name: <command-name> with <local-command-stdout> or <local-command-stderr>, or the unknown command's entry; the driver reads it there: the run resolves idle`, async () => {
+  it(`121 — A local command as the launch prompt that ends by itself (${prompt}) fires no hook of its own (/clear's SessionEnd and SessionStart of source clear aside) and records its end in the transcript of the conversation the hooks name: its output or its error, or the unknown command's entry; the driver reads it there: the run resolves idle`, async () => {
     const cockpit = await startContractCockpit();
 
     const result = await cockpit.say(prompt);
@@ -125,13 +121,9 @@ for (const { prompt, end } of [
       (prompt === '/clear' ? starts.find((hook) => hook.source === 'clear') : starts[0])
         ?.session_id,
     );
-    const transcript = await eventually(() => {
-      const entries = cockpit.terminal(SAID_KEY, named).transcript();
-      expect(entries.map(entryText).some((text) => text !== undefined && end.test(text))).toBe(
-        true,
-      );
-      return entries;
-    });
+    const conversation = cockpit.terminal(SAID_KEY, named);
+    const ends = await untilRecorded(conversation, kind);
+    const transcript = conversation.transcript();
 
     expect(result).toEqual({ action: 'started', state: 'idle' });
     expect(cockpit.states(SAID_KEY)).toEqual(['starting', 'idle']);
@@ -139,6 +131,7 @@ for (const { prompt, end } of [
       prompt === '/clear' ? ['SessionEnd', 'SessionStart', 'SessionStart'] : ['SessionStart'],
     );
     if (prompt === '/clear') expect(named).not.toBe(cockpit.conversationOf(SAID_KEY));
+    if (says !== undefined) expect(ends.some((text) => says.test(text))).toBe(true);
     expect(transcript.some((entry) => entry.promptSource !== undefined)).toBe(false);
     // The command is the agent's own: nothing of it reached the API.
     expect(cockpit.api.requests().filter((request) => request.kind === 'conversation')).toEqual([]);
@@ -170,10 +163,7 @@ for (const { prompt, panel } of [
       if (events.length === 0) throw new Error('No hook read yet.');
       return events;
     });
-    const endsWhileShown = session
-      .transcript()
-      .map(entryText)
-      .filter((text) => text !== undefined && COMMAND_END.test(text));
+    const endsWhileShown = recordedIn(session, localCommandTags);
     await pressOnDialog(session, 'Escape', (screen) =>
       screen === undefined ? false : driver.screenStateSigns.launchPanelClosed(screen),
     );

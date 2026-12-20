@@ -82,6 +82,13 @@ export const PATIENCE = {
    */
   probeRequest: scaled(5_000),
   /**
+   * How long a probe command's request may wait where a network ask holds
+   * it for the answer of a person at the terminal. It must outlast
+   * {@link PATIENCE.agentStep} plus {@link PATIENCE.dialogAnswered}: a request
+   * that gave up first would turn the ask's Esc into the turn's interruption.
+   */
+  heldProbeRequest: scaled(30_000),
+  /**
    * How long a channel request is held with nothing settling it, watched
    * through: twice the `MCP_TOOL_TIMEOUT` the test gives the agent, which
    * the channel server's own `timeout` must outlast.

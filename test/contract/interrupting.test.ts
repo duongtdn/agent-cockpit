@@ -4,16 +4,24 @@ import { expect, it } from 'vitest';
 import { readInputBoxView, readScreen } from '../../src/claude-code/screen-reading.ts';
 import type { DriverEvent } from '../../src/server/driver.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
-import { heldTurn, TEXT_WRITTEN, toolUse, turn } from '../support/fake-api/index.ts';
+import { heldTurn, TEXT_BLOCK_CLOSED, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
 import type { AgentSession } from '../support/real-agent/runner.ts';
 import { type Moment, SAID_KEY, sessionAfter, startContractCockpit } from './cockpit-harness.ts';
-import { pressOnDialog } from './dialog-keys.ts';
+import {
+  interruption,
+  interruptionForToolUse,
+  pressOnDialog,
+  type RecordSignal,
+  recordedIn,
+  rewindMenu,
+  untilRecorded,
+  untilShows,
+  type Waiter,
+} from './dialog-keys.ts';
 import {
   type ContractAgent,
   conversationTexts,
-  INTERRUPTED,
-  INTERRUPTED_FOR_TOOL_USE,
   sameText,
   spinnerRow,
   startContractAgent,
@@ -29,7 +37,7 @@ const TOOL_STARTED = 'tool-started';
  * A command that runs until it is interrupted. `timeout` ends it by itself
  * should a failed test leave it behind.
  */
-const RUNS_UNTIL_INTERRUPTED = `touch ${TOOL_STARTED}; timeout 30 tail -f /dev/null`;
+const RUNS_UNTIL_ESC = `touch ${TOOL_STARTED}; timeout 30 tail -f /dev/null`;
 
 /** The prompt given once a turn was interrupted, and the scripted answer that ends its turn. */
 const NEXT_PROMPT = 'go on';
@@ -52,22 +60,44 @@ const NEXT_TURN_HOOKS = ['UserPromptSubmit', 'MessageDisplay', 'Stop'];
 async function expectInterruption(
   agent: ContractAgent,
   session: AgentSession,
-  interrupted: { readonly prompt: string; readonly marker: string },
+  interrupted: { readonly prompt: string; readonly marker: RecordSignal },
 ): Promise<void> {
   const hooksSince = hooksFromNow(agent);
 
   await session.press('Escape');
 
-  await agent.eventually(() => expect(userTexts(session)).toContain(interrupted.marker));
+  await untilRecorded(session, interrupted.marker, agent.eventually);
   await expectInterruptOfEsc(agent);
   await submitPrompt(agent, session, NEXT_PROMPT);
   expect(hooksSince()).toEqual(['Interrupt', 'UserPromptSubmit']);
   const stop = await agent.hook('Stop');
   expect(stop.payload.last_assistant_message).toBe('Going on.');
   expect(hooksSince()).toEqual(['Interrupt', ...NEXT_TURN_HOOKS]);
-  await agent.eventually(() =>
-    expect(userTexts(session)).toEqual([interrupted.prompt, interrupted.marker, NEXT_PROMPT]),
+  await userTextsAre(
+    agent.eventually,
+    session,
+    interrupted.marker,
+    [interrupted.prompt],
+    [NEXT_PROMPT],
   );
+}
+
+/**
+ * Waits until the user's side of a transcript reads the texts before, the
+ * one marker the agent wrote, then the texts after: the marker is in its
+ * place, wherever the agent words it.
+ */
+async function userTextsAre(
+  wait: Waiter,
+  session: AgentSession,
+  marker: RecordSignal,
+  before: readonly string[],
+  after: readonly string[],
+): Promise<void> {
+  await wait(() => {
+    expect(recordedIn(session, marker)).toHaveLength(1);
+    expect(userTexts(session)).toEqual([...before, ...recordedIn(session, marker), ...after]);
+  });
 }
 
 /**
@@ -75,12 +105,12 @@ async function expectInterruption(
  * the turn, there. The agent posts it a moment after the Esc, behind what
  * the Esc shows (the transcript's marker, the prompt back in the box).
  */
-const INTERRUPTED_BY_ESC = { source: 'user', reason: 'stop', via: 'terminal' };
+const ESC_INTERRUPT_SAYS = { source: 'user', reason: 'stop', via: 'terminal' };
 
 /** Waits for the `Interrupt` of an Esc in the terminal, and checks what it says. */
 async function expectInterruptOfEsc(agent: ContractAgent): Promise<void> {
   const interrupt = await agent.hook('Interrupt');
-  expect(interrupt.payload).toMatchObject(INTERRUPTED_BY_ESC);
+  expect(interrupt.payload).toMatchObject(ESC_INTERRUPT_SAYS);
 }
 
 /** Gives what tells the events of the hooks received from now on. */
@@ -135,23 +165,20 @@ async function interruptWhileGenerating(): Promise<void> {
   await agent.hook('UserPromptSubmit');
   const held = await agent.waitFor('the request the API holds', agent.api.heldRequest());
 
-  await expectInterruption(agent, session, { prompt: 'check, then think', marker: INTERRUPTED });
+  await expectInterruption(agent, session, { prompt: 'check, then think', marker: interruption });
 
   expect(await agent.waitFor('the held request to end', held.ended)).toBe('client-gone');
 }
 
 async function interruptWhileAToolRuns(): Promise<void> {
   const agent = await startContractAgent();
-  agent.api.script(
-    turn('Waiting.', toolUse('Bash', { command: RUNS_UNTIL_INTERRUPTED })),
-    NEXT_ANSWER,
-  );
+  agent.api.script(turn('Waiting.', toolUse('Bash', { command: RUNS_UNTIL_ESC })), NEXT_ANSWER);
   const session = await agent.startNew({ prompt: 'wait' });
   await agent.hook('UserPromptSubmit');
   await agent.hook('PreToolUse');
   await agent.eventually(() => expect(existsSync(join(agent.workFolder, TOOL_STARTED))).toBe(true));
 
-  await expectInterruption(agent, session, { prompt: 'wait', marker: INTERRUPTED_FOR_TOOL_USE });
+  await expectInterruption(agent, session, { prompt: 'wait', marker: interruptionForToolUse });
 }
 
 it(
@@ -170,22 +197,21 @@ it(
   interruptWhileAToolRuns,
 );
 
+/** The text the model writes before the turn is held, which the agent shows once it is written. */
+const WRITTEN = 'Thinking it over';
+
 it('22 — Esc while the agent writes: the transcript records [Request interrupted by user] at once and no hook the driver registers fires; the driver reads the marker, and the session is idle until the next prompt', async () => {
   const cockpit = await startContractCockpit();
-  // Held once its text is written: the agent is writing its answer.
-  cockpit.api.script(
-    heldTurn(turn('Thinking it over'), { afterEvents: TEXT_WRITTEN }),
-    NEXT_ANSWER,
-  );
+  // Held once its text block is closed, the message still open: the agent shows its text, and is writing its answer.
+  cockpit.api.script(heldTurn(turn(WRITTEN), { afterEvents: TEXT_BLOCK_CLOSED }), NEXT_ANSWER);
 
   expect(await cockpit.say('think')).toEqual({ action: 'started', state: 'busy' });
   const held = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  // The agent shows a text once its block ends; while it streams, the tokens it took.
-  await eventually(async () => expect(await session.screen()).toMatch(/↓ \d+ tokens/u));
+  await eventually(async () => expect(await session.screen()).toContain(WRITTEN));
   const from = cockpit.timeline.length;
   await session.press('Escape');
-  await eventually(() => expect(userTexts(session)).toContain(INTERRUPTED));
+  await untilRecorded(session, interruption);
   const idle = await sessionAfter(cockpit, 'idle', from);
   const hooksOfTheEsc = cockpit.timeline.slice(from).filter((moment) => 'hook' in moment);
   await cockpit.submitInTerminal(SAID_KEY, NEXT_PROMPT);
@@ -199,25 +225,25 @@ it('22 — Esc while the agent writes: the transcript records [Request interrupt
   expect(idle).toMatchObject({ state: 'idle' });
   expect(answered).toMatchObject({ state: 'idle', lastMessage: 'Going on.' });
   // The agent writes its transcript a moment behind its hooks: the prompt may follow the Stop.
-  await eventually(() => expect(userTexts(session)).toEqual(['think', INTERRUPTED, NEXT_PROMPT]));
+  await userTextsAre(eventually, session, interruption, ['think'], [NEXT_PROMPT]);
 });
 
 it('95 — the interruption marker carries the time the agent recorded it, earlier than the next prompt is taken: an Esc, then a prompt at once, leave the new turn busy, whenever the driver reads the marker', async () => {
   const cockpit = await startContractCockpit();
   cockpit.api.script(
-    heldTurn(turn('Thinking it over'), { afterEvents: TEXT_WRITTEN }),
+    heldTurn(turn(WRITTEN), { afterEvents: TEXT_BLOCK_CLOSED }),
     heldTurn(NEXT_ANSWER),
   );
 
   await cockpit.say('think');
   const first = await cockpit.api.heldRequest();
   const session = cockpit.terminal(SAID_KEY);
-  await eventually(async () => expect(await session.screen()).toMatch(/↓ \d+ tokens|^●/mu));
+  await eventually(async () => expect(await session.screen()).toContain(WRITTEN));
   // Typed while the turn runs, submitted as soon as the Esc is recorded: often within one read
   // of the transcript. An Enter pressed with the Esc would be read with it as one key.
   await session.type(NEXT_PROMPT);
   await session.press('Escape');
-  await eventually(() => expect(userTexts(session)).toContain(INTERRUPTED));
+  await untilRecorded(session, interruption);
   await cockpit.submitInputBoxInTerminal(SAID_KEY, NEXT_PROMPT);
   const second = await cockpit.api.heldRequest(2);
   const taken = cockpit.timeline.findIndex(
@@ -239,7 +265,7 @@ it('95 — the interruption marker carries the time the agent recorded it, earli
 
   expect(await first.ended).toBe('client-gone');
   // The agent writes its transcript a moment behind its hooks: the prompt may follow the Stop.
-  await eventually(() => expect(userTexts(session)).toEqual(['think', INTERRUPTED, NEXT_PROMPT]));
+  await userTextsAre(eventually, session, interruption, ['think'], [NEXT_PROMPT]);
   const thought = cockpit.timeline.find(
     (moment: Moment) => 'hook' in moment && moment.hook.prompt === 'think',
   );
@@ -331,12 +357,7 @@ it('24 — One Esc on an idle session, its input box empty, changes nothing; two
   // close open the menu; how close is the agent's own window, which it does not draw.
   await session.press('Escape');
   await session.press('Escape');
-  const menu = await agent.eventually(async () => {
-    const screen = await session.screen();
-    expect(screen).toContain('Rewind');
-    expect(screen).toContain('enter to continue · esc to cancel');
-    return screen;
-  });
+  const menu = await untilShows(session, rewindMenu, undefined, agent.eventually);
 
   expect(after).toBe(before);
   expect(hooksOfTheEsc).toEqual([]);
@@ -404,7 +425,7 @@ it("28 — Esc does not stop a background subagent: it interrupts the session's 
 
   await session.press('Escape');
 
-  await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED));
+  await untilRecorded(session, interruption, agent.eventually);
   expect(await agent.waitFor('the interrupted turn to end', meanwhile.ended)).toBe('client-gone');
   const taskAfterTheEsc = taskEnded;
   const subagentStoppedBeforeItsEnd = agent.hooks.events().includes('SubagentStop');
@@ -536,7 +557,7 @@ for (const { name, draft, submitWithDraft } of DRAFT_CASES) {
 
     await session.press('Escape');
 
-    await agent.eventually(() => expect(userTexts(session)).toContain(INTERRUPTED));
+    await untilRecorded(session, interruption, agent.eventually);
     const afterTheEsc = await agent.eventually(async () => {
       const screen = await session.screen();
       expect(spinnerRow(screen)).toBeUndefined();
@@ -551,6 +572,6 @@ for (const { name, draft, submitWithDraft } of DRAFT_CASES) {
 
     expect(boxOf(afterTheEsc)).toBe(draft);
     expect(hook.payload.prompt).toBe(draft);
-    await agent.eventually(() => expect(userTexts(session)).toEqual([prompt, INTERRUPTED, draft]));
+    await userTextsAre(agent.eventually, session, interruption, [prompt], [draft]);
   });
 }

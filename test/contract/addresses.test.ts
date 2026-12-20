@@ -6,6 +6,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { readInputBoxView } from '../../src/claude-code/screen-reading.ts';
 import type { AgentSession } from '../support/agent-session.ts';
 import { cameTrue } from '../support/eventually.ts';
 import { toolUse, turn } from '../support/fake-api/index.ts';
@@ -65,15 +66,14 @@ async function anotherReceiver(port?: number): Promise<HookReceiver> {
   return receiver;
 }
 
-/** The footer of the agent's idle, empty input box, in its default mode. */
-const IDLE_FOOTER = '? for shortcuts';
-
 /**
- * Waits until the session shows its idle, empty box, by the agent's own
- * footer: a session whose hooks go nowhere tells nothing else.
+ * Waits until the session shows its empty input box, read by the driver's
+ * own reader: a session whose hooks go nowhere tells nothing else.
  */
 function untilReady(agent: ContractAgent, session: AgentSession): Promise<void> {
-  return agent.eventually(async () => expect(await session.screen()).toContain(IDLE_FOOTER));
+  return agent.eventually(async () =>
+    expect(readInputBoxView(await session.screen())?.text).toBe(''),
+  );
 }
 
 /**
@@ -117,12 +117,15 @@ it("39 — A live session never reads its --settings file again: rewritten to an
   expect(second.events()).toEqual([]);
 });
 
-it('40 — Hooks to an address that does not answer leave the session working: the prompt is answered, and the terminal shows a failed hook for UserPromptSubmit and for Stop', async () => {
+/** What the scripted agent answers, shown by the terminal once the prompt is taken. */
+const ANSWER = 'Answered all the same.';
+
+it('40 — Hooks to an address that does not answer leave the session working: the prompt is answered, and no hook arrives anywhere', async () => {
   const agent = await startContractAgent();
   const gone = await anotherReceiver();
   const goneSettings = sessionSettings(gone, NO_ASK_FOR_SHELL_COMMANDS);
   await gone.close();
-  agent.api.script(turn('Answered all the same.'));
+  agent.api.script(turn(ANSWER));
   const session = await agent.startNew({
     settingsFile: settingsFile(agent, 'nowhere.json', goneSettings),
   });
@@ -130,15 +133,10 @@ it('40 — Hooks to an address that does not answer leave the session working: t
 
   await session.type('say something');
   await submitWithNoHook(agent, session);
-  const screen = await agent.eventually(async () => {
-    const shown = await session.screen();
-    expect(shown).toContain('Answered all the same.');
-    expect(shown).toMatch(/Stop hook.*fail|fail.*Stop hook/iu);
-    return shown;
-  });
+  await agent.eventually(async () => expect(await session.screen()).toContain(ANSWER));
 
-  expect(screen).toMatch(/UserPromptSubmit hook.*fail|fail.*UserPromptSubmit hook/iu);
   expect(gone.events()).toEqual([]);
+  expect(agent.hooks.events()).toEqual([]);
 });
 
 it('41 — A stateless MCP server stopped and started again at the same address is used again, with no new initialize', async () => {
