@@ -4,6 +4,16 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
+## Unreleased
+
+### Fixed
+
+- The published declarations no longer import `ws`. An app that type-checks
+  its dependencies (`skipLibCheck: false`) failed with `TS7016` inside
+  `dist/server/http/pty-bridge.d.ts`, because `@types/ws` is not installed
+  with the package. The terminal bridge now names a small socket interface of
+  its own, which a `ws` WebSocket fits.
+
 ## 0.5.2 - 2026-12-20
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.353.

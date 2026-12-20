@@ -1,4 +1,3 @@
-import type { RawData, WebSocket } from 'ws';
 import {
   FELL_BEHIND_CLOSE_CODE,
   type KeyRule,
@@ -8,6 +7,23 @@ import {
 } from '../../shared/wire.js';
 import type { Attachment, TerminalSize } from '../session-host/session-host.js';
 import type { HeldTerminal } from '../terminal-hold.js';
+
+/** A message of a terminal's socket, as the socket library hands it over. */
+export type BridgedData = Buffer | ArrayBuffer | Buffer[];
+
+/**
+ * What the bridge needs of a terminal's socket. A `ws` WebSocket fits it, so
+ * the published declarations name no type of `ws`.
+ */
+export interface BridgedSocket {
+  readonly OPEN: number;
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  send(data: string | Buffer): void;
+  close(code?: number, reason?: string): void;
+  on(event: 'message', listener: (data: BridgedData, isBinary: boolean) => void): unknown;
+  once(event: 'close', listener: () => void): unknown;
+}
 
 /** What the bridge reaches a session through. */
 export interface BridgedSessions {
@@ -89,7 +105,7 @@ const MAX_KEPT_BYTES = 1024 * 1024;
  * and the terminal, if one was attached, detached.
  */
 export function bridgeTerminal(
-  socket: WebSocket,
+  socket: BridgedSocket,
   key: string,
   sessions: BridgedSessions,
   keyRules: readonly KeyRule[],
@@ -98,9 +114,9 @@ export function bridgeTerminal(
   let attaching: Promise<void> | undefined;
   let gate: KeyGate | undefined;
   let leaveHold = (): void => {};
-  const early: RawData[] = [];
+  const early: BridgedData[] = [];
 
-  const take = (data: RawData, isBinary: boolean): void => {
+  const take = (data: BridgedData, isBinary: boolean): void => {
     if (isBinary) {
       gate?.pass(textOf(data));
       return;
@@ -271,7 +287,7 @@ function keyGate(
  * {@link MAX_BUFFERED_BYTES} is closed rather than given more: the server
  * would hold the session's output for a page that does not read it.
  */
-function outputSender(socket: WebSocket): (data: string) => void {
+function outputSender(socket: BridgedSocket): (data: string) => void {
   let pending: string[] = [];
   const flush = (): void => {
     const output = pending.join('');
@@ -290,24 +306,24 @@ function outputSender(socket: WebSocket): (data: string) => void {
 }
 
 /** Closes the socket of an attachment that ended without being detached. */
-async function closeOnEnd(socket: WebSocket, key: string, sessions: BridgedSessions) {
+async function closeOnEnd(socket: BridgedSocket, key: string, sessions: BridgedSessions) {
   if (socket.readyState !== socket.OPEN) return;
   const live = await sessions.isLive(key).catch(() => true);
   if (live) socket.close(SERVER_ERROR, 'The terminal was detached.');
   else socket.close(SESSION_ENDED_CLOSE_CODE, 'The session has ended.');
 }
 
-function textOf(data: RawData): string {
+function textOf(data: BridgedData): string {
   return bufferOf(data).toString('utf8');
 }
 
-function bufferOf(data: RawData): Buffer {
+function bufferOf(data: BridgedData): Buffer {
   if (Array.isArray(data)) return Buffer.concat(data);
   return Buffer.isBuffer(data) ? data : Buffer.from(data);
 }
 
 /** The size a resize message carries; `undefined` for anything else. */
-function sizeOf(data: RawData): TerminalSize | undefined {
+function sizeOf(data: BridgedData): TerminalSize | undefined {
   let message: Partial<TerminalResizeMessage>;
   try {
     message = JSON.parse(textOf(data));

@@ -69,4 +69,26 @@ describe('what npm pack would ship', () => {
     expect(declarations.length).toBeGreaterThan(0);
     expect(naming).toEqual([]);
   });
+
+  it('builds declarations that import only what a consumer has the types of', () => {
+    // A consumer that type-checks its dependencies (skipLibCheck off) fails on a package
+    // whose types it lacks: `ws` has none of its own, and its @types is a devDependency.
+    const typed = ['@xterm/xterm', 'fastify', 'zod'];
+    const declarations = files.filter((file) => file.endsWith('.d.ts'));
+    const specifiers = declarations.flatMap((file) =>
+      [
+        ...readFileSync(new URL(file, root), 'utf8').matchAll(
+          /(?:\bfrom\s*|\bimport\s*\(\s*)['"]([^./'"][^'"]*)['"]/g,
+        ),
+      ].map((found) => found[1] ?? ''),
+    );
+    const untyped = specifiers.filter(
+      (specifier) =>
+        !specifier.startsWith('node:') &&
+        !typed.some((name) => specifier === name || specifier.startsWith(`${name}/`)),
+    );
+
+    expect(declarations.length).toBeGreaterThan(0);
+    expect([...new Set(untyped)]).toEqual([]);
+  });
 });
