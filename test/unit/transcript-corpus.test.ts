@@ -2,14 +2,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { historyEntriesIn } from '../../src/claude-code/record-reading.ts';
-import {
-  commandEntryOf,
-  createTranscriptReading,
-  isInterruption,
-} from '../../src/claude-code/transcript-watch.ts';
+import { commandEntryOf, isInterruption } from '../../src/claude-code/transcript-watch.ts';
 import type { AgentSession } from '../support/agent-session.ts';
-import { buildTranscripts, transcripts } from '../support/transcript-corpus.ts';
+import { beganByTheAgent, isCommandName, transcriptReading } from '../support/corpus-readings.ts';
+import { RECORD_INTO_VARIABLE } from '../support/screen-recording.ts';
+import { buildTranscripts, TRANSCRIPTS, transcripts } from '../support/transcript-corpus.ts';
 import { RECORDING_VARIABLE, recordTranscript } from '../support/transcript-recording.ts';
 
 /**
@@ -67,22 +64,6 @@ const EXPECTED: Readonly<Record<string, Row>> = {
 };
 
 type Entry = Record<string, unknown>;
-
-/** Tells a local command's name row: the entry that names the command, whichever kind it is. */
-function isCommandName(entry: Entry): boolean {
-  const content =
-    entry.type === 'system' ? entry.content : (entry.message as Entry | undefined)?.content;
-  return typeof content === 'string' && content.startsWith('<command-name>');
-}
-
-/** Whether the agent began the turn this prompt's entry opens, as history reads it. */
-function beganByTheAgent(entry: Entry): boolean {
-  const bytes = Buffer.from(`${JSON.stringify(entry)}\n`);
-  const { entries } = historyEntriesIn(bytes, createTranscriptReading('c1'));
-  return entries.some(({ facts }) =>
-    facts.some((fact) => fact.type === 'prompt-taken' && fact.byAgent === true),
-  );
-}
 
 /** What an entry is read as: the one thing each of the readings tells it, or nothing. */
 function kindOf(entry: Entry): string {
@@ -147,14 +128,7 @@ describe('the saved transcripts', () => {
   it.each(Object.entries(EXPECTED))('reads %s (Claude Code %s) as the row says', (name, row) => {
     const { entries } = saved.find((one) => one.name === name) ?? { entries: [] as Entry[] };
 
-    const read = {
-      version: row.version,
-      interruptions: entries.filter(isInterruption).length,
-      caveats: entries.filter((entry) => commandEntryOf(entry) === 'caveat').length,
-      results: entries.filter((entry) => commandEntryOf(entry) === 'result').length,
-      commandNames: entries.filter(isCommandName).length,
-      ownPrompts: entries.filter(beganByTheAgent).length,
-    };
+    const read = { version: row.version, ...transcriptReading(entries) };
     expect(read, `${name} of Claude Code ${row.version}`).toEqual(row);
   });
 
@@ -273,5 +247,26 @@ describe('recording a transcript into the corpus', () => {
       }),
     ).toThrow(/an-empty-case/);
     expect(existsSync(join(into, 'v2.1.360-an-empty-case.jsonl'))).toBe(false);
+  });
+
+  it('writes into the folder RECORD_INTO names, the corpus left as it is', () => {
+    vi.stubEnv(RECORDING_VARIABLE, '1');
+    const into = folder();
+    vi.stubEnv(RECORD_INTO_VARIABLE, into);
+    const before = readdirSync(TRANSCRIPTS);
+
+    recordTranscript('a-case', sessionOf([{ type: 'user' }]), ROOT, { version: '2.1.360' });
+
+    expect(readdirSync(into)).toEqual(['v2.1.360-a-case.jsonl']);
+    expect(readdirSync(TRANSCRIPTS)).toEqual(before);
+  });
+
+  it('writes nothing for RECORD_INTO alone, when the run does not record', () => {
+    const into = folder();
+    vi.stubEnv(RECORD_INTO_VARIABLE, into);
+
+    recordTranscript('a-case', sessionOf([{ type: 'user' }]), ROOT, { version: '2.1.360' });
+
+    expect(readdirSync(into)).toEqual([]);
   });
 });

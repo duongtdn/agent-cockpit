@@ -3,7 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildCorpus, corpus, MANIFEST, SCREENS, versionOf } from '../support/screen-corpus.ts';
-import { RECORDING_VARIABLE, recordScreen, registerFamily } from '../support/screen-recording.ts';
+import {
+  RECORD_INTO_VARIABLE,
+  RECORDING_VARIABLE,
+  recordScreen,
+  registerFamily,
+} from '../support/screen-recording.ts';
+import setupRecording from '../support/screen-recording-global.ts';
+
+vi.mock('../support/real-agent/binary.ts', async (original) => ({
+  ...(await original<typeof import('../support/real-agent/binary.ts')>()),
+  pinnedAgentVersion: () => '9.9.9',
+}));
 
 const VERSION = /^\d+\.\d+\.\d+\S*$/;
 
@@ -203,5 +214,39 @@ describe('recording a start-up dialog screen into the corpus', () => {
     const file = join(into, 'v2.1.360-trust-folder-0.txt');
     expect(existsSync(file)).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe(text);
+  });
+
+  it('writes into the folder RECORD_INTO names, the corpus left as it is', () => {
+    vi.stubEnv(RECORDING_VARIABLE, '1');
+    const into = folder();
+    vi.stubEnv(RECORD_INTO_VARIABLE, into);
+    const before = readdirSync(SCREENS);
+
+    recordScreen('trust-folder-0', 'a screen', { version: '2.1.360' });
+
+    expect(readdirSync(into)).toEqual(['v2.1.360-trust-folder-0.txt']);
+    expect(readdirSync(SCREENS)).toEqual(before);
+  });
+
+  it('writes nothing for RECORD_INTO alone, when the run does not record', () => {
+    const into = folder();
+    vi.stubEnv(RECORD_INTO_VARIABLE, into);
+
+    recordScreen('trust-folder-0', 'a screen', { version: '2.1.360' });
+
+    expect(readdirSync(into)).toEqual([]);
+  });
+
+  it('keeps no manifest in the folder RECORD_INTO names: the global setup leaves the corpus manifest as it is', () => {
+    vi.stubEnv(RECORDING_VARIABLE, '1');
+    vi.stubEnv(RECORD_INTO_VARIABLE, folder());
+    const before = readFileSync(MANIFEST, 'utf8');
+
+    try {
+      setupRecording();
+      expect(readFileSync(MANIFEST, 'utf8')).toBe(before);
+    } finally {
+      writeFileSync(MANIFEST, before);
+    }
   });
 });

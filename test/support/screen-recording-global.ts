@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pinnedAgentVersion } from './real-agent/binary.ts';
 import { MANIFEST } from './screen-corpus.ts';
-import { isRecording, registerFamily } from './screen-recording.ts';
+import { isRecording, isRecordingElsewhere, registerFamily } from './screen-recording.ts';
 
 /** The repository's formatter. */
 const BIOME = new URL('../../node_modules/.bin/biome', import.meta.url).pathname;
@@ -10,10 +10,12 @@ const BIOME = new URL('../../node_modules/.bin/biome', import.meta.url).pathname
 /**
  * Joins the pinned agent's version to the manifest of the saved screens
  * before a recording run (`RECORD_SCREENS=1`), once, in vitest's main
- * process, so that the workers writing screens race for nothing.
+ * process, so that the workers writing screens race for nothing. Does
+ * nothing when `RECORD_INTO` sends the recordings elsewhere: no manifest
+ * is kept there.
  */
 export default function setup(): void {
-  if (!isRecording()) return;
+  if (!isRecording() || isRecordingElsewhere()) return;
   const version = pinnedAgentVersion();
   const before = readFileSync(MANIFEST, 'utf8');
   const after = registerFamily(before, `v${version}`, version);
