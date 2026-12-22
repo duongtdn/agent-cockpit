@@ -1,0 +1,33 @@
+name: Tell a run in an issue
+description: >
+  Opens the issue a scheduled run's report wrote, or comments on the open issue of the same title,
+  so that a failure met again every night is one issue. No file: nothing to tell. The checkout comes
+  first, in the calling job, which needs `issues: write`.
+
+inputs:
+  file:
+    description: The report's issue file, its first line the title, a blank line, then the body.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Open the issue, or comment on the open one
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ISSUE_FILE: ${{ inputs.file }}
+      run: |
+        if [ ! -e "$ISSUE_FILE" ]; then
+          echo "Nothing failed: no issue."
+          exit 0
+        fi
+        title="$(head -n 1 "$ISSUE_FILE")"
+        tail -n +3 "$ISSUE_FILE" > body.md
+        open="$(gh issue list --state open --limit 200 --json number,title \
+          --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+        if [ -n "$open" ]; then
+          gh issue comment "$open" --body-file body.md
+        else
+          gh issue create --title "$title" --body-file body.md
+        fi

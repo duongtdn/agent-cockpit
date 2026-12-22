@@ -219,9 +219,8 @@ jobs:
         with:
           name: canary-claude-code-${{ needs.versions.outputs.newest }}
           path: results/canary
-      - name: Tell what the run found, in the run's summary and, when a row failed or a screen reads differently, in an issue
+      - name: Tell what the run found, in the run's summary and, when a row failed or a screen reads differently, in an issue's file
         env:
-          GH_TOKEN: ${{ github.token }}
           PINNED: ${{ needs.versions.outputs.pinned }}
           NEWEST: ${{ needs.versions.outputs.newest }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -234,16 +233,6 @@ jobs:
             --canary "$NEWEST" results/canary/canary.json \
             --ref "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --run "$RUN_URL" \
             --summary "$GITHUB_STEP_SUMMARY" --issue issue.md
-          if [ ! -e issue.md ]; then
-            echo "Every row passed on each run: no issue."
-            exit 0
-          fi
-          title="$(head -n 1 issue.md)"
-          tail -n +3 issue.md > body.md
-          open="$(gh issue list --state open --limit 200 --json number,title \
-            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
-          if [ -n "$open" ]; then
-            gh issue comment "$open" --body-file body.md
-          else
-            gh issue create --title "$title" --body-file body.md
-          fi
+      - uses: ./.github/actions/report-issue
+        with:
+          file: issue.md

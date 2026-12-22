@@ -8,12 +8,15 @@
  * many at once as the machine has CPUs. Prints the seeds before it starts,
  * how each ended, a failed one's whole output, and last the command that
  * runs each failure again. Exits with 1 when a seed failed. To try more,
- * run it again.
+ * run it again. What came of each seed is also kept in {@link RESULTS_FILE},
+ * written again as each one ends, so that a run stopped midway tells which
+ * seeds had failed and which had not ended (`ci/fresh-seeds-report.ts`).
  */
 import { spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
@@ -27,6 +30,9 @@ const FRESH_SEQUENCES = 4000;
 
 const REPOSITORY = join(import.meta.dirname, '..');
 
+/** Where a run keeps what came of each seed, from the repository's root: a folder git ignores. */
+export const RESULTS_FILE = 'test-results/fresh-seeds.json';
+
 /** A generated test on one seed. */
 export interface Trial {
   readonly test: GeneratedTest;
@@ -35,6 +41,12 @@ export interface Trial {
 
 /** A trial that failed, with the command that runs its failure again. */
 export interface Finding extends Trial {
+  readonly command: string;
+}
+
+/** What came of a trial, with the command that runs it again: straight to its failure where one is known. */
+export interface SeedResult {
+  readonly result: 'passed' | 'failed' | 'not ended';
   readonly command: string;
 }
 
@@ -66,8 +78,37 @@ export function findingOf({ test, seed, output }: Trial & { readonly output: str
   return {
     test,
     seed,
-    command: printed ?? replayCommand(test, { seed, sequences: FRESH_SEQUENCES }),
+    command: printed ?? wholeSeedCommand({ test, seed }),
   };
+}
+
+/** The command that tries all of a trial's sequences again. */
+function wholeSeedCommand({ test, seed }: Trial): string {
+  return replayCommand(test, { seed, sequences: FRESH_SEQUENCES });
+}
+
+/**
+ * Tells what came of every trial, at any moment of a run.
+ *
+ * @param trials - Every trial of the run.
+ * @param passed - Those that passed so far.
+ * @param findings - Those that failed so far.
+ * @returns Each trial's result, in the order of the trials; one neither passed nor failed has not ended.
+ */
+export function resultsOf(
+  trials: readonly Trial[],
+  passed: readonly Trial[],
+  findings: readonly Finding[],
+): SeedResult[] {
+  return trials.map((trial) => {
+    const isTrial = ({ test, seed }: Trial) => test === trial.test && seed === trial.seed;
+    const finding = findings.find(isTrial);
+    if (finding !== undefined) return { result: 'failed', command: finding.command };
+    return {
+      result: passed.some(isTrial) ? 'passed' : 'not ended',
+      command: wholeSeedCommand(trial),
+    };
+  });
 }
 
 /**
@@ -117,15 +158,29 @@ async function main(): Promise<void> {
     console.log(`${test.variables}: ${seeds.join(' ')}`);
   }
 
+  const passes: Trial[] = [];
   const findings: Finding[] = [];
+  const keepResults = () => {
+    const file = join(REPOSITORY, RESULTS_FILE);
+    mkdirSync(dirname(file), { recursive: true });
+    const results = `${JSON.stringify(resultsOf(trials, passes, findings), null, 2)}\n`;
+    // Whole at any moment, or a run stopped in the middle of a write would leave a file nobody can read.
+    writeFileSync(`${file}.part`, results);
+    renameSync(`${file}.part`, file);
+  };
+  keepResults();
   const waiting = trials.values();
   const runWaiting = async () => {
     for (const trial of waiting) {
       const { passed, output } = await run(trial);
       console.log(`${passed ? 'ok  ' : 'FAIL'} ${trial.test.variables} ${trial.seed}`);
-      if (passed) continue;
-      console.log(output);
-      findings.push(findingOf({ ...trial, output }));
+      if (passed) {
+        passes.push(trial);
+      } else {
+        console.log(output);
+        findings.push(findingOf({ ...trial, output }));
+      }
+      keepResults();
     }
   };
   await Promise.all(Array.from({ length: availableParallelism() }, runWaiting));

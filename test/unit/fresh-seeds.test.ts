@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findingOf, summaryOf, variablesFor } from '../../ci/fresh-seeds.ts';
+import { findingOf, resultsOf, summaryOf, variablesFor } from '../../ci/fresh-seeds.ts';
 import { GENERATED_TESTS, runOf } from '../support/generated-tests.ts';
 
 const { interleavings, historySeam } = GENERATED_TESTS;
@@ -61,6 +61,28 @@ Replay: ${REPLAY_BY_PATH}\x1b[39m
       seed: -9,
       command: REPLAY_BY_COUNT,
     });
+  });
+});
+
+describe('the results a run on fresh seeds keeps', () => {
+  it('tell each seed failed, passed or not ended, each with the command that runs it again', () => {
+    const [failed, passed, hung] = [
+      { test: interleavings, seed: 1305179908 },
+      { test: interleavings, seed: -9 },
+      { test: historySeam, seed: -9 },
+    ] as const;
+
+    expect(
+      resultsOf([failed, passed, hung], [passed], [{ ...failed, command: REPLAY_BY_PATH }]),
+    ).toEqual([
+      { result: 'failed', command: REPLAY_BY_PATH },
+      {
+        result: 'passed',
+        command:
+          'INTERLEAVINGS_SEED=-9 INTERLEAVINGS_RUNS=4000 pnpm test test/unit/session-interleavings.test.ts',
+      },
+      { result: 'not ended', command: REPLAY_BY_COUNT },
+    ]);
   });
 });
 

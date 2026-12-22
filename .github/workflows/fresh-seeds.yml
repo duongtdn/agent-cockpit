@@ -1,0 +1,89 @@
+# The generated tests (the interleavings of a session's lifecycle, and the seam between history and
+# the live stream) on fresh random seeds: `pnpm test:interleavings`, every night, to look for
+# defects the fixed seed of the gates never meets. Its result may change on the same code, so it
+# never runs on a push and blocks nothing: a run that fails opens an issue.
+#
+# It runs every night whatever the agent's version: the generated tests run no agent. It is a
+# workflow of its own, not a job of the nightly run (`nightly.yml`), which runs only for a new
+# release of the agent, and whose green runs a release is cut from: a seed that fails says nothing
+# of the agent's versions, and must not turn such a run red. By hand, on any branch:
+# `gh workflow run fresh-seeds.yml --ref <branch>`.
+#
+# The issue holds the command of each seed that failed, and of each that had not ended when the run
+# was stopped: enough to run them again without the run's log. A later failing run comments on the
+# open one; a run on another branch than `main` titles its issue with the branch. The report is a
+# job of its own, so that a run that ran out of time, or whose machine was lost, is told too.
+name: Fresh seeds
+
+on:
+  schedule:
+    # Every night, away from the start of the hour, when GitHub delays or drops scheduled runs.
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time on a branch: two at once could each open the issue.
+concurrency:
+  group: fresh-seeds-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  seeds:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # The tests' bounds are measured on a fast machine; this runner is slower, as on CI.
+    env:
+      COCKPIT_TEST_SLOWNESS: 2
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-machine
+        with:
+          node-version: 24
+      # A bound of its own, shorter than the job's: a seed that hangs still leaves the results.
+      - name: Try fresh seeds
+        timeout-minutes: 15
+        run: pnpm test:interleavings
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fresh-seeds
+          path: test-results/fresh-seeds.json
+          if-no-files-found: ignore
+
+  report:
+    needs: seeds
+    if: always() && needs.seeds.result != 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # None when the run stopped before its first seed, or its machine was lost.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: fresh-seeds
+          path: results
+      - name: Write the issue
+        env:
+          JOB_RESULT: ${{ needs.seeds.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node ci/fresh-seeds-report.ts \
+            --results results/fresh-seeds.json --job "$JOB_RESULT" \
+            --ref "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --run "$RUN_URL" \
+            --issue issue.md
+      - uses: ./.github/actions/report-issue
+        with:
+          file: issue.md

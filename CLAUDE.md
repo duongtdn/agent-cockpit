@@ -123,11 +123,20 @@ in all of `src/` (`session-host/pty.ts`; no static or type import);
   random seeds, 24 and 4 of them, 4000 sequences each: about a minute.
   Required, and green, when code of a session's lifecycle or of its activity
   changes; never a gate. It prints every failing seed with the command that
-  replays it. The gates run the same tests on one fixed seed, 2000 sequences
-  each (`test/support/generated-tests.ts`), so the same code gives the same
-  result. A defect a seed finds is kept as a named unit test at the level that
-  owns it, red before the fix; the seed goes in the commit message only. The
-  fixed seed is never changed to make a red go away.
+  replays it, and keeps what came of each seed in
+  `test-results/fresh-seeds.json`. The gates run the same tests on one fixed
+  seed, 2000 sequences each (`test/support/generated-tests.ts`), so the same
+  code gives the same result. A defect a seed finds is kept as a named unit
+  test at the level that owns it, red before the fix; the seed goes in the
+  commit message only. The fixed seed is never changed to make a red go away.
+  Every night at 03:47 UTC, whatever the agent's version,
+  `.github/workflows/fresh-seeds.yml` runs it on `main` (by hand: `gh workflow
+  run fresh-seeds.yml --ref <branch>`); a run that fails, runs out of time or
+  is lost opens an issue (`ci/fresh-seeds-report.ts`) with the command of each
+  seed that failed or had not ended, or comments on the open one. A run on
+  another branch than `main` titles its issue with the branch. It is not part
+  of the nightly run below: a release reads that one's green runs, which a
+  seed must not turn red.
 - `pnpm test:live` runs the live suite (`test/live/`): the real model, by
   hand only, never in `pnpm check`, `check:ci` or CI. It needs a token
   given for the run, `COCKPIT_LIVE_TOKEN=<token> pnpm test:live`, the
@@ -166,8 +175,9 @@ in all of `src/` (`session-host/pty.ts`; no static or type import);
   rhysd/actionlint:1.7.12 -color`. `.github/actionlint.yaml` names CI's
   runner label, newer than the linter's list. CI's machine preparation
   (tmux, the sandbox's user namespaces, Node, pnpm, the install) is one
-  composite action, `.github/actions/prepare-machine`, which CI and the
-  nightly run both use.
+  composite action, `.github/actions/prepare-machine`, which CI, the
+  nightly run and the run on fresh seeds use. The two scheduled runs open
+  their issues through another, `.github/actions/report-issue`.
 - The nightly run (`.github/workflows/nightly.yml`, every night at 04:23 UTC
   on `main` when npm's `latest` is a version no kept artifact tested yet,
   else nothing; or by hand, whatever the version: `gh workflow run
