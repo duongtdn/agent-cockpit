@@ -9,7 +9,7 @@ import type {
 } from '../shared/activity.js';
 import type { Ask, AskAnswer, AskSettled } from '../shared/ask.js';
 import type { ChannelMembers, ChannelMembersOf } from '../shared/channel.js';
-import type { ChannelShape } from '../shared/channel-shape.js';
+import { type ChannelShape, messageKind } from '../shared/channel-shape.js';
 import { CockpitError } from '../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../shared/job.js';
 import type {
@@ -767,10 +767,11 @@ async function openCockpit(
               : { channel: { server: checked.name, messages: Object.keys(declared) } }),
           },
         ),
-      channelKind: (message) =>
-        declared !== undefined && Object.hasOwn(declared, message)
-          ? declared[message]?.kind
-          : undefined,
+      channelKind: (message) => {
+        const kind = messageKind(declared, message);
+        // An assignment's name is no tool the agent calls: a call so named is none of the channel's.
+        return kind === 'assignment' ? undefined : kind;
+      },
     });
     const descriptions = checked.jobs.map(describeJob);
     const operations = {

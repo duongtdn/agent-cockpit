@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { onTestFinished } from 'vitest';
 import { type ChannelServer, createChannelServer } from '../../src/channel-server/index.ts';
-import { HOUSE, type Told } from './channel-client.ts';
+import { HOUSE, recordingSinks, type Told } from './channel-client.ts';
 import type { HookReceiver } from './hooks/hook-receiver.ts';
 
 /**
@@ -95,12 +95,7 @@ export function channelOnReceiver(hooks: HookReceiver, root: string, name = 'hou
     declaration: HOUSE,
     serverInfo: { name, version: '0.0.0' },
     authenticate: (given) => (given === token ? 'the-launch' : undefined),
-    sinks: {
-      notice: (call) => told.push(['notice', call]),
-      requestOpened: (call) => told.push(['requestOpened', call]),
-      requestSettled: (settlement) => told.push(['requestSettled', settlement]),
-      callRefused: (refusal) => told.push(['callRefused', refusal]),
-    },
+    sinks: recordingSinks(told),
     reportFailure: () => {},
   });
   onTestFinished(() => server.close());

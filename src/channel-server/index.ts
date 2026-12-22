@@ -14,9 +14,13 @@ export {
   createChannelServer,
 } from './channel-server.js';
 export { declarationIssues } from './declaration-check.js';
-export { ChannelClosedError } from './open-requests.js';
+export { ChannelClosedError } from './held-calls.js';
 export type {
+  AssignOutcome,
+  CancelOutcome,
+  ChannelAssignment,
   ChannelCall,
+  ChannelPresence,
   ChannelRefusal,
   ChannelSettlement,
   ChannelSinks,

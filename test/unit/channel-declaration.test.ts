@@ -1,9 +1,9 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
-import { defineChannel, notice, request } from '../../src/channel/index.ts';
+import { assignment, defineChannel, notice, request } from '../../src/channel/index.ts';
 
 /**
- * The channel declaration: three functions that freeze what they are given
+ * The channel declaration: four functions that freeze what they are given
  * and carry its types. They check nothing at run time: a page that imports
  * the declaration never throws over it, and the check lives in the runtime.
  */
@@ -24,6 +24,15 @@ describe('the channel declaration', () => {
     const built = request({ description: 'Review.', input, output });
 
     expect(built).toEqual({ kind: 'request', description: 'Review.', input, output });
+    expect(Object.isFrozen(built)).toBe(true);
+    expect(built.input).toBe(input);
+    expect(built.output).toBe(output);
+  });
+
+  it('builds an assignment: frozen, its kind, its very schemas', () => {
+    const built = assignment({ description: 'Check.', input, output });
+
+    expect(built).toEqual({ kind: 'assignment', description: 'Check.', input, output });
     expect(Object.isFrozen(built)).toBe(true);
     expect(built.input).toBe(input);
     expect(built.output).toBe(output);
@@ -56,6 +65,32 @@ describe('the channel declaration', () => {
     expect(empty).toEqual({});
     expect(Object.isFrozen(empty)).toBe(true);
     expect(Object.keys(badName)).toEqual(['bad name']);
+  });
+
+  it('checks nothing of an assignment at run time: what the runtime refuses is built and frozen as given', () => {
+    const noDescription = assignment({ description: '', input, output });
+    const noSchema = assignment({ description: 'Check.', input, output: {} as never });
+
+    expect(noDescription).toEqual({ kind: 'assignment', description: '', input, output });
+    expect(Object.isFrozen(noDescription)).toBe(true);
+    expect(noSchema).toEqual({ kind: 'assignment', description: 'Check.', input, output: {} });
+    expect(Object.isFrozen(noSchema)).toBe(true);
+  });
+
+  it("carries an assignment's own types: its kind, the schemas given, an output that is no object", () => {
+    const grade = z.int();
+    const channel = defineChannel({
+      check: assignment({ description: 'Check.', input, output }),
+      grade: assignment({ description: 'Grade.', input: z.string(), output: grade }),
+    });
+
+    expectTypeOf(channel.check.kind).toEqualTypeOf<'assignment'>();
+    expectTypeOf(channel.check.input).toEqualTypeOf<typeof input>();
+    expectTypeOf(channel.check.output).toEqualTypeOf<typeof output>();
+    expectTypeOf(channel.grade.output).toEqualTypeOf<typeof grade>();
+
+    // @ts-expect-error An assignment has an output schema.
+    assignment({ description: 'Check.', input });
   });
 
   it("carries each message's own types", () => {

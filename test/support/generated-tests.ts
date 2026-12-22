@@ -40,6 +40,11 @@ export const GENERATED_TESTS = {
     variables: 'HISTORY_SEAM',
     freshSeeds: 4,
   },
+  assignmentLoop: {
+    file: 'test/unit/channel-assignment-interleavings.test.ts',
+    variables: 'ASSIGNMENT_LOOP',
+    freshSeeds: 8,
+  },
 } as const satisfies Record<string, GeneratedTest>;
 
 /** What one run of a generated test tries. */

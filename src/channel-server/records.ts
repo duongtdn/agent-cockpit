@@ -20,6 +20,12 @@ export interface ChannelCall {
   readonly since: string;
   /** The call's `_meta` as received (the agent's own id of the call among it); `{}` when none. */
   readonly meta: Readonly<Record<string, unknown>>;
+  /**
+   * The id of the assignment its connection held when the call was taken;
+   * none when it held none. The call names no assignment itself: this is the
+   * runtime's reading, by the moment of arrival.
+   */
+  readonly assignment?: string;
 }
 
 /** A call of a declared message whose input does not fit: answered as a tool error. */
@@ -55,6 +61,72 @@ export interface ChannelSettlement {
 }
 
 /**
+ * An assignment, as the runtime tells it: frozen to its deepest field, a new
+ * record at each change of state.
+ */
+export interface ChannelAssignment {
+  /** Its id, a random UUID: what the agent names when it returns it, and `cancel` takes. */
+  readonly id: string;
+  /** The connection it was handed to, as `authenticate` gave it. */
+  readonly connection: string;
+  /** Its name in the declaration; the agent reads it as the assignment's `kind`. */
+  readonly message: string;
+  /** The input as the assignment's schema gave it: what the agent is sent. */
+  readonly input: unknown;
+  /**
+   * `queued` in line behind the work its connection is on; `taken` by the
+   * agent; then `done` (its result returned), `failed` (the agent said it
+   * cannot be done), `cancelled` (by the app) or `lost` (its connection
+   * closed, left the loop, or was silent past the limit).
+   */
+  readonly state: 'queued' | 'taken' | 'done' | 'failed' | 'cancelled' | 'lost';
+  /** When it was handed, ISO 8601. */
+  readonly since: string;
+  /** When the agent took it; none for one that never was. */
+  readonly takenAt?: string;
+  /** When it was settled. */
+  readonly settledAt?: string;
+  /** For `done`: the result, as the output schema gave it. */
+  readonly output?: unknown;
+  /** For `failed`: the agent's reason. */
+  readonly reason?: string;
+}
+
+/** A connection's place in the assignment loop, read from its calls alone. */
+export interface ChannelPresence {
+  readonly connection: string;
+  /**
+   * `waiting` while its waiting call is open; `working` while it holds an
+   * assignment (one cancelled that its agent was not told of yet included)
+   * or the grace after one runs; else `absent`.
+   */
+  readonly state: 'waiting' | 'working' | 'absent';
+  /** When this state began, ISO 8601. */
+  readonly since: string;
+  /** While `working`: when its last call came; none while a request of its is open. */
+  readonly silentSince?: string;
+  /** While `waiting`: the waiting call's `_meta` as received, `{}` when none. */
+  readonly meta?: Readonly<Record<string, unknown>>;
+}
+
+/** What came of handing an assignment: it, `taken` or `queued`, or why it was refused. */
+export type AssignOutcome =
+  | { readonly assignment: ChannelAssignment }
+  | { readonly refused: 'unknown-kind' }
+  | { readonly refused: 'invalid-input'; readonly issues: readonly Issue[] }
+  | { readonly refused: 'no-agent' }
+  | { readonly refused: 'line-full'; readonly limit: number };
+
+/** What came of cancelling an assignment: it, `cancelled`, or why it was refused. */
+export type CancelOutcome =
+  | { readonly cancelled: ChannelAssignment }
+  | { readonly refused: 'unknown-id' }
+  | {
+      readonly refused: 'already-settled';
+      readonly state: 'done' | 'failed' | 'cancelled' | 'lost';
+    };
+
+/**
  * What the runtime tells of what it learns, each fact once, synchronously,
  * in the step that makes it. What a sink throws goes to `reportFailure` and
  * changes nothing the agent reads.
@@ -68,4 +140,16 @@ export interface ChannelSinks {
   requestSettled(settlement: ChannelSettlement): void;
   /** A call refused for an input that does not fit. */
   callRefused(refusal: ChannelRefusal): void;
+  /** An assignment handed while its connection is on other work: in line. */
+  assignmentQueued(assignment: ChannelAssignment): void;
+  /** An assignment taken by the agent: written as its waiting call's result. */
+  assignmentTaken(assignment: ChannelAssignment): void;
+  /** An assignment settled; always after its `assignmentQueued` or `assignmentTaken`. */
+  assignmentSettled(assignment: ChannelAssignment): void;
+  /**
+   * A connection's presence changed: its state, since when it is silent, or
+   * its waiting call's `_meta`. Told once per step, after the assignment
+   * that changed it.
+   */
+  presenceChanged(presence: ChannelPresence): void;
 }

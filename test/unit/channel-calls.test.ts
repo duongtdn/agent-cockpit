@@ -9,6 +9,7 @@ import {
   gate,
   PROGRESS_INTERVAL_MS,
   progressEvent,
+  QUEST,
   readEvents,
   resultEvent,
   rpc,
@@ -63,18 +64,35 @@ describe('a call before its stream', () => {
     expect(told).toEqual([]);
   });
 
-  it.each(['nope', 'toString', '__proto__', 'constructor'])(
-    'refuses a tool no message of its own names: %s',
-    async (name) => {
-      const { base, told } = await serveChannel();
+  it.each([
+    'nope',
+    'toString',
+    '__proto__',
+    'constructor',
+    'next_assignment',
+    'fail_assignment',
+    'return_check',
+  ])('refuses a tool no message of its own names: %s', async (name) => {
+    const { base, told } = await serveChannel();
 
-      expect(await rpcJson(base, toolCall(1, name, {}))).toEqual({
-        status: 200,
-        body: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: `Unknown tool: ${name}` } },
-      });
-      expect(told).toEqual([]);
-    },
-  );
+    expect(await rpcJson(base, toolCall(1, name, {}))).toEqual({
+      status: 200,
+      body: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: `Unknown tool: ${name}` } },
+    });
+    expect(told).toEqual([]);
+  });
+});
+
+describe('a call of an assignment’s own name', () => {
+  it('is refused as an unknown tool: an assignment has no tool at its name', async () => {
+    const { base, told } = await serveChannel({ declaration: QUEST });
+
+    expect(await rpcJson(base, toolCall(1, 'check', { code: 'x' }))).toEqual({
+      status: 200,
+      body: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'Unknown tool: check' } },
+    });
+    expect(told).toEqual([]);
+  });
 });
 
 describe('a notice', () => {

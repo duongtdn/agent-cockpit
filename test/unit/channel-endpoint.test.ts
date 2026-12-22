@@ -4,6 +4,7 @@ import {
   connectionOf,
   gate,
   post,
+  QUEST,
   rawRequest,
   rpc,
   rpcJson,
@@ -238,6 +239,29 @@ describe("the channel's endpoint", () => {
         protocolVersion: '2025-11-25',
         capabilities: { tools: {} },
         serverInfo: { name: 'house', version: '0.0.0' },
+      },
+    });
+  });
+
+  it('tells a declaration with an assignment’s loop in the instructions of initialize, and nothing else new', async () => {
+    const { base } = await serveChannel({ declaration: QUEST });
+
+    const { body } = await rpcJson(base, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'x' } },
+    });
+
+    expect(body).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        protocolVersion: '2025-11-25',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'house', version: '0.0.0' },
+        instructions:
+          "This server hands you work as assignments. Call next_assignment and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with return_<kind>, or call fail_assignment with a reason if it cannot be done, each time giving the assignment's id. Then call next_assignment again, every time, until the person tells you to stop. You hold one assignment at a time.",
       },
     });
   });

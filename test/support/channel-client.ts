@@ -7,10 +7,11 @@ import {
 } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
-import { defineChannel, notice, request } from '../../src/channel/index.ts';
+import { assignment, defineChannel, notice, request } from '../../src/channel/index.ts';
 import {
   type ChannelServer,
   type ChannelServerOptions,
+  type ChannelSinks,
   createChannelServer,
 } from '../../src/channel-server/index.ts';
 import { PATIENCE } from './patience.ts';
@@ -53,14 +54,52 @@ export const HOUSE = defineChannel({
   }),
 });
 
+/**
+ * A declaration with assignments, which the loop's tests serve: a notice, a
+ * request, and two kinds of assignment. The defaults tell the value as a
+ * schema gave it from the value as sent; `grade`'s output is no object.
+ */
+export const QUEST = defineChannel({
+  say: notice({
+    description: 'Say something to the person.',
+    input: z.object({ text: z.string() }),
+  }),
+  ask: request({
+    description: 'Ask the person a question.',
+    input: z.object({ question: z.string() }),
+    output: z.object({ answer: z.string() }),
+  }),
+  check: assignment({
+    description: 'Check a piece of code.',
+    input: z.object({ code: z.string(), strict: z.boolean().default(false) }),
+    output: z.object({ passed: z.boolean(), notes: z.string().default('') }),
+  }),
+  grade: assignment({
+    description: 'Grade an answer from 0 to 10.',
+    input: z.object({ answer: z.string() }),
+    output: z.int().min(0).max(10),
+  }),
+});
+
 /** A UUID as `randomUUID` writes it (version 4). */
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** One sink call: the sink's name and the record it was told. */
-export type Told = [
-  sink: 'notice' | 'requestOpened' | 'requestSettled' | 'callRefused',
-  record: unknown,
-];
+export type Told = [sink: keyof ChannelSinks, record: unknown];
+
+/** Sinks that record each call in a list, in order. */
+export function recordingSinks(told: Told[]): ChannelSinks {
+  return {
+    notice: (call) => told.push(['notice', call]),
+    requestOpened: (call) => told.push(['requestOpened', call]),
+    requestSettled: (settlement) => told.push(['requestSettled', settlement]),
+    callRefused: (refusal) => told.push(['callRefused', refusal]),
+    assignmentQueued: (assignment) => told.push(['assignmentQueued', assignment]),
+    assignmentTaken: (assignment) => told.push(['assignmentTaken', assignment]),
+    assignmentSettled: (assignment) => told.push(['assignmentSettled', assignment]),
+    presenceChanged: (presence) => told.push(['presenceChanged', presence]),
+  };
+}
 
 /** The records one sink was told, in order: each a call, a refusal or a settlement, all with an `id` but refusals. */
 export function toldOf<Fact = { id: string }>(told: readonly Told[], sink: Told[0]): Fact[] {
@@ -105,12 +144,7 @@ export async function serveChannel(
       authenticated.push(token);
       return connectionOf(token);
     },
-    sinks: {
-      notice: (call) => told.push(['notice', call]),
-      requestOpened: (call) => told.push(['requestOpened', call]),
-      requestSettled: (settlement) => told.push(['requestSettled', settlement]),
-      callRefused: (refusal) => told.push(['callRefused', refusal]),
-    },
+    sinks: recordingSinks(told),
     reportFailure: (cause) => failures.push(cause),
     clock: () => new Date(CLOCK_START + 1000 * readings++),
     progressIntervalMs: PROGRESS_INTERVAL_MS,
@@ -302,6 +336,11 @@ export function resultEvent(id: string | number, result: unknown) {
 /** A text result, as the agent reads it. */
 export function textResult(text: string) {
   return { content: [{ type: 'text', text }] };
+}
+
+/** A tool error, as the agent reads it. */
+export function toolError(text: string) {
+  return { isError: true, content: [{ type: 'text', text }] };
 }
 
 /** A point a step is held at until the test releases it. */

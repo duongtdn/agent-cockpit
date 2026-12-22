@@ -119,11 +119,13 @@ in all of `src/` (`session-host/pty.ts`; no static or type import);
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
   `pnpm test:e2e` (both after a build).
 - `pnpm test:interleavings` (`ci/fresh-seeds.ts`) — the generated tests (the
-  interleavings, and the seam between history and the live stream) on fresh
-  random seeds, 24 and 4 of them, 4000 sequences each: about a minute.
-  Required, and green, when code of a session's lifecycle or of its activity
-  changes; never a gate. It prints every failing seed with the command that
-  replays it, and keeps what came of each seed in
+  interleavings of a session, the seam between history and the live stream,
+  and the interleavings of the channel's assignment loop) on fresh random
+  seeds, 24, 4 and 8 of them, 4000 sequences each: about a minute.
+  Required, and green, when code of a session's lifecycle, of its activity
+  or of the assignment loop (`src/channel-server/`) changes; never a gate.
+  It prints every failing seed with the command that replays it, and keeps
+  what came of each seed in
   `test-results/fresh-seeds.json`. The gates run the same tests on one fixed
   seed, 2000 sequences each (`test/support/generated-tests.ts`), so the same
   code gives the same result. A defect a seed finds is kept as a named unit
@@ -842,7 +844,9 @@ whose assertion is made at its owning level is not written.
   test only for what the owner cannot show; the same assertion is not
   repeated up the levels. New lifecycle events of a session join the
   generated test of interleavings (`test/unit/session-interleavings.test.ts`,
-  its one list of commands). A generated test runs through `checkGenerated`,
+  its one list of commands). What can happen to the channel's
+  assignment loop (a call of the agent's, a move of the app's, a timer)
+  joins its own (`test/unit/channel-assignment-interleavings.test.ts`). A generated test runs through `checkGenerated`,
   never `fc.assert`.
 - **A test waits for the effect it needs, never for a time.** Every bound a
   test waits under comes from `test/support/patience.ts` (`PATIENCE`),

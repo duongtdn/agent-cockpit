@@ -1,11 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Channel, ChannelMessage } from '../channel/index.js';
+import { z } from 'zod';
+import type { Channel, Notice, Request } from '../channel/index.js';
+import { type LoopTool, loopToolOf } from '../shared/channel-shape.js';
 import { issuesOf } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
+import {
+  type AssignmentLimits,
+  Assignments,
+  type Checked,
+  type EndingCall,
+} from './assignments.js';
 import { readBodyWithin } from './body.js';
 import { checkedDeclaration, type Tool } from './declaration-check.js';
 import { type EventStream, openEventStream } from './event-stream.js';
+import { type AcceptedArrival, type Arrival, HeldCalls } from './held-calls.js';
 import {
   classify,
   isJsonRpcId,
@@ -14,8 +23,17 @@ import {
   rpcError,
   rpcResult,
 } from './json-rpc.js';
-import { type AcceptedArrival, type Arrival, OpenRequests, type Schema } from './open-requests.js';
-import type { ChannelCall, ChannelRefusal, ChannelSinks } from './records.js';
+import { OpenRequests, type Schema } from './open-requests.js';
+import type {
+  AssignOutcome,
+  CancelOutcome,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelRefusal,
+  ChannelSinks,
+} from './records.js';
+import { misfitError, type ToolResult, textResult } from './tool-results.js';
 
 /** The protocol versions the runtime speaks, oldest first: the ones the tested agents ask for. */
 const PROTOCOL_VERSIONS = ['2025-11-25'] as const;
@@ -25,6 +43,22 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
 /** How often a request's progress is sent by default: a keep-alive the agent's client resets its idle limit on. */
 const PROGRESS_INTERVAL_MS = 15_000;
+
+/**
+ * The loop's limits by default: a line long enough for an app that hands
+ * work in bursts; a grace that covers the model's turn from a result to its
+ * next waiting call; a silence no agent at work keeps, since each call of
+ * its ends it.
+ */
+const ASSIGNMENT_LIMITS: AssignmentLimits = {
+  lineLimit: 16,
+  graceMs: 30_000,
+  silenceLimitMs: 3_600_000,
+};
+
+/** The loop's own arguments, checked as a message's input is: the id a result or a failure names, a failure's reason. */
+const ASSIGNMENT_ID = z.string();
+const FAILURE_REASON = z.string().min(1);
 
 /** A call whose input fits, as its id is asked for: where it came from and what it sent beside its arguments. */
 export interface ChannelCallOrigin {
@@ -67,9 +101,18 @@ export interface ChannelServerOptions {
    * request by id.
    */
   readonly idOf?: ((call: ChannelCallOrigin) => string) | undefined;
+  /**
+   * The assignment loop's limits, each taken as given: `lineLimit`, how
+   * many assignments wait behind the one a connection works on (16 by
+   * default; 0 queues nothing); `graceMs`, how long after its work ended a
+   * connection still counts as working (30 s); `silenceLimitMs`, how long a
+   * connection that holds an assignment may make no call before the
+   * assignment is lost (an hour).
+   */
+  readonly assignments?: Partial<AssignmentLimits> | undefined;
 }
 
-/** The channel's runtime: its endpoint and its requests. */
+/** The channel's runtime: its endpoint, its requests and its assignments. */
 export interface ChannelServer {
   /**
    * Serves one HTTP request of an agent's MCP client, whatever its path:
@@ -101,18 +144,68 @@ export interface ChannelServer {
   /** The open requests' calls, in the order they opened. */
   pending(): readonly ChannelCall[];
   /**
+   * Hands an assignment to a connection.
+   *
+   * @param connection - The connection, as `authenticate` gives it.
+   * @param message - The assignment's name in the declaration.
+   * @param input - What the agent is sent, checked against the assignment's input schema.
+   * @returns The assignment, `taken` by the agent that waits or `queued`
+   * behind the work it is on; or why it was refused, checked in this order:
+   * `unknown-kind`, `invalid-input` with `issues`, `no-agent` (no agent of
+   * the connection is in the loop), `line-full` with `limit`.
+   * @throws What the input check throws; `ChannelClosedError` once closed.
+   */
+  assign(connection: string, message: string, input: unknown): Promise<AssignOutcome>;
+  /**
+   * Cancels an assignment. One queued leaves the line; one taken is settled
+   * at once, each request made within it answered with the cancellation,
+   * and the agent told at its next call.
+   *
+   * @param id - The assignment's id.
+   * @returns The assignment, `cancelled`; or `already-settled` with its
+   * `state`; or `unknown-id`.
+   * @throws `ChannelClosedError` once closed.
+   */
+  cancel(id: string): CancelOutcome;
+  /**
+   * Reads a connection's place in the assignment loop.
+   *
+   * @param connection - The connection.
+   * @returns Its presence; `absent` since now for one never seen in the loop.
+   */
+  presence(connection: string): ChannelPresence;
+  /**
+   * Lists the open assignments: connection by connection in the order
+   * their loops began, each connection's taken one, then its line in order.
+   */
+  assignments(): readonly ChannelAssignment[];
+  /**
+   * Holds an assignment this runtime never knew, open in an earlier process
+   * of the app, as settled `lost`: a cancel of its id is refused
+   * `already-settled` with `state: 'lost'`. No sink is told: the caller
+   * tells it.
+   *
+   * @param id - The assignment's id.
+   * @returns `false`, holding nothing, when an assignment of that id is
+   * open or was settled here.
+   */
+  assignmentLost(id: string): boolean;
+  /**
    * Closes a connection, as its client may no longer call: each of its open
    * requests settled `cancelled`, each told, its stream ended with no
-   * result; each of its calls still arriving dropped at its check. It keeps
-   * nothing of the connection after: `authenticate` refuses its later
-   * requests. Closing one with nothing open does nothing.
+   * result; its waiting call let go; the assignment it holds, then each in
+   * its line, settled `lost`, each told; then its presence `absent`, told
+   * if it was not; each of its calls still arriving dropped at its check.
+   * It keeps nothing of the connection after: `authenticate` refuses its
+   * later requests. Closing one with nothing open does nothing.
    *
    * @param connection - The connection, as `authenticate` gave it.
    */
   closeConnection(connection: string): void;
   /**
    * Closes the runtime: every open stream ended with no event, nobody told;
-   * from then on requests are answered 503 and answers refused. Idempotent.
+   * from then on requests are answered 503, and answers, assignments and
+   * cancellations refused. Idempotent.
    */
   close(): void;
 }
@@ -127,47 +220,108 @@ export interface ChannelServer {
  * declaration, each path starting at the message's name.
  */
 export function createChannelServer(options: ChannelServerOptions): ChannelServer {
-  const { channel, tools } = checkedDeclaration(options.declaration);
+  const { channel, tools, instructions } = checkedDeclaration(options.declaration);
   const clock = options.clock ?? (() => new Date());
   const sinks = reportingSinks(options.sinks, options.reportFailure);
+  const held = new HeldCalls({
+    progressIntervalMs: options.progressIntervalMs ?? PROGRESS_INTERVAL_MS,
+  });
   const requests = new OpenRequests({
     clock,
-    progressIntervalMs: options.progressIntervalMs ?? PROGRESS_INTERVAL_MS,
+    held,
+    told: {
+      // The sink first: the presence a request changes is told after the request.
+      requestOpened: (call) => {
+        sinks.requestOpened(call);
+        assignments.requestOpened(call.connection);
+      },
+      requestSettled: (settlement) => {
+        sinks.requestSettled(settlement);
+        assignments.requestSettled(settlement.connection);
+      },
+    },
+  });
+  const assignments: Assignments = new Assignments({
+    channel,
+    clock,
+    limits: { ...ASSIGNMENT_LIMITS, ...definedOf(options.assignments) },
+    held,
+    requests,
     told: sinks,
   });
   const idOf = options.idOf ?? (() => randomUUID());
-  const endpoint = new Endpoint({ ...options, channel, tools, clock, sinks, requests, idOf });
+  const endpoint = new Endpoint({
+    serverInfo: options.serverInfo,
+    authenticate: options.authenticate,
+    reportFailure: options.reportFailure,
+    channel,
+    tools,
+    instructions,
+    clock,
+    sinks,
+    held,
+    requests,
+    assignments,
+    idOf,
+  });
   return {
     handle: (request, response) => endpoint.handle(request, response),
     respond: (id, output) => requests.respond(id, output),
     lost: (id) => requests.lost(id),
     pending: () => requests.pending(),
-    closeConnection: (connection) => requests.closeConnection(connection),
-    close: () => requests.close(),
+    assign: (connection, message, input) => assignments.assign(connection, message, input),
+    cancel: (id) => assignments.cancel(id),
+    presence: (connection) => assignments.presence(connection),
+    assignments: () => assignments.assignments(),
+    assignmentLost: (id) => assignments.assignmentLost(id),
+    closeConnection: (connection) => assignments.closeConnection(connection),
+    close: () => {
+      held.close();
+      requests.close();
+      assignments.close();
+    },
   };
 }
 
 interface EndpointContext {
   readonly channel: Channel;
   readonly tools: readonly Tool[];
+  /** What `initialize` tells the agent of the assignment loop; none without an assignment. */
+  readonly instructions: string | undefined;
   readonly serverInfo: ChannelServerOptions['serverInfo'];
   readonly authenticate: ChannelServerOptions['authenticate'];
   readonly reportFailure: ChannelServerOptions['reportFailure'];
   readonly clock: () => Date;
   readonly sinks: ChannelSinks;
+  readonly held: HeldCalls;
   readonly requests: OpenRequests;
+  readonly assignments: Assignments;
   readonly idOf: (call: ChannelCallOrigin) => string;
 }
 
-/** A call of a declared message, its id and connection known. */
-interface DeclaredCall {
+/** A call of a tool of the server, its id and connection known. */
+interface ToolCall {
   readonly name: string;
-  readonly message: ChannelMessage;
   readonly connection: string;
   readonly rpcId: JsonRpcId;
-  readonly args: unknown;
+  readonly args: Record<string, unknown>;
   readonly meta: Readonly<Record<string, unknown>>;
 }
+
+/** A message the agent calls: an assignment's name is no tool. */
+type CalledMessage = Notice | Request;
+
+/** What a call asks for, its arguments checked: by the message's schema, or as the loop's tool takes them. */
+type CheckedCall =
+  | { readonly tool: 'message'; readonly message: CalledMessage; readonly input: Checked }
+  | { readonly tool: 'next' }
+  | {
+      readonly tool: 'return';
+      readonly message: string;
+      readonly assignment: Checked;
+      readonly result: Checked;
+    }
+  | { readonly tool: 'fail'; readonly assignment: Checked; readonly reason: Checked };
 
 class Endpoint {
   readonly #context: EndpointContext;
@@ -177,11 +331,11 @@ class Endpoint {
   }
 
   handle(request: IncomingMessage, response: ServerResponse): void {
-    if (this.#context.requests.closed) {
+    if (this.#context.held.closed) {
       answer(response, 503);
       return;
     }
-    const arrival = this.#context.requests.accept();
+    const arrival = this.#context.held.accept();
     this.#serve(request, response, arrival)
       .catch((cause: unknown) => {
         this.#context.reportFailure(cause);
@@ -214,7 +368,7 @@ class Endpoint {
       case 'notification':
         if (message.method === 'notifications/cancelled') {
           const requestId = (message.params as { requestId?: unknown } | undefined)?.requestId;
-          if (isJsonRpcId(requestId)) this.#context.requests.cancel(connection, requestId, arrival);
+          if (isJsonRpcId(requestId)) this.#context.held.cancel(connection, requestId, arrival);
         }
         return answer(response, 202);
       case 'request':
@@ -276,6 +430,9 @@ class Endpoint {
             name: this.#context.serverInfo.name,
             version: this.#context.serverInfo.version,
           },
+          ...(this.#context.instructions === undefined
+            ? {}
+            : { instructions: this.#context.instructions }),
         });
       case 'ping':
         return rpcResult(id, {});
@@ -304,7 +461,8 @@ class Endpoint {
     if (!isObject(args) || !isObject(meta)) {
       return writeJson(response, 200, rpcError(rpcId, RPC_ERROR.invalidParams));
     }
-    if (!Object.hasOwn(this.#context.channel, name)) {
+    const called = this.#toolOf(name);
+    if (called === undefined) {
       return writeJson(
         response,
         200,
@@ -313,60 +471,120 @@ class Endpoint {
     }
     const arriving = arrival.call(connection, rpcId);
     const stream = openEventStream(response);
-    const call: DeclaredCall = {
-      name,
-      message: this.#context.channel[name] as ChannelMessage,
-      connection,
-      rpcId,
-      args,
-      meta: deepFrozen(meta),
-    };
-    let parsed: Awaited<ReturnType<Schema['safeParseAsync']>> | undefined;
+    const call: ToolCall = { name, connection, rpcId, args, meta: deepFrozen(meta) };
+    let checked: CheckedCall | undefined;
     try {
-      parsed = await (call.message.input as unknown as Schema).safeParseAsync(args);
+      checked = await this.#checked(called, args);
     } catch (cause) {
       // The app's refinement failed: its bug, not the agent's mistake.
       this.#context.reportFailure(cause);
     }
     // One synchronous step from here: what the agent let go meanwhile is dropped.
     try {
-      if (arriving.dropped || stream.gone || this.#context.requests.closed) return stream.end();
-      if (parsed === undefined) {
+      if (arriving.dropped || stream.gone || this.#context.held.closed) return stream.end();
+      if (checked === undefined) {
         stream.send(rpcError(rpcId, RPC_ERROR.internal));
         return stream.end();
       }
-      if (!parsed.success) return this.#refuse(call, stream, issuesOf(parsed.error.issues));
-      this.#take(call, stream, parsed.data);
+      const result = this.#context.assignments.step(() =>
+        this.#answerTo(call, stream, checked as CheckedCall),
+      );
+      if (result === undefined) return;
+      stream.send(rpcResult(rpcId, result));
+      stream.end();
     } finally {
       arriving.leave();
     }
   }
 
-  #refuse(call: DeclaredCall, stream: EventStream, issues: ChannelRefusal['issues']): void {
+  /** What a tool's name calls: a notice or a request of the declaration, or a tool of the loop; nothing for any other name. */
+  #toolOf(name: string): LoopTool | CalledMessage | undefined {
+    const { channel } = this.#context;
+    const loopTool = loopToolOf(channel, name);
+    if (loopTool !== undefined) return loopTool;
+    const message = Object.hasOwn(channel, name) ? channel[name] : undefined;
+    // An assignment's own name is no tool: the agent returns it through its result tool.
+    return message === undefined || message.kind === 'assignment' ? undefined : message;
+  }
+
+  /** Checks a call's arguments, before its step; what a schema's own check throws is thrown. */
+  async #checked(
+    called: LoopTool | CalledMessage,
+    args: Record<string, unknown>,
+  ): Promise<CheckedCall> {
+    if ('kind' in called) {
+      const input = await (called.input as unknown as Schema).safeParseAsync(args);
+      return { tool: 'message', message: called, input };
+    }
+    if (called.tool === 'next') return called;
+    const assignment = await ASSIGNMENT_ID.safeParseAsync(args.assignment);
+    if (called.tool === 'fail') {
+      return { tool: 'fail', assignment, reason: await FAILURE_REASON.safeParseAsync(args.reason) };
+    }
+    const { output } = this.#context.channel[called.message] as { output: unknown };
+    const result = await (output as Schema).safeParseAsync(args.result);
+    return { tool: 'return', message: called.message, assignment, result };
+  }
+
+  /**
+   * A call's step, within one step of the loop: what the connection was to
+   * be told of the assignment it held comes before anything the call asked
+   * for.
+   *
+   * @returns The call's result; nothing when the call is held open.
+   */
+  #answerTo(call: ToolCall, stream: EventStream, checked: CheckedCall): ToolResult | undefined {
+    const { assignments } = this.#context;
+    const { connection, rpcId, meta } = call;
+    const news = assignments.called(connection);
+    if (news !== undefined) return news;
+    switch (checked.tool) {
+      case 'next':
+        return assignments.next({
+          connection,
+          rpcId,
+          meta,
+          progressToken: progressTokenOf(meta),
+          stream,
+        });
+      case 'return':
+        return assignments.returned(endingOf(call, checked), checked.message, checked.result);
+      case 'fail':
+        return assignments.failed(endingOf(call, checked), checked.reason);
+      case 'message':
+        return checked.input.success
+          ? this.#take(call, checked.message, stream, checked.input.data)
+          : this.#refuse(call, checked.message, issuesOf(checked.input.error.issues));
+    }
+  }
+
+  #refuse(call: ToolCall, message: CalledMessage, issues: ChannelRefusal['issues']): ToolResult {
     const refusal: ChannelRefusal = deepFrozen({
       connection: call.connection,
       message: call.name,
-      kind: call.message.kind,
+      kind: message.kind,
       arguments: call.args,
       issues,
       at: this.#context.clock().toISOString(),
       meta: call.meta,
     });
     this.#context.sinks.callRefused(refusal);
-    const lines = issues.map(
-      ({ path, message }) => `- ${path.length === 0 ? 'input' : path.join('.')}: ${message}`,
-    );
-    stream.send(
-      rpcResult(call.rpcId, {
-        isError: true,
-        content: [{ type: 'text', text: ['The input does not fit:', ...lines].join('\n') }],
-      }),
-    );
-    stream.end();
+    return misfitError(issues);
   }
 
-  /** A call whose input fits: a notice delivered, a request opened. */
-  #take(call: DeclaredCall, stream: EventStream, input: unknown): void {
+  /**
+   * A call whose input fits: a notice delivered, a request opened.
+   *
+   * @returns A notice's result; nothing for a request, held open.
+   */
+  #take(
+    call: ToolCall,
+    message: CalledMessage,
+    stream: EventStream,
+    input: unknown,
+  ): ToolResult | undefined {
+    // The call names no assignment: it is read as made within the one its connection holds now.
+    const assignment = this.#context.assignments.heldBy(call.connection);
     const record: ChannelCall = deepFrozen({
       id: this.#context.idOf({
         connection: call.connection,
@@ -375,29 +593,47 @@ class Endpoint {
       }),
       connection: call.connection,
       message: call.name,
-      kind: call.message.kind,
+      kind: message.kind,
       input,
       arguments: call.args,
       since: this.#context.clock().toISOString(),
       meta: call.meta,
+      ...(assignment === undefined ? {} : { assignment }),
     });
-    if (call.message.kind === 'notice') {
+    if (message.kind === 'notice') {
       this.#context.sinks.notice(record);
-      stream.send(
-        rpcResult(call.rpcId, { content: [{ type: 'text', text: 'Delivered to the app.' }] }),
-      );
-      stream.end();
-      return;
+      return textResult('Delivered to the app.');
     }
-    const progressToken = call.meta.progressToken;
     this.#context.requests.open({
       call: record,
       rpcId: call.rpcId,
-      output: call.message.output as unknown as Schema,
-      progressToken: isJsonRpcId(progressToken) ? progressToken : undefined,
+      output: message.output as unknown as Schema,
+      progressToken: progressTokenOf(call.meta),
       stream,
     });
+    return undefined;
   }
+}
+
+/** What a result's or a failure's call named: the argument as received, and as checked. */
+function endingOf(call: ToolCall, checked: { readonly assignment: Checked }): EndingCall {
+  return {
+    connection: call.connection,
+    given: call.args.assignment,
+    assignment: checked.assignment,
+  };
+}
+
+/** A call's own progress token, when its `_meta` carries one. */
+function progressTokenOf(meta: Readonly<Record<string, unknown>>): JsonRpcId | undefined {
+  return isJsonRpcId(meta.progressToken) ? meta.progressToken : undefined;
+}
+
+/** The limits given, without those left undefined: a default is never overwritten by nothing. */
+function definedOf(limits: Partial<AssignmentLimits> | undefined): Partial<AssignmentLimits> {
+  return Object.fromEntries(
+    Object.entries(limits ?? {}).filter(([, value]) => value !== undefined),
+  );
 }
 
 /** The sinks, each throw given to `reportFailure`: following has no effect on the agent. */
@@ -419,6 +655,10 @@ function reportingSinks(
     requestOpened: tell((call) => sinks.requestOpened(call)),
     requestSettled: tell((settlement) => sinks.requestSettled(settlement)),
     callRefused: tell((refusal) => sinks.callRefused(refusal)),
+    assignmentQueued: tell((assignment) => sinks.assignmentQueued(assignment)),
+    assignmentTaken: tell((assignment) => sinks.assignmentTaken(assignment)),
+    assignmentSettled: tell((assignment) => sinks.assignmentSettled(assignment)),
+    presenceChanged: tell((presence) => sinks.presenceChanged(presence)),
   };
 }
 

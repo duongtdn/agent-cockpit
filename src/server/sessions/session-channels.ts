@@ -159,6 +159,11 @@ class CoreChannel implements SessionChannels {
       requestOpened: (call) => this.#opened(call),
       requestSettled: (settlement) => this.#settledBy(settlement),
       callRefused: (refusal) => this.#refused(refusal),
+      // The assignment loop reaches no session yet: nothing follows these.
+      assignmentQueued: () => {},
+      assignmentTaken: () => {},
+      assignmentSettled: () => {},
+      presenceChanged: () => {},
     };
     this.#runtime = createChannelServer({
       declaration: options.declaration,

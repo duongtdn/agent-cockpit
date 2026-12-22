@@ -30,12 +30,28 @@ export interface Request<
   readonly output: Output;
 }
 
-/** A message of a channel: a {@link Notice} or a {@link Request}. */
-export type ChannelMessage = Notice | Request;
+/**
+ * An assignment: work the app hands the agent, and the agent returns. The
+ * agent waits for one on a tool of the cockpit's, is sent what fits `input`,
+ * and returns through a tool of this assignment's own whose result fits
+ * `output`.
+ */
+export interface Assignment<Input extends $ZodType = $ZodType, Output extends $ZodType = $ZodType> {
+  readonly kind: 'assignment';
+  /** What the work is, as the agent reads it in the tool it returns the result with. */
+  readonly description: string;
+  /** The schema of what the app sends: any zod schema. */
+  readonly input: Input;
+  /** The schema of what the agent returns: any zod schema JSON Schema can describe. */
+  readonly output: Output;
+}
+
+/** A message of a channel: a {@link Notice}, a {@link Request} or an {@link Assignment}. */
+export type ChannelMessage = Notice | Request | Assignment;
 
 /**
- * A channel: its messages by name, each name the tool the agent calls. Its
- * type keeps each message's own schemas.
+ * A channel: its messages by name. Its type keeps each message's own
+ * schemas.
  */
 export type Channel<
   Messages extends Record<string, ChannelMessage> = Record<string, ChannelMessage>,
@@ -79,13 +95,36 @@ export function request<Input extends $ZodObject, Output extends $ZodType>(messa
 }
 
 /**
- * Declares a channel: the messages an agent and the app exchange, each by
- * the name of its tool. The app imports the declaration from its server and
- * its pages alike. Nothing is checked here: the cockpit checks it when it
- * starts.
+ * Declares an assignment. Nothing is checked here: the cockpit checks the
+ * whole declaration when it starts, so that a page importing it never
+ * throws.
  *
- * @param messages - Each message by name, built by {@link notice} or
- * {@link request}.
+ * @param message - `description`, what the work is; `input`, a zod schema of
+ * what the app sends; `output`, a zod schema of what the agent returns.
+ * @returns The assignment, frozen, holding the very schemas given.
+ */
+export function assignment<Input extends $ZodType, Output extends $ZodType>(message: {
+  readonly description: string;
+  readonly input: Input;
+  readonly output: Output;
+}): Assignment<Input, Output> {
+  return Object.freeze({
+    kind: 'assignment',
+    description: message.description,
+    input: message.input,
+    output: message.output,
+  });
+}
+
+/**
+ * Declares a channel: the messages an agent and the app exchange, each by
+ * its name: a notice's and a request's the tool the agent calls, an
+ * assignment's the kind of work the app hands. The app imports the
+ * declaration from its server and its pages alike. Nothing is checked here:
+ * the cockpit checks it when it starts.
+ *
+ * @param messages - Each message by name, built by {@link notice},
+ * {@link request} or {@link assignment}.
  * @returns The channel: a frozen copy of `messages`, so that a later change
  * to the object given changes no tool served.
  */

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineChannel, request } from '../../src/channel/index.ts';
 import type { EventStream } from '../../src/channel-server/event-stream.ts';
+import { HeldCalls } from '../../src/channel-server/held-calls.ts';
 import { type ChannelCall, ChannelClosedError } from '../../src/channel-server/index.ts';
 import { OpenRequests } from '../../src/channel-server/open-requests.ts';
 import { CockpitError, type CockpitErrorCode } from '../../src/shared/cockpit-error.ts';
@@ -11,6 +12,7 @@ import {
   END,
   gate,
   readEvents,
+  recordingSinks,
   resultEvent,
   rpc,
   type ServedChannel,
@@ -216,6 +218,9 @@ describe('answering a request', () => {
     expect(error).toBeInstanceOf(ChannelClosedError);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).name).toBe('ChannelClosedError');
+    expect((error as Error).message).toBe(
+      `The channel was closed before the answer to the request ${id}.`,
+    );
     expect(error).not.toHaveProperty('code');
   });
 
@@ -292,8 +297,7 @@ describe('answering a request', () => {
     const told: unknown[] = [];
     const served = await serveChannel({
       sinks: {
-        notice: () => {},
-        callRefused: () => {},
+        ...recordingSinks([]),
         requestOpened: (call) => {
           told.push(['requestOpened', call]);
           void respond(call.id, { approved: true });
@@ -369,7 +373,7 @@ describe('the settled requests remembered', () => {
   it('are the 1,000 most recent, whatever their connection', async () => {
     const requests = new OpenRequests({
       clock: () => new Date(0),
-      progressIntervalMs: 1000,
+      held: new HeldCalls({ progressIntervalMs: 1000 }),
       told: { requestOpened: () => {}, requestSettled: () => {} },
     });
     for (let index = 0; index < 1001; index += 1) {
@@ -402,7 +406,7 @@ describe('an answer to a connection that went before Node told its close', () =>
     let gone = false;
     const requests = new OpenRequests({
       clock: () => new Date(0),
-      progressIntervalMs: 1000,
+      held: new HeldCalls({ progressIntervalMs: 1000 }),
       told: { requestOpened: () => {}, requestSettled: (settlement) => settled.push(settlement) },
     });
     const call: ChannelCall = {
