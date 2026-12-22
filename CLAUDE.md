@@ -36,7 +36,8 @@ test/
                 receiver, for both agents, and the recording of the real
                 agent's payloads), recorded-hooks.ts (their reader),
                 scripted-agent.ts (the examples' default agent, below)
-                and scripted-house.ts, its design of a house
+                and scripted-house.ts, its design of a house,
+                generated-tests.ts (what the generated tests try)
   fixtures/     screens/ and input-box/ (the real agent's screens), hooks/
                 (its recorded hook payloads), one-shot/ (its recorded
                 one-shot endings), transcripts/
@@ -117,6 +118,16 @@ in all of `src/` (`session-host/pty.ts`; no static or type import);
   `pnpm test:integration` (real tmux),
   `pnpm test:contract` (the real agent, below), `pnpm test:pack` and
   `pnpm test:e2e` (both after a build).
+- `pnpm test:interleavings` (`ci/fresh-seeds.ts`) — the generated tests (the
+  interleavings, and the seam between history and the live stream) on fresh
+  random seeds, 24 and 4 of them, 4000 sequences each: about a minute.
+  Required, and green, when code of a session's lifecycle or of its activity
+  changes; never a gate. It prints every failing seed with the command that
+  replays it. The gates run the same tests on one fixed seed, 2000 sequences
+  each (`test/support/generated-tests.ts`), so the same code gives the same
+  result. A defect a seed finds is kept as a named unit test at the level that
+  owns it, red before the fix; the seed goes in the commit message only. The
+  fixed seed is never changed to make a red go away.
 - `pnpm test:live` runs the live suite (`test/live/`): the real model, by
   hand only, never in `pnpm check`, `check:ci` or CI. It needs a token
   given for the run, `COCKPIT_LIVE_TOKEN=<token> pnpm test:live`, the
@@ -819,7 +830,8 @@ whose assertion is made at its owning level is not written.
   test only for what the owner cannot show; the same assertion is not
   repeated up the levels. New lifecycle events of a session join the
   generated test of interleavings (`test/unit/session-interleavings.test.ts`,
-  its one list of commands).
+  its one list of commands). A generated test runs through `checkGenerated`,
+  never `fc.assert`.
 - **A test waits for the effect it needs, never for a time.** Every bound a
   test waits under comes from `test/support/patience.ts` (`PATIENCE`),
   multiplied by `COCKPIT_TEST_SLOWNESS` (1 here, 2 in `check:ci`, on CI and

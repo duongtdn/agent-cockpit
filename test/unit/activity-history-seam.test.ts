@@ -10,6 +10,7 @@ import type { LiveActivityEvent } from '../../src/shared/activity.ts';
 import type { HistoryEntry } from '../../src/shared/session.ts';
 import type { ActivityServerMessage } from '../../src/shared/wire.ts';
 import { boundReleased, historyThrough, sameAsLive } from '../support/activity-events.ts';
+import { checkGenerated, GENERATED_TESTS, timeoutOf } from '../support/generated-tests.ts';
 import { recordOf, recordsOf } from '../support/record-readings.ts';
 import { createTestAsks } from '../support/sessions-doubles.ts';
 
@@ -23,8 +24,9 @@ import { createTestAsks } from '../support/sessions-doubles.ts';
  * whole line, each event once. A cursor of an event the bound let out is
  * the documented seam, and is not checked.
  *
- * `HISTORY_SEAM_SEED` and `HISTORY_SEAM_PATH` replay a failure; `HISTORY_SEAM_RUNS`
- * runs more.
+ * What it tries is said in `test/support/generated-tests.ts`: a fixed seed,
+ * unless its variables name another. A failure prints the shrunk case and
+ * the command that replays it.
  */
 
 const KEY = 'chapter-1';
@@ -252,76 +254,71 @@ function play(steps: readonly Step[], late: readonly boolean[]) {
   return { records, live, conversations, started };
 }
 
-it('history through every live cursor, then the live events after it, is the whole line, each event once', async () => {
-  const seed =
-    process.env.HISTORY_SEAM_SEED === undefined ? undefined : Number(process.env.HISTORY_SEAM_SEED);
-  await fc.assert(
-    fc.asyncProperty(
-      fc.array(step, { minLength: 1, maxLength: 30 }),
-      fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }),
-      async (steps, late) => {
-        const { records, live, conversations, started } = play(steps, late);
-        const reads = recordsOf(records);
-        const history = createActivityHistory({
-          records: {
-            get: () => ({
-              conversationId: conversations.at(-1) as string,
-              earlierConversations: conversations.slice(0, -1),
-              history: started,
-              directory: '.',
-            }),
-          },
-          sessions: { session: () => ({}), conversationOf: () => conversations.at(-1) },
-          appTurnsOf: () => new Set(),
-          activity,
-          readRecord: reads.readRecord,
-        });
-        const reader = { history };
-        const whole = await historyThrough(reader, KEY);
-        const [liveAll, historyAll] = sameAsLive(live, whole);
-        expect(liveAll).toEqual(historyAll);
-
-        const opened: ActivityServerMessage[] = [];
-        activity.connect(KEY, undefined, (message) => opened.push(message));
-        activity.connect(KEY, 'another-process.1', (message) => opened.push(message));
-        const extra = opened.flatMap((message) =>
-          message.type === 'activity-opened'
-            ? [message.snapshot.cursor]
-            : message.event.type === 'gap'
-              ? [message.event.cursor]
-              : [],
-        );
-        const seam = boundReleased(live, (cursor) => activity.placeBefore(KEY, cursor)?.by);
-        const placeOf = (cursor: string) => Number(cursor.slice(cursor.lastIndexOf('.') + 1));
-        for (const cursor of [...live.map((event) => event.cursor), ...extra]) {
-          if (seam.has(cursor)) continue;
-          let page: readonly Readonly<Record<string, unknown>>[];
-          try {
-            page = await historyThrough(reader, KEY, cursor);
-          } catch (error) {
-            // A cursor of an event the buffer let go names no place a page can end through.
-            if ((error as { code?: string }).code === 'unknown-id') continue;
-            throw error;
-          }
-          const after = live.filter((event) => placeOf(event.cursor) > placeOf(cursor));
-          const [liveAfter] = sameAsLive(after, whole);
-          const [, through] = sameAsLive([], page);
-          expect({ cursor, joined: [...through, ...liveAfter] }).toEqual({
-            cursor,
-            joined: historyAll,
+it(
+  'history through every live cursor, then the live events after it, is the whole line, each event once',
+  async () => {
+    await checkGenerated(
+      GENERATED_TESTS.historySeam,
+      fc.asyncProperty(
+        fc.array(step, { minLength: 1, maxLength: 30 }),
+        fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }),
+        async (steps, late) => {
+          const { records, live, conversations, started } = play(steps, late);
+          const reads = recordsOf(records);
+          const history = createActivityHistory({
+            records: {
+              get: () => ({
+                conversationId: conversations.at(-1) as string,
+                earlierConversations: conversations.slice(0, -1),
+                history: started,
+                directory: '.',
+              }),
+            },
+            sessions: { session: () => ({}), conversationOf: () => conversations.at(-1) },
+            appTurnsOf: () => new Set(),
+            activity,
+            readRecord: reads.readRecord,
           });
-        }
-        activity.close();
-        asks.close();
-      },
-    ),
-    {
-      numRuns: Number(process.env.HISTORY_SEAM_RUNS ?? 60),
-      ...(seed === undefined ? {} : { seed }),
-      ...(process.env.HISTORY_SEAM_PATH === undefined
-        ? {}
-        : { path: process.env.HISTORY_SEAM_PATH }),
-      verbose: true,
-    },
-  );
-});
+          const reader = { history };
+          const whole = await historyThrough(reader, KEY);
+          const [liveAll, historyAll] = sameAsLive(live, whole);
+          expect(liveAll).toEqual(historyAll);
+
+          const opened: ActivityServerMessage[] = [];
+          activity.connect(KEY, undefined, (message) => opened.push(message));
+          activity.connect(KEY, 'another-process.1', (message) => opened.push(message));
+          const extra = opened.flatMap((message) =>
+            message.type === 'activity-opened'
+              ? [message.snapshot.cursor]
+              : message.event.type === 'gap'
+                ? [message.event.cursor]
+                : [],
+          );
+          const seam = boundReleased(live, (cursor) => activity.placeBefore(KEY, cursor)?.by);
+          const placeOf = (cursor: string) => Number(cursor.slice(cursor.lastIndexOf('.') + 1));
+          for (const cursor of [...live.map((event) => event.cursor), ...extra]) {
+            if (seam.has(cursor)) continue;
+            let page: readonly Readonly<Record<string, unknown>>[];
+            try {
+              page = await historyThrough(reader, KEY, cursor);
+            } catch (error) {
+              // A cursor of an event the buffer let go names no place a page can end through.
+              if ((error as { code?: string }).code === 'unknown-id') continue;
+              throw error;
+            }
+            const after = live.filter((event) => placeOf(event.cursor) > placeOf(cursor));
+            const [liveAfter] = sameAsLive(after, whole);
+            const [, through] = sameAsLive([], page);
+            expect({ cursor, joined: [...through, ...liveAfter] }).toEqual({
+              cursor,
+              joined: historyAll,
+            });
+          }
+          activity.close();
+          asks.close();
+        },
+      ),
+    );
+  },
+  timeoutOf(GENERATED_TESTS.historySeam),
+);

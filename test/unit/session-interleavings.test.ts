@@ -102,9 +102,9 @@
  * channel's among them, and their ends; its record may lag a dialog it
  * shows, a reading then read again.
  *
- * A failure prints its seed, its path and the shrunk sequence with its
- * `replayPath`; run it again with `INTERLEAVINGS_SEED`, `INTERLEAVINGS_PATH`
- * and `INTERLEAVINGS_REPLAY_PATH` set to them.
+ * What it tries is said in `test/support/generated-tests.ts`: a fixed seed,
+ * unless its variables name another. A failure prints the shrunk sequence
+ * and the command that replays it.
  * A feature that adds an event adds its command to {@link COMMANDS}.
  */
 
@@ -156,7 +156,7 @@ import {
   type InMemoryExchange,
 } from '../support/channel-in-memory.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
-import { PATIENCE } from '../support/patience.ts';
+import { checkGenerated, GENERATED_TESTS, runOf, timeoutOf } from '../support/generated-tests.ts';
 import {
   ASK_BY_KEYS_PATH,
   ASK_PATH,
@@ -4382,28 +4382,8 @@ const setting: fc.Arbitrary<Setting> = fc.record({
   listenerAfterRestart: fc.constantFrom('same-address' as const, 'another-address' as const),
 });
 
-/** How many sequences a run of the suite tries: a fraction of a second on a laptop. */
-const RUNS = 300;
-
 /** What begins the id of a conversation an agent moved to by itself. */
 const CLEARED = 'cleared-';
-
-/** The seed, path and commands' path of a failure to replay, as its report gives them. */
-function replay(): { parameters: fc.Parameters<unknown>; replayPath?: string } {
-  const {
-    INTERLEAVINGS_SEED: seed,
-    INTERLEAVINGS_PATH: path,
-    INTERLEAVINGS_REPLAY_PATH: replayPath,
-  } = process.env;
-  return {
-    parameters: {
-      numRuns: RUNS,
-      ...(seed === undefined ? {} : { seed: Number(seed) }),
-      ...(path === undefined ? {} : { path }),
-    },
-    ...(replayPath === undefined ? {} : { replayPath }),
-  };
-}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -4413,8 +4393,9 @@ describe('the sessions, whatever the order of what happens to them', () => {
   it(
     'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`, R-g one call of its own open behind a dialog listed by one ask of it answerable in the terminal only, no call with two asks, none taken back pending past its call’s end, R-h each of the channel’s calls open settled `lost` under the id the app was given, once per cockpit, no other, every answer to it refused, R-i a request settled `lost` listed only while its call is open',
     async () => {
-      const { parameters, replayPath } = replay();
-      await fc.assert(
+      const { replayPath } = runOf(GENERATED_TESTS.interleavings);
+      await checkGenerated(
+        GENERATED_TESTS.interleavings,
         fc.asyncProperty(
           setting,
           fc.commands([fc.oneof(...COMMANDS)], {
@@ -4469,10 +4450,9 @@ describe('the sessions, whatever the order of what happens to them', () => {
             }
           },
         ),
-        parameters,
       );
       // Its many sequences take a few seconds alone, more beside the other files under coverage.
     },
-    PATIENCE.integrationTest,
+    timeoutOf(GENERATED_TESTS.interleavings),
   );
 });

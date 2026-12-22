@@ -55,6 +55,7 @@
     "lint": "biome check --error-on-warnings .",
     "format": "biome check --write .",
     "test": "vitest run --project unit",
+    "test:interleavings": "node ci/fresh-seeds.ts",
     "test:integration": "vitest run --project integration",
     "test:contract": "vitest run --project contract --reporter=default --reporter=./test/contract/results-reporter.ts",
     "test:coverage": "pnpm test:coverage:clean && pnpm test:coverage:fast && pnpm test:coverage:contract --tags-filter='!agent' && pnpm test:coverage:merge",

@@ -175,6 +175,14 @@ describe('package.json', () => {
     );
     expect(others).toEqual([]);
   });
+
+  it('tries fresh seeds by a script of its own, which check:ci does not run', () => {
+    // That neither check nor CI does is held by the exact lists of their scripts, below.
+    expect(manifest.scripts['test:interleavings']).toBe('node ci/fresh-seeds.ts');
+    expect(readFileSync(new URL('ci/check.ts', root), 'utf8')).not.toMatch(
+      /test:interleavings|fresh-seeds/,
+    );
+  });
 });
 
 describe('check:ci', () => {

@@ -106,6 +106,10 @@ export const PATIENCE = {
   serverTimeout: scaled(100),
   /** A test of real tmux, processes or sockets, whole. */
   integrationTest: scaled(15_000),
+  /** A generated test but for its sequences: its start-up, and the shrinking of a failure. */
+  generatedTest: scaled(15_000),
+  /** One sequence of a generated test, of the thousands it tries: 8 ms was the most seen, under coverage. */
+  generatedSequence: scaled(20),
   /** A test of the real agent, whole. */
   contractTest: scaled(60_000),
   /** A test of the real agent over a long prompt, or several sessions, whole. */
