@@ -4,6 +4,16 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
+## Unreleased
+
+### Fixed
+
+- `interrupt` on a session whose agent is gone resolves
+  `nothing-to-interrupt` with `state: 'ended'` also when the session waited
+  on a channel request and its turn's interruption had been read already: it
+  resolved `interrupted`, with `state` `'idle'` or `'waiting'`, just before
+  the session was told `ended`.
+
 ## 0.5.3 - 2026-12-20
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.353.

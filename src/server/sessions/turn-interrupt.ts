@@ -76,6 +76,11 @@ export interface InterruptedSession {
    * session gone.
    */
   sendKeys(keys: readonly string[]): Promise<void>;
+  /**
+   * Whether the session is gone from the host, its end written or being
+   * written: no turn of its comes to rest from then on, it only ends.
+   */
+  hasLeftTheHost(): boolean;
   /** Ends a session found gone from the host, as the next list of the host would. */
   gone(): Promise<void>;
   /**
@@ -349,7 +354,11 @@ interface Rested {
   readonly listed: 'idle' | 'waiting';
 }
 
-/** The session's own turn once next over (`idle`) or ended, read at each change the target tells. */
+/**
+ * The session's own turn once next over (`idle`) or ended, read at each
+ * change the target tells. One gone from the host only ends: its channel's
+ * requests settle as it goes, which may leave its own turn `idle` on the way.
+ */
 function restingState(target: InterruptedSession): {
   readonly reached: Promise<Rested>;
   stop(): void;
@@ -357,7 +366,8 @@ function restingState(target: InterruptedSession): {
   let listener: (own: Session) => void = () => {};
   const reached = new Promise<Rested>((resolve) => {
     listener = (own) => {
-      if (own.state !== 'idle' && own.state !== 'ended') return;
+      const rested = own.state === 'idle' && !target.hasLeftTheHost();
+      if (!rested && own.state !== 'ended') return;
       resolve({ own, listed: target.session()?.state === 'waiting' ? 'waiting' : 'idle' });
     };
   });

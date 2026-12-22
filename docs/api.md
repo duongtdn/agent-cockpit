@@ -783,7 +783,8 @@ session, where it changes nothing. The asks the reply settled stay
 prompt, or a `/compact`, withdrawn into the input box): `interrupted`, `state: 'idle'`, the
 `idle` it confirmed, or `state: 'waiting'` when a background task's ask
 was still pending as the session's own turn stopped (a turn may have
-begun since: the sessions' list tells the state now). Not confirmed within the driver's bound (5 seconds for
+begun since: the sessions' list tells the state now). When the agent is
+gone meanwhile it resolves `nothing-to-interrupt`, `state: 'ended'`. Not confirmed within the driver's bound (5 seconds for
 Claude Code; twice that after an unconfirmed reply), it rejects
 `interrupt-unconfirmed` (`key`, the last state known), nothing more
 pressed, the asks still settled `cancelled`. A prompt the agent had taken

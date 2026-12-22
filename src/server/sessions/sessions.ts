@@ -1293,6 +1293,7 @@ class SessionRegistry implements Sessions {
       withdrawal: entry.withdrawal,
       takesKeys: () => this.#takesInput(entry),
       sendKeys: (keys) => this.#options.host.sendKeys(key, keys),
+      hasLeftTheHost: () => entry.lifecycle.hasLeftTheHost,
       gone: () => this.#gone(entry),
       stopByReply: (reply) => this.#stopByReply(entry, reply),
       oldestTerminalAsk: () => oldestTerminalAsk(entry),

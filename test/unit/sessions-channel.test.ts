@@ -20,6 +20,7 @@ import {
   PROMPT_PATH,
   STUB_TASK_TYPE,
   stubScreen,
+  taskAskPath,
   taskCallStartedPath,
 } from '../support/sessions-doubles.ts';
 
@@ -433,6 +434,37 @@ describe('interrupt, end, remove and close over a request', () => {
 
     await expect(interrupted).resolves.toMatchObject({ action: 'interrupted', state: 'waiting' });
     expect(pendingOf()).toEqual([{ kind: 'request', id: calls[0]?.id }]);
+  });
+
+  it.each([
+    ['alone', false],
+    ["beside a background task's ask", true],
+  ])(
+    'finds nothing to interrupt, the session `ended`, when its agent is gone as the key is pressed, its interruption told before its request settled: the request %s',
+    async (_title, besideATasksAsk) => {
+      await busySession();
+      await requestOf();
+      if (besideATasksAsk) hook(taskAskPath('a1', 'r1'));
+      recordInterruption();
+      world.host.exit(KEY);
+
+      await expect(world.sessions.interrupt(KEY)).resolves.toEqual({
+        action: 'nothing-to-interrupt',
+        state: 'ended',
+      });
+    },
+  );
+
+  it('finds nothing to interrupt, the session `ended`, when its agent is found gone during the wait, its interruption told before its request settled', async () => {
+    await busySession();
+    await requestOf();
+    const interrupted = world.sessions.interrupt(KEY);
+    await settle();
+    recordInterruption();
+    world.host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+
+    await expect(interrupted).resolves.toEqual({ action: 'nothing-to-interrupt', state: 'ended' });
   });
 
   it("ends a session over its own request by interrupting first: one press, the agent's cancellation settling it, then the signal", async () => {
