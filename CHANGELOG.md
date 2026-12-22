@@ -4,6 +4,46 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
+## Unreleased
+
+### Added
+
+- Assignments: work the app hands an agent through the channel, and whose
+  result the agent returns. `assignment({ description, input, output })`
+  declares one beside the notices and the requests
+  (`@duongtdn/agent-cockpit/channel`, with the types `AssignmentNames`,
+  `AssignInput` and `AssignmentResult`). The agent waits for work on the
+  tool `next_assignment` and returns it with `return_<name>` or
+  `fail_assignment`. On the server, `cockpit.channel.assign({ key },
+  message, input)` hands one (refused `invalid-input`, `agent-absent` or
+  `line-full`), `presence({ key })` reads where the agent stands in the
+  loop; on the server and in the browser client, `followAssignments`,
+  `followPresence` and `cancel(id)`. A browser cannot hand an assignment.
+  New types: `ChannelAssignment`, `ChannelPresence`, `CancelResult`,
+  `ChannelTarget` (server). New option: `createCockpit({ assignments: {
+  lineLimit, grace, silenceLimit } })`. New path: `POST /channel/cancel`.
+  Assignments are kept in memory: a restart of the app's server keeps
+  none.
+
+### Changed
+
+- `Pending.kind` has a fourth value, `'next-assignment'`: a `waiting`
+  session whose agent waits for its next assignment lists it, with no
+  `id`. An app that switches on `kind` handles it (a page shows the
+  session as ready for work), and a `send` to such a session is refused
+  `wrong-state` with it. It appears only with an assignment declared.
+- An activity `channel-call` event's `kind` has a third value,
+  `'assignment'`, for a call of a tool of the assignment loop: its
+  `message` is the tool's name, and it has no `id`. It appears only with
+  an assignment declared.
+- `ChannelCall` has `assignment?`: the id of the assignment the agent held
+  when the call was taken.
+- The first message of `/follow/channel` carries `epoch`, `at`,
+  `assignments`, `assignmentsSettled` and `presence` beside `pending` and
+  `settled`; the socket also sends `channel-assignment` and
+  `channel-presence` messages. A client of an earlier version ignores
+  them.
+
 ## 0.5.5 - 2026-12-23
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.356.

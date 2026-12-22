@@ -73,6 +73,30 @@ describe("a permission deny of the channel's", () => {
     expect(await denials()).toEqual([expect.objectContaining({ messages: ['awaitReview'] })]);
   });
 
+  it("names a tool of the assignment loop it hides, when the names given are the tools'", async () => {
+    write(USER(), { permissions: { deny: ['mcp__house__next_assignment'] } });
+
+    const found = await denials({
+      messages: [
+        'say',
+        'ask',
+        'next_assignment',
+        'return_check',
+        'return_grade',
+        'fail_assignment',
+      ],
+    });
+
+    expect(found).toEqual([
+      {
+        source: 'user',
+        file: USER(),
+        rule: 'permissions.deny "mcp__house__next_assignment"',
+        messages: ['next_assignment'],
+      },
+    ]);
+  });
+
   it.each([
     'mcp__houses',
     'mcp__hous',

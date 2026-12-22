@@ -29,6 +29,7 @@ import type {
   CancelOutcome,
   ChannelAssignment,
   ChannelCall,
+  ChannelLoopCall,
   ChannelPresence,
   ChannelRefusal,
   ChannelSinks,
@@ -157,9 +158,10 @@ export interface ChannelServer {
    */
   assign(connection: string, message: string, input: unknown): Promise<AssignOutcome>;
   /**
-   * Cancels an assignment. One queued leaves the line; one taken is settled
-   * at once, each request made within it answered with the cancellation,
-   * and the agent told at its next call.
+   * Cancels an assignment. One queued leaves the line, each one behind it
+   * told its new place; one taken is settled at once, each request made
+   * within it answered with the cancellation, and the agent told at its
+   * next call.
    *
    * @param id - The assignment's id.
    * @returns The assignment, `cancelled`; or `already-settled` with its
@@ -176,20 +178,10 @@ export interface ChannelServer {
   presence(connection: string): ChannelPresence;
   /**
    * Lists the open assignments: connection by connection in the order
-   * their loops began, each connection's taken one, then its line in order.
+   * their loops began, each connection's taken one, then its line in order,
+   * each queued one as it was last told, with its place.
    */
   assignments(): readonly ChannelAssignment[];
-  /**
-   * Holds an assignment this runtime never knew, open in an earlier process
-   * of the app, as settled `lost`: a cancel of its id is refused
-   * `already-settled` with `state: 'lost'`. No sink is told: the caller
-   * tells it.
-   *
-   * @param id - The assignment's id.
-   * @returns `false`, holding nothing, when an assignment of that id is
-   * open or was settled here.
-   */
-  assignmentLost(id: string): boolean;
   /**
    * Closes a connection, as its client may no longer call: each of its open
    * requests settled `cancelled`, each told, its stream ended with no
@@ -273,7 +265,6 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     cancel: (id) => assignments.cancel(id),
     presence: (connection) => assignments.presence(connection),
     assignments: () => assignments.assignments(),
-    assignmentLost: (id) => assignments.assignmentLost(id),
     closeConnection: (connection) => assignments.closeConnection(connection),
     close: () => {
       held.close();
@@ -486,9 +477,17 @@ class Endpoint {
         stream.send(rpcError(rpcId, RPC_ERROR.internal));
         return stream.end();
       }
-      const result = this.#context.assignments.step(() =>
-        this.#answerTo(call, stream, checked as CheckedCall),
-      );
+      const reached = checked;
+      const dropped = () => arriving.dropped || this.#context.held.closed;
+      const result = this.#context.assignments.step(() => {
+        if (reached.tool !== 'message') {
+          this.#tellLoopCall(call);
+          // The sink may have closed the connection, or the runtime.
+          if (dropped()) return DROPPED;
+        }
+        return this.#answerTo(call, stream, reached);
+      });
+      if (result === DROPPED) return stream.end();
       if (result === undefined) return;
       stream.send(rpcResult(rpcId, result));
       stream.end();
@@ -537,7 +536,11 @@ class Endpoint {
     const { assignments } = this.#context;
     const { connection, rpcId, meta } = call;
     const news = assignments.called(connection);
-    if (news !== undefined) return news;
+    if (news !== undefined) {
+      // A message's call is told as a refusal that says what ended: its input was never judged.
+      if (checked.tool === 'message') this.#tellRefusal(call, checked.message, [], news.ended);
+      return news.answer;
+    }
     switch (checked.tool) {
       case 'next':
         return assignments.next({
@@ -558,18 +561,40 @@ class Endpoint {
     }
   }
 
+  /** A call of a tool of the loop, at its step: told before anything the call changes. */
+  #tellLoopCall(call: ToolCall): void {
+    const told: ChannelLoopCall = deepFrozen({
+      connection: call.connection,
+      tool: call.name,
+      arguments: call.args,
+      at: this.#context.clock().toISOString(),
+      meta: call.meta,
+    });
+    this.#context.sinks.loopCalled(told);
+  }
+
   #refuse(call: ToolCall, message: CalledMessage, issues: ChannelRefusal['issues']): ToolResult {
+    this.#tellRefusal(call, message, issues, undefined);
+    return misfitError(issues);
+  }
+
+  #tellRefusal(
+    call: ToolCall,
+    message: CalledMessage,
+    issues: ChannelRefusal['issues'],
+    ended: ChannelRefusal['ended'],
+  ): void {
     const refusal: ChannelRefusal = deepFrozen({
       connection: call.connection,
       message: call.name,
       kind: message.kind,
       arguments: call.args,
       issues,
+      ...(ended === undefined ? {} : { ended }),
       at: this.#context.clock().toISOString(),
       meta: call.meta,
     });
     this.#context.sinks.callRefused(refusal);
-    return misfitError(issues);
   }
 
   /**
@@ -659,6 +684,7 @@ function reportingSinks(
     assignmentTaken: tell((assignment) => sinks.assignmentTaken(assignment)),
     assignmentSettled: tell((assignment) => sinks.assignmentSettled(assignment)),
     presenceChanged: tell((presence) => sinks.presenceChanged(presence)),
+    loopCalled: tell((call) => sinks.loopCalled(call)),
   };
 }
 
@@ -670,6 +696,9 @@ function protocolVersionFor(params: unknown): string {
 }
 
 const CONNECTION_LOST = Symbol('the connection was lost');
+
+/** A call the sink told of it let go: its stream ends with no result. */
+const DROPPED = Symbol('the call was dropped at its step');
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

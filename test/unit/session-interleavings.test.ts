@@ -102,6 +102,31 @@
  * channel's among them, and their ends; its record may lag a dialog it
  * shows, a reading then read again.
  *
+ * The assignment loop, through the channel's public members: the agent
+ * waits for work (its own call or a background task's), the app hands it
+ * assignments and cancels them, the agent returns one, says it cannot be
+ * done, names another id or returns a result that does not fit; and the
+ * app's handler re-enters the cockpit when a command armed it: told of an
+ * assignment, it cancels one or hands another, there and then. (W1) a live
+ * session lists `next-assignment` exactly while its agent's presence is
+ * `waiting`, read at every list told and once each command ran, but for a
+ * session being taken back; (W2) every assignment a cockpit told `queued`
+ * or `taken` is told settled exactly once by that cockpit before its agent
+ * is signalled, killed or gone, unless that cockpit closed first; (W3) no
+ * key is pressed into a session while it lists `next-assignment`, but an
+ * interrupt's one press, and none for a task's waiting call over an own
+ * turn that is over; (W4) a found session lists no `next-assignment` for a
+ * waiting call open since before the cockpit's start, and no request is
+ * listed nor told `lost` for a call of a tool of the loop; (W5) every
+ * `assign` and every `cancel` the app made resolved, or was refused for a
+ * reason the app is told: `invalid-input` exactly for an input that does
+ * not fit, else `agent-absent` or `line-full`; `unknown-id` only for an id
+ * this cockpit never issued; (W6) every follower of a cockpit (two of the
+ * assignment's message, and the wire's watch) is told the same sequence
+ * for each assignment: `queued` any number of times at falling places,
+ * then `taken` at most once, then one settlement, nothing after, and no
+ * record twice.
+ *
  * What it tries is said in `test/support/generated-tests.ts`: a fixed seed,
  * unless its variables name another. A failure prints the shrunk sequence
  * and the command that replays it.
@@ -111,6 +136,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { assignment, defineChannel } from '../../src/channel/index.ts';
 import { type Activity, createActivity } from '../../src/server/activity/activity.ts';
 import { ACTIVITY_RECORD_WAIT_MS } from '../../src/server/activity/order.ts';
 import type { HeldHook } from '../../src/server/agent-listener/agent-listener.ts';
@@ -146,7 +173,12 @@ import type { UnitRecord } from '../../src/server/state/records.ts';
 import { createTerminalHolds, type TerminalHolds } from '../../src/server/terminal-hold.ts';
 import type { LiveActivityEvent } from '../../src/shared/activity.ts';
 import type { Ask } from '../../src/shared/ask.ts';
-import type { ChannelSettled } from '../../src/shared/channel.ts';
+import type {
+  CancelResult,
+  ChannelAssignment,
+  ChannelPresence,
+  ChannelSettled,
+} from '../../src/shared/channel.ts';
 import { CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { HOUSE } from '../support/channel-client.ts';
@@ -347,6 +379,8 @@ interface MadeCall {
   readonly arguments: unknown;
   readonly rpcId: number;
   readonly ref: string;
+  /** The background task that made it; none for the session's own call. */
+  readonly task: string | undefined;
   readonly exchange: InMemoryExchange;
   /** How many times the key's channel had closed when the call was made. */
   readonly closuresBefore: number;
@@ -356,6 +390,69 @@ interface MadeCall {
 
 /** The answers an app gives a request: one that fits, one that does not. */
 const REQUEST_ANSWERS = { fits: { approved: true }, misfit: { approved: 'yes' } } as const;
+
+/** The world's declaration: the house's notice and request, and one assignment. */
+const HOUSE_WITH_WORK = defineChannel({
+  ...HOUSE,
+  check: assignment({
+    description: 'Check a claim about the house.',
+    input: z.object({ claim: z.string() }),
+    output: z.object({ holds: z.boolean() }),
+  }),
+});
+
+/** The tool an agent waits for its next assignment on. */
+const NEXT_ASSIGNMENT = 'next_assignment';
+/** The tool that returns the result of a `check`. */
+const RETURN_CHECK = 'return_check';
+/** The tool that says an assignment cannot be done. */
+const FAIL_ASSIGNMENT = 'fail_assignment';
+/** The tools of the assignment loop, as the world's declaration serves them. */
+const LOOP_TOOLS: readonly string[] = [NEXT_ASSIGNMENT, RETURN_CHECK, FAIL_ASSIGNMENT];
+
+/** What a channel call of the world's agents calls: a message of the house's, or a tool of the loop. */
+type CalledTool =
+  | 'awaitReview'
+  | 'publishModel'
+  | typeof NEXT_ASSIGNMENT
+  | typeof RETURN_CHECK
+  | typeof FAIL_ASSIGNMENT;
+
+/** The inputs an app hands with an assignment: one that fits, one that does not. */
+const ASSIGNMENT_INPUTS = { fits: { claim: 'Two floors.' }, misfit: { claim: 2 } } as const;
+
+/** The results an agent returns: one that fits the assignment's output, one that does not. */
+const RESULTS = { fits: { holds: true }, misfit: { holds: 'yes' } } as const;
+
+/** An id no cockpit ever issued. */
+const NO_SUCH_ASSIGNMENT = 'no-such-assignment';
+
+/** The loop's limits in the world: a line and bounds short enough for the commands to reach. */
+const LOOP_LIMITS = { lineLimit: 2, graceMs: 1_000, silenceLimitMs: 5_000 } as const;
+
+/** The states that settle an assignment. */
+const SETTLED_STATES: readonly string[] = ['done', 'failed', 'cancelled', 'lost'];
+
+/** Who is told of a cockpit's assignments: two followers of the message, and the wire's watch. */
+const FOLLOWERS = ['first', 'second', 'wire'] as const;
+type Follower = (typeof FOLLOWERS)[number];
+
+/** What the app's first follower does, once, from inside its handler as it is next told of an assignment. */
+type Reentry =
+  | { readonly act: 'cancel'; readonly which: 'same' | number }
+  | { readonly act: 'assign'; readonly key: string };
+
+/** One telling of an assignment to a follower: its state, and its place while queued. */
+interface Telling {
+  readonly state: ChannelAssignment['state'];
+  readonly place: number | undefined;
+  readonly record: ChannelAssignment;
+}
+
+/** Whether a tool is one of the assignment loop's. */
+function isLoopTool(tool: string | undefined): boolean {
+  return tool !== undefined && LOOP_TOOLS.includes(tool);
+}
 
 /** What a cockpit's channel watch shares with the watches of the cockpits before and after it. */
 interface AcrossRestarts {
@@ -369,11 +466,29 @@ interface AcrossRestarts {
   settledLostEver(id: string): boolean;
   /** Notes a breach of R-h. */
   breach(what: string): void;
+  /** Told each id a cockpit issued for an assignment, once: the app may cancel any, the agent name any. */
+  assignmentIssued(id: string): void;
+  /** Every id issued for an assignment, by this cockpit or one before it. */
+  assignmentsEver(): readonly string[];
+  /** Told the assignment a key's agent was handed, as its cockpit told it taken. */
+  handed(key: string, id: string): void;
+  /** Whether the key's session is being taken back by the cockpit open now. */
+  isTakenBack(key: string): boolean;
+  /** Notes a breach of W1–W6. */
+  loopBreach(what: string): void;
+}
+
+/** Whether a session lists the entry of an agent that waits for its next assignment. */
+function listsWork(session: Session | undefined): boolean {
+  return (
+    session?.state === 'waiting' && session.pending.some((each) => each.kind === 'next-assignment')
+  );
 }
 
 /**
  * The channel as the world drives it: the agent's calls made in memory, the
- * app's answers, and what the properties M1–M7 look at.
+ * app's answers, the assignments it hands and cancels, and what the
+ * properties M1–M7 and W1–W6 look at.
  */
 class ChannelWatch {
   /** Each breach of M1–M7: `M<n> <what>`, in a list every cockpit's watch adds to. */
@@ -396,13 +511,30 @@ class ChannelWatch {
   /** The calls that must be refused 401 once the runtime read their token (M7). */
   readonly #mustBeRefused: { readonly made: MadeCall; readonly why: string }[] = [];
   readonly #restarts: AcrossRestarts;
+  /** What each follower was told of each assignment, in order, by id. */
+  readonly #tellings = new Map<Follower, Map<string, Telling[]>>(
+    FOLLOWERS.map((each) => [each, new Map()]),
+  );
+  /** The key of each assignment this cockpit issued, by id, in the order issued. */
+  readonly #issued = new Map<string, string>();
+  /** The assignments whose followers were seen to disagree: each noted once. */
+  readonly #disagreed = new Set<string>();
+  /** The presence the app was last told of each key's agent. */
+  readonly #presenceTold = new Map<string, ChannelPresence['state']>();
+  /** What the first follower does from inside its handler at its next telling, once armed. */
+  #armed: Reentry | undefined;
+  /** The app's calls of `assign` and `cancel` not yet settled, by label. */
+  readonly #appCallsOut = new Set<string>();
+  /** How many of them the app made. */
+  #appCalls = 0;
 
   /** Whether the cockpit closed: from then on nobody is told, and nothing is checked. */
   readonly #isClosed: () => boolean;
   /**
    * Told the key of each request as it is told opened, and whether it is a
    * background task's: its session listed it in the step before, when the
-   * world could not yet tell whose it is.
+   * world could not yet tell whose it is. Told the same of a waiting call of
+   * the session's own as its session lists it.
    */
   readonly #requestOpened: (key: string, ofATask: boolean) => void;
 
@@ -449,6 +581,264 @@ class ChannelWatch {
         if (settled.by === 'lost') this.#restarts.lostTold(settled);
       },
     );
+    for (const follower of ['first', 'second'] as const) {
+      channels.followAssignments('check', (told) => this.#toldAssignment(follower, told));
+    }
+    channels.watch({
+      call: () => {},
+      settled: () => {},
+      assignment: (told) => this.#toldAssignment('wire', told),
+      presence: () => {},
+    });
+    channels.followPresence((presence) => {
+      const key = presence.session?.key;
+      if (key === undefined || this.#isClosed()) return;
+      this.#presenceTold.set(key, presence.state);
+      // A waiting call of the session's own: its own turn goes on, as for a request of its own.
+      // Noted as the call comes, as a request is, not as the session lists it: one taken back
+      // lists it only once live, after hooks that came later.
+      if (presence.state === 'waiting' && !this.waitsForWorkAsATask(key)) {
+        this.#requestOpened(key, false);
+      }
+    });
+  }
+
+  /**
+   * A follower is told of an assignment: checked as W6 says, each follower
+   * by what it was told before. The first follower's tellings are the
+   * app's knowledge: the ids issued, what each agent was handed; and its
+   * handler re-enters the cockpit when a command armed it.
+   */
+  #toldAssignment(follower: Follower, told: ChannelAssignment): void {
+    if (this.#isClosed()) return;
+    const of = this.#tellings.get(follower) ?? new Map<string, Telling[]>();
+    const before = of.get(told.id) ?? [];
+    const last = before.at(-1);
+    const place = told.state === 'queued' ? told.place : undefined;
+    const what = `${follower} told ${told.id} ${told.state}${place === undefined ? '' : ` at ${place}`}`;
+    if (before.some((each) => each.record === told)) this.#breach(`W6 ${what}, a record given it`);
+    if (last === undefined && SETTLED_STATES.includes(told.state)) {
+      this.#breach(`W6 ${what}, never told open`);
+    } else if (last !== undefined && SETTLED_STATES.includes(last.state)) {
+      this.#breach(`W6 ${what} once ${last.state}`);
+    } else if (told.state === 'queued') {
+      if (place === undefined || !Number.isInteger(place) || place < 1) {
+        this.#breach(`W6 ${what}: no place in a line`);
+      } else if (last?.state === 'taken') this.#breach(`W6 ${what} once taken`);
+      else if (last?.place !== undefined && place >= last.place) {
+        this.#breach(`W6 ${what} after place ${last.place}`);
+      }
+    } else if (told.state === 'taken' && last?.state === 'taken') {
+      this.#breach(`W6 ${what} twice`);
+    }
+    of.set(told.id, [...before, { state: told.state, place, record: told }]);
+    if (follower !== 'first') return;
+    const key = told.session?.key ?? '';
+    if (!this.#issued.has(told.id)) {
+      this.#issued.set(told.id, key);
+      this.#restarts.assignmentIssued(told.id);
+    }
+    if (told.state === 'taken') this.#restarts.handed(key, told.id);
+    this.#reenter(told);
+  }
+
+  /** Arms the first follower: at its next telling, once, its handler cancels an assignment or hands one. */
+  arm(reentry: Reentry): void {
+    this.#armed = reentry;
+  }
+
+  /** The first follower's handler, armed, calls the cockpit from inside the telling under way. */
+  #reenter(told: ChannelAssignment): void {
+    const armed = this.#armed;
+    if (armed === undefined) return;
+    this.#armed = undefined;
+    if (armed.act === 'assign') this.assign(armed.key, 'fits');
+    else if (armed.which === 'same') this.#cancel(told.id);
+    else this.cancelAssignment(armed.which);
+  }
+
+  #breach(what: string): void {
+    this.#restarts.loopBreach(what);
+  }
+
+  /** Notes a call of the app's to the loop, until it settles (W5). */
+  #appCall(what: string): string {
+    this.#appCalls += 1;
+    const label = `${what} (${this.#appCalls})`;
+    this.#appCallsOut.add(label);
+    return label;
+  }
+
+  /** The state an assignment was told settled in, as the first follower was told; none while it is open, or unknown. */
+  #settledStateOf(id: string): string | undefined {
+    const last = this.#tellings.get('first')?.get(id)?.at(-1);
+    return last !== undefined && SETTLED_STATES.includes(last.state) ? last.state : undefined;
+  }
+
+  /** The assignments of a key this cockpit issued and has not told settled, in the order issued. */
+  #openAssignmentsOf(key: string): string[] {
+    return [...this.#issued]
+      .filter(([id, of]) => of === key && this.#settledStateOf(id) === undefined)
+      .map(([id]) => id);
+  }
+
+  /**
+   * The app hands the key's agent an assignment, with an input that fits or
+   * not: every outcome and every refusal the app is told is taken, checked
+   * as W5 says.
+   */
+  assign(key: string, given: keyof typeof ASSIGNMENT_INPUTS): void {
+    const label = this.#appCall(`assign ${key} ${given}`);
+    this.#channels.assign({ key }, 'check', ASSIGNMENT_INPUTS[given]).then(
+      (handed: ChannelAssignment) => {
+        this.#appCallsOut.delete(label);
+        if (given === 'misfit') this.#breach(`W5 ${label} taken, its input a misfit`);
+        if (handed.state !== 'queued' && handed.state !== 'taken')
+          this.#breach(`W5 ${label} resolved ${handed.state}`);
+        if (this.#isClosed()) return;
+        const tellings = this.#tellings.get('first')?.get(handed.id) ?? [];
+        if (!tellings.some((each) => each.record === handed))
+          this.#breach(`W5 ${label} resolved with a record its follower was not given`);
+      },
+      (refused: unknown) => {
+        this.#appCallsOut.delete(label);
+        if (this.#isClosed() && !(refused instanceof CockpitError)) return;
+        const fine =
+          given === 'misfit'
+            ? isCockpitError(refused, 'invalid-input')
+            : isCockpitError(refused, 'agent-absent') || isCockpitError(refused, 'line-full');
+        if (!fine) this.#breach(`W5 ${label} refused ${String(refused)}`);
+      },
+    );
+  }
+
+  /**
+   * The app cancels an assignment: one drawn from every id issued, by this
+   * cockpit or one before it, or one never issued; checked as W5 says.
+   */
+  cancelAssignment(pick: number | 'none'): void {
+    const ever = this.#restarts.assignmentsEver();
+    this.#cancel(
+      pick === 'none'
+        ? NO_SUCH_ASSIGNMENT
+        : (ever[pick % Math.max(ever.length, 1)] ?? NO_SUCH_ASSIGNMENT),
+    );
+  }
+
+  /**
+   * Cancels by id. A cancel that did it finds the assignment open and tells
+   * it `cancelled`; one with nothing to do says the state its followers
+   * are told (within a telling under way, maybe only once that telling is
+   * over); `unknown-id` only for an id this cockpit never issued.
+   */
+  #cancel(id: string): void {
+    const label = this.#appCall(`cancel ${id}`);
+    const mine = this.#issued.has(id);
+    const settledBefore = this.#settledStateOf(id);
+    this.#channels.cancel(id).then(
+      (result: CancelResult) => {
+        this.#appCallsOut.delete(label);
+        if (this.#isClosed()) return;
+        const told = this.#settledStateOf(id);
+        const fine =
+          result.action === 'cancelled'
+            ? settledBefore === undefined && result.state === 'cancelled' && told === 'cancelled'
+            : result.action === 'nothing-to-cancel' && result.state === told;
+        if (!mine || !fine) {
+          this.#breach(
+            `W5 ${label} resolved ${result.action} ${result.state}, told ${told ?? 'open'}${mine ? '' : ', never issued here'}`,
+          );
+        }
+      },
+      (refused: unknown) => {
+        this.#appCallsOut.delete(label);
+        if (this.#isClosed() && !(refused instanceof CockpitError)) return;
+        if (!isCockpitError(refused, 'unknown-id') || mine)
+          this.#breach(`W5 ${label} refused ${String(refused)}`);
+      },
+    );
+  }
+
+  /** The waiting call of the key's agent that its cockpit holds: made with its launch's token, sent whole, not ended. */
+  #waitingCallOf(key: string): MadeCall | undefined {
+    const token = this.#hooks.tokenOf(key);
+    return this.#calls.find(
+      (each) =>
+        each.key === key &&
+        each.token === token &&
+        each.message === NEXT_ASSIGNMENT &&
+        !each.held &&
+        !each.exchange.ended &&
+        each.exchange.status === 200,
+    );
+  }
+
+  /** Whether the waiting call the key's agent holds is a background task's. */
+  waitsForWorkAsATask(key: string): boolean {
+    return this.#waitingCallOf(key)?.task !== undefined;
+  }
+
+  /** Whether the key's session lists `next-assignment` now. */
+  listsWorkAwaited(key: string): boolean {
+    return listsWork(this.#sessions().session(key));
+  }
+
+  /**
+   * Checks W1 on a session: it lists `next-assignment` exactly while its
+   * agent's presence is `waiting`.
+   */
+  #checkTheWait(session: Session, when: string): void {
+    const lists = listsWork(session);
+    const { state } = this.#channels.presence({ key: session.key });
+    if (lists !== (state === 'waiting')) {
+      this.#breach(
+        `W1 ${session.key} ${lists ? 'lists' : 'does not list'} next-assignment, its agent ${state}, ${when}`,
+      );
+    }
+  }
+
+  /**
+   * Checks the loop once a command ran: W1 on every session listed but one
+   * being taken back, with the presence the app was last told; W6, that the
+   * followers were told the same of each assignment.
+   */
+  checkTheLoop(): void {
+    if (this.#isClosed()) return;
+    for (const session of this.#sessions().list()) {
+      if (this.#restarts.isTakenBack(session.key)) continue;
+      this.#checkTheWait(session, 'once the command ran');
+      const told = this.#presenceTold.get(session.key) ?? 'absent';
+      const { state } = this.#channels.presence({ key: session.key });
+      if (told !== state)
+        this.#breach(`W1 ${session.key} told ${told}, its agent ${state}, once the command ran`);
+    }
+    const sequences = FOLLOWERS.map((follower) => this.#tellings.get(follower) ?? new Map());
+    const ids = new Set(sequences.flatMap((each) => [...each.keys()]));
+    for (const id of ids) {
+      if (this.#disagreed.has(id)) continue;
+      const told = sequences.map((each) =>
+        (each.get(id) ?? []).map(({ state, place }: Telling) => `${state}${place ?? ''}`).join(),
+      );
+      if (told.every((each) => each === told[0])) continue;
+      this.#disagreed.add(id);
+      this.#breach(`W6 ${id} told ${FOLLOWERS.map((who, at) => `${who} [${told[at]}]`).join(' ')}`);
+    }
+  }
+
+  /**
+   * Checks, once every agent exited, that every assignment this cockpit
+   * issued was told settled (W2; W6 holds that none is told so twice).
+   */
+  checkEveryAssignmentSettled(): void {
+    for (const [id, key] of this.#issued) {
+      if (this.#settledStateOf(id) === undefined)
+        this.#breach(`W2 ${key} ${id} never told settled`);
+    }
+  }
+
+  /** Checks, once drained, that every `assign` and `cancel` the app made of this cockpit settled (W5). */
+  checkTheAppsLoopCalls(): void {
+    for (const label of this.#appCallsOut) this.#breach(`W5 ${label} never settled`);
   }
 
   /** Whether the cockpit settled the request `lost`: one pending as the server before it stopped. */
@@ -468,9 +858,14 @@ class ChannelWatch {
       .map(({ id }) => id);
   }
 
-  /** Checks a session as it is told: M1, M2, M3. */
-  seeSession(session: Session): void {
+  /**
+   * Checks a session as it is told: M1, M2, M3, and W1, but on the first
+   * list told of a session taken back, whose course is told before what was
+   * heard meanwhile is listed.
+   */
+  seeSession(session: Session, firstOfOneTakenBack: boolean): void {
     if (this.#isClosed()) return;
+    if (!firstOfOneTakenBack) this.#checkTheWait(session, 'as it is listed');
     // A request settled lost as the session was taken back stays listed while the agent waits on
     // its call: R-i's, not the channel's open ones.
     const listed =
@@ -494,15 +889,20 @@ class ChannelWatch {
     }
   }
 
-  /** The agent of the key calls a message, its own call or a task's, with the key's token now. */
+  /**
+   * The agent of the key calls a message or a tool of the loop, its own
+   * call or a task's, with the key's token now.
+   */
   call(
     key: string,
-    message: 'awaitReview' | 'publishModel',
+    message: CalledTool,
     options: {
       readonly task?: string;
       readonly misfit?: boolean;
       readonly held?: boolean;
       readonly token?: string;
+      /** The arguments of a call of a tool of the loop. */
+      readonly arguments?: unknown;
     },
     hear: (path: string) => void,
   ): MadeCall | undefined {
@@ -512,9 +912,10 @@ class ChannelWatch {
     const ref = `ref-${rpcId}`;
     if (options.task !== undefined) hear(taskCallStartedPath(options.task, ref));
     const args =
-      message === 'publishModel'
+      options.arguments ??
+      (message === 'publishModel'
         ? { rooms: options.misfit === true ? [{ name: 3 }] : [{ name: 'Hall' }] }
-        : { summary: options.misfit === true ? 3 : 'Two floors.' };
+        : { summary: options.misfit === true ? 3 : 'Two floors.' });
     const exchange = callInMemory(this.#channels.handle, {
       token,
       message,
@@ -530,6 +931,7 @@ class ChannelWatch {
       arguments: args,
       rpcId,
       ref,
+      task: options.task,
       exchange,
       closuresBefore: this.#closures.get(key) ?? 0,
       held: options.held === true,
@@ -650,6 +1052,8 @@ class ChannelWatch {
   closedFor(key: string, what: string): void {
     if (!this.#isClosed()) {
       for (const id of this.openOf(key)) this.breaches.push(`M5 ${key} ${id} open at the ${what}`);
+      for (const id of this.#openAssignmentsOf(key))
+        this.#breach(`W2 ${key} ${id} open at the ${what}`);
     }
     if (!this.#closed.has(key)) this.#closures.set(key, (this.#closures.get(key) ?? 0) + 1);
     this.#closed.add(key);
@@ -666,13 +1070,15 @@ class ChannelWatch {
     return session?.state === 'waiting' && session.pending.some((each) => each.kind === 'request');
   }
 
-  /** Whether the key's session lists background tasks' requests alone. */
-  listsTasksRequestsAlone(key: string): boolean {
+  /** Whether the key's session lists background tasks' channel calls alone: their requests, their waiting call. */
+  listsTasksCallsAlone(key: string): boolean {
     const session = this.#sessions().session(key);
     return (
       session?.state === 'waiting' &&
       session.pending.every(
-        (each) => each.kind === 'request' && this.taskRequests.has(each.id ?? ''),
+        (each) =>
+          (each.kind === 'request' && this.taskRequests.has(each.id ?? '')) ||
+          (each.kind === 'next-assignment' && this.waitsForWorkAsATask(key)),
       )
     );
   }
@@ -845,7 +1251,7 @@ function openCallOf(fact: RecordedFact, ref: string): OpenCall {
     return {
       ref,
       tool: `mcp__house__${fact.channel}`,
-      input: { summary: 'Two floors.' },
+      input: isLoopTool(fact.channel) ? {} : { summary: 'Two floors.' },
       at: fact.at,
       channel: fact.channel,
     };
@@ -866,15 +1272,26 @@ function ownCallsOf(standing: RecordStanding['standing']): readonly OpenCall[] {
 /**
  * The channel's calls open in a reading, oldest first, that the agent
  * recorded by the cockpit's start: the requests a rebuild settles lost. One
- * recorded since is on its way to the cockpit.
+ * recorded since is on its way to the cockpit; a call of a tool of the
+ * assignment loop is no request, and is set aside.
  */
 function lostCallsOf(standing: RecordStanding['standing'], startedAt: string): OpenCall[] {
   return standing.kind === 'in-turn'
     ? byTime(
         standing.calls.filter(
-          (call) => call.channel !== undefined && Date.parse(call.at) <= Date.parse(startedAt),
+          (call) =>
+            call.channel !== undefined &&
+            !isLoopTool(call.channel) &&
+            Date.parse(call.at) <= Date.parse(startedAt),
         ),
       )
+    : [];
+}
+
+/** The calls of the assignment loop's tools open in a reading: neither requests nor calls of the agent's own. */
+function loopCallsOf(standing: RecordStanding['standing']): readonly OpenCall[] {
+  return standing.kind === 'in-turn'
+    ? standing.calls.filter((call) => isLoopTool(call.channel))
     : [];
 }
 
@@ -891,7 +1308,8 @@ function promptTaken(event: DriverEvent): string[] {
 /**
  * The states a found session's rebuilt course may be in, by where its
  * agent stands and its screen: a dialog the record does not explain, or
- * the channel's call, keeps it waiting.
+ * the channel's call, keeps it waiting; a call of the assignment loop's
+ * open in the record keeps nothing waiting.
  */
 function coursesOf(
   { standing }: RecordStanding,
@@ -1016,6 +1434,12 @@ class World {
   readonly #readHookAsSent: StubDriver['readHook'];
   /** Each breach of M1–M7, by every cockpit's channel watch. */
   readonly channelBreaches: string[] = [];
+  /** Each breach of W1–W6, by every cockpit's channel watch and the world: `W<n> <what>`. */
+  readonly loopBreaches: string[] = [];
+  /** Every id a cockpit issued for an assignment, in order, whichever cockpit issued it. */
+  readonly #assignmentsIssued: string[] = [];
+  /** The assignment each key's agent was last handed, whichever cockpit handed it. */
+  readonly #handed = new Map<string, string>();
   /** Every cockpit's channel watch, in order. */
   readonly #channelWatches: ChannelWatch[] = [];
   /** Each breach of the asks' properties, as it was seen: `<what> <id or key>`. */
@@ -1352,11 +1776,12 @@ class World {
     const asks = createTestAsks();
     const hooks = createRecordingHookAccess(url);
     const channels = createSessionChannels({
-      declaration: HOUSE,
+      declaration: HOUSE_WITH_WORK,
       serverInfo: { name: 'house', version: '0.0.0' },
       url: 'http://127.0.0.1:4000/channel',
       callRefOf: (meta) => this.#driver.callRefOf(meta),
       reportFailure: (cause) => this.channelFailures.push(String(cause)),
+      assignments: LOOP_LIMITS,
     });
     const channel = new ChannelWatch(
       channels,
@@ -1380,6 +1805,11 @@ class World {
         lostTold: (settled) => this.#lostTold(settled),
         settledLostEver: (id) => this.#lostRequests.has(id),
         breach: (what) => this.restartBreaches.push(what),
+        assignmentIssued: (id) => this.#assignmentsIssued.push(id),
+        assignmentsEver: () => this.#assignmentsIssued,
+        handed: (key, id) => this.#handed.set(key, id),
+        isTakenBack: (key) => this.#isAdopting(key),
+        loopBreach: (what) => this.loopBreaches.push(what),
       },
     );
     this.#channelWatches.push(channel);
@@ -1531,10 +1961,18 @@ class World {
     cockpit.sessions.follow((list) => {
       // What a cockpit whose process is gone would have told, nobody hears.
       if (cockpit.retired) return;
+      const firstTold = new Set(
+        list
+          .filter(({ key }) => {
+            const adoption = cockpit.adoptions.get(key);
+            return adoption !== undefined && adoption.firstTold === undefined;
+          })
+          .map(({ key }) => key),
+      );
       this.#seeFoundSessions(cockpit, list);
       this.#seeEnds(list);
       this.#seeIdles(list);
-      for (const session of list) cockpit.channel.seeSession(session);
+      for (const session of list) cockpit.channel.seeSession(session, firstTold.has(session.key));
       if (!cockpit.closed) this.#checkTheLostListed(list);
     });
     this.#watchTheAsks();
@@ -1886,6 +2324,7 @@ class World {
       return;
     }
     if (state !== 'ended') this.#checkTheRequestLost(cockpit, adoption);
+    this.#checkNoLoopCallTakenBack(adoption, session);
     if (heardMeanwhile || gone) return;
     const courses = coursesOf(standing, screenAtReading, startedAt);
     if (!courses.includes(state)) {
@@ -1899,6 +2338,27 @@ class World {
       this.restartBreaches.push(`R-a ${key} ${state} since ${session.since}, its reading ${since}`);
     }
     this.#checkTheAskTakenBack(cockpit, adoption, session);
+  }
+
+  /**
+   * Checks W4 on the first state told of a found session: it lists no
+   * request for a call of a tool of the assignment loop open in its
+   * reading, and, its agent not heard meanwhile, no `next-assignment` (the
+   * waiting call its record holds open is not held by this cockpit).
+   */
+  #checkNoLoopCallTakenBack(adoption: Adoption, session: Session): void {
+    const { key, conversationId } = adoption.found;
+    if (adoption.standing === undefined || conversationId === undefined) return;
+    if (session.state !== 'waiting') return;
+    const ofTheLoop = loopCallsOf(adoption.standing.standing).map((call) =>
+      requestIdOf(key, conversationId, call.ref),
+    );
+    for (const each of session.pending) {
+      if (each.kind === 'request' && ofTheLoop.includes(each.id ?? ''))
+        this.loopBreaches.push(`W4 ${key} lists the request ${each.id} for a call of the loop`);
+    }
+    if (!adoption.heardMeanwhile && listsWork(session))
+      this.loopBreaches.push(`W4 ${key} lists next-assignment as it is taken back`);
   }
 
   /**
@@ -1960,6 +2420,18 @@ class World {
     const key = session?.key ?? '';
     const adoption = this.#now.adoptions.get(key);
     const conversationId = adoption?.found.conversationId;
+    const ofTheLoop =
+      adoption?.standing === undefined || conversationId === undefined
+        ? undefined
+        : loopCallsOf(adoption.standing.standing).find(
+            (call) => requestIdOf(key, conversationId, call.ref) === id,
+          );
+    if (ofTheLoop !== undefined) {
+      this.loopBreaches.push(
+        `W4 ${key} ${id} settled lost for ${ofTheLoop.channel} ${ofTheLoop.ref}`,
+      );
+      return;
+    }
     const lost =
       adoption?.standing === undefined || conversationId === undefined
         ? undefined
@@ -2835,7 +3307,15 @@ class World {
       { ...(task === undefined ? {} : { task }), held },
       (path) => this.receive(key, path),
     );
-    // A task's calls are in its own record; the session's, in the conversation its agent works in.
+    this.#recordTheChannelCall(key, made, task);
+  }
+
+  /**
+   * The agent records a call of the channel's it made, and hears its end
+   * later: a task's calls are in its own record; the session's, in the
+   * conversation its agent works in.
+   */
+  #recordTheChannelCall(key: string, made: MadeCall | undefined, task: Task | undefined): void {
     const conversationId = this.#agentConversation.get(key);
     if (made === undefined || task !== undefined || conversationId === undefined) return;
     this.#recordFact(key, { kind: 'call', ref: made.ref, channel: made.message });
@@ -2847,6 +3327,69 @@ class World {
       over: false,
       cut: false,
     });
+  }
+
+  /** The agent of the key calls `next_assignment`, its own call or a task's: it waits for work. */
+  awaitWork(key: string, task?: Task): void {
+    if (this.host.pidOf(key) === undefined) return;
+    this.#sessionStarts(key);
+    if (task !== undefined && this.sessions.session(key)?.state === 'starting') return;
+    if (task !== undefined && this.sessions.session(key)?.state === 'idle')
+      this.#idleBeneath.add(key);
+    this.#calledWhileAdopting(key);
+    const made = this.channel.call(
+      key,
+      NEXT_ASSIGNMENT,
+      { ...(task === undefined ? {} : { task }), arguments: {} },
+      (path) => this.receive(key, path),
+    );
+    this.#recordTheChannelCall(key, made, task);
+  }
+
+  /**
+   * The agent of the key returns a result: for the assignment it was last
+   * handed, for one drawn from every id ever issued, or one that does not
+   * fit.
+   */
+  returnWork(key: string, how: 'held' | 'another-id' | 'misfit', pick: number): void {
+    const result = how === 'misfit' ? RESULTS.misfit : RESULTS.fits;
+    const assignment = how === 'another-id' ? this.#assignmentEver(pick) : this.#handedTo(key);
+    this.#callTheLoop(key, RETURN_CHECK, { assignment, result });
+  }
+
+  /** The agent of the key says the assignment it was last handed cannot be done. */
+  failWork(key: string): void {
+    this.#callTheLoop(key, FAIL_ASSIGNMENT, {
+      assignment: this.#handedTo(key),
+      reason: 'No such house.',
+    });
+  }
+
+  /** The id of the assignment the key's agent was last handed; one never issued while it was handed none. */
+  #handedTo(key: string): string {
+    return this.#handed.get(key) ?? NO_SUCH_ASSIGNMENT;
+  }
+
+  /** One of every id ever issued for an assignment; one never issued while there is none. */
+  #assignmentEver(pick: number): string {
+    const ever = this.#assignmentsIssued;
+    return ever[pick % Math.max(ever.length, 1)] ?? NO_SUCH_ASSIGNMENT;
+  }
+
+  /** A call of the agent's own to a tool of the loop that names an assignment: only an agent on the host calls. */
+  #callTheLoop(key: string, tool: CalledTool, args: unknown): void {
+    if (this.host.pidOf(key) === undefined) return;
+    this.#sessionStarts(key);
+    this.#calledWhileAdopting(key);
+    const made = this.channel.call(key, tool, { arguments: args }, (path) =>
+      this.receive(key, path),
+    );
+    this.#recordTheChannelCall(key, made, undefined);
+  }
+
+  /** Checks every cockpit's calls of `assign` and `cancel`: each settled (W5). */
+  checkTheAppsLoopCalls(): void {
+    for (const watch of this.#channelWatches) watch.checkTheAppsLoopCalls();
   }
 
   /**
@@ -3272,6 +3815,7 @@ class World {
   checkTheAsks(): void {
     this.checkTheRefusals();
     if (this.closed) return;
+    this.channel.checkTheLoop();
     this.#checkNoAskOfAHookClosed();
     this.#checkTheLostListed(this.sessions.list());
     this.#checkTheAsksTakenBack();
@@ -3627,14 +4171,15 @@ class World {
     }
   }
 
-  /** Whether a session waits on background tasks' asks alone. */
+  /** Whether a session waits on background tasks' asks alone: their asks, their requests, their waiting call. */
   #waitsOnTasksAlone(session: Session | undefined): boolean {
     return (
       session?.state === 'waiting' &&
-      session.pending.every(
-        (each) =>
-          each.id !== undefined &&
-          (this.#taskAsks.has(each.id) || this.channel.taskRequests.has(each.id)),
+      session.pending.every((each) =>
+        each.kind === 'next-assignment'
+          ? this.channel.waitsForWorkAsATask(session.key)
+          : each.id !== undefined &&
+            (this.#taskAsks.has(each.id) || this.channel.taskRequests.has(each.id)),
       )
     );
   }
@@ -3773,11 +4318,16 @@ class World {
     if (this.channel.listsARequest(key) && !this.#interrupting.has(key)) {
       this.channel.breaches.push(`M6 ${key} ${write} pressed while a request is listed`);
     }
+    const waitsForWork = this.channel.listsWorkAwaited(key);
+    if (waitsForWork && !this.#interrupting.has(key)) {
+      this.loopBreaches.push(`W3 ${key} ${write} pressed while it waits for work`);
+    }
     const ownTurnOver = this.#ownTurnOver.has(key) || this.#idleBeneath.has(key);
     // The interrupt's choice of keys: its first press, not the busy keys after a form it closed first.
     const chosenPress = firstPress && !this.#terminalPressedAt.has(key);
-    if (chosenPress && ownTurnOver && this.channel.listsTasksRequestsAlone(key)) {
-      this.channel.breaches.push(`M6 ${key} busy keys over tasks' requests alone`);
+    if (chosenPress && ownTurnOver && this.channel.listsTasksCallsAlone(key)) {
+      if (waitsForWork) this.loopBreaches.push(`W3 ${key} busy keys over a task's wait for work`);
+      else this.channel.breaches.push(`M6 ${key} busy keys over tasks' requests alone`);
     }
     const allowedPress = fallbackAfterTheReply || forAnAskByKeys || afterTheForm;
     const ownAsks = this.asks.pending(key).filter((ask) => !this.#taskAsks.has(ask.id));
@@ -4051,6 +4601,8 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           'request',
           'request-and-ask',
           'two-asks',
+          'await-work',
+          'await-work-and-request',
         ),
       )
       .map(([file, pending]) =>
@@ -4058,6 +4610,12 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
           // What a server stopping in the middle of a turn leaves pending, as it often does.
           const key = keyOf(file);
           world.receive(key, turnPromptPath(world.nameTurn(key), world.lastPrompt.get(key) ?? ''));
+          if (pending === 'await-work' || pending === 'await-work-and-request') {
+            // The agent parked in the loop: its waiting call open, alone or beside a request of its own.
+            world.awaitWork(key);
+            if (pending === 'await-work-and-request') world.request(key);
+            return world.restart();
+          }
           if (pending === 'request' || pending === 'request-and-ask') world.request(key);
           if (pending === 'request-and-ask' || pending === 'two-asks')
             world.ask(key, 'in-terminal');
@@ -4149,6 +4707,68 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
       .map(([pick, given]) =>
         appCommand(`respond ${pick} ${given}`, (world) => world.channel.respond(pick, given)),
       ),
+  },
+  {
+    weight: 5,
+    arbitrary: fc
+      .tuple(file, fc.constantFrom<Task | 'own'>('own', 'own', 'own', ...TASKS))
+      .map(([file, who]) =>
+        command(`await-work ${file} ${who === 'own' ? 'own' : `task ${who}`}`, (world) =>
+          world.awaitWork(keyOf(file), who === 'own' ? undefined : who),
+        ),
+      ),
+  },
+  {
+    weight: 5,
+    arbitrary: fc
+      .tuple(file, fc.constantFrom('fits' as const, 'fits' as const, 'misfit' as const))
+      .map(([file, given]) =>
+        appCommand(`assign ${file} ${given}`, (world) => world.channel.assign(keyOf(file), given)),
+      ),
+  },
+  {
+    weight: 4,
+    arbitrary: fc
+      .tuple(
+        file,
+        fc.constantFrom('held' as const, 'held' as const, 'another-id' as const, 'misfit' as const),
+        fc.nat({ max: 15 }),
+      )
+      .map(([file, how, pick]) =>
+        command(`return ${file} ${how}${how === 'another-id' ? ` ${pick}` : ''}`, (world) =>
+          world.returnWork(keyOf(file), how, pick),
+        ),
+      ),
+  },
+  {
+    weight: 1,
+    arbitrary: file.map((file) => command(`fail ${file}`, (world) => world.failWork(keyOf(file)))),
+  },
+  {
+    weight: 2,
+    arbitrary: fc
+      .oneof(fc.nat({ max: 15 }), fc.constant('none' as const))
+      .map((pick) =>
+        appCommand(`cancel-assignment ${pick}`, (world) => world.channel.cancelAssignment(pick)),
+      ),
+  },
+  {
+    weight: 1,
+    arbitrary: fc
+      .oneof(fc.constant('same' as const), fc.nat({ max: 15 }))
+      .map((which) =>
+        appCommand(`on-next-telling cancel ${which}`, (world) =>
+          world.channel.arm({ act: 'cancel', which }),
+        ),
+      ),
+  },
+  {
+    weight: 1,
+    arbitrary: file.map((file) =>
+      appCommand(`on-next-telling assign ${file}`, (world) =>
+        world.channel.arm({ act: 'assign', key: keyOf(file) }),
+      ),
+    ),
   },
   {
     weight: 8,
@@ -4391,7 +5011,7 @@ afterEach(() => {
 
 describe('the sessions, whatever the order of what happens to them', () => {
   it(
-    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`, R-g one call of its own open behind a dialog listed by one ask of it answerable in the terminal only, no call with two asks, none taken back pending past its call’s end, R-h each of the channel’s calls open settled `lost` under the id the app was given, once per cockpit, no other, every answer to it refused, R-i a request settled `lost` listed only while its call is open',
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`, R-g one call of its own open behind a dialog listed by one ask of it answerable in the terminal only, no call with two asks, none taken back pending past its call’s end, R-h each of the channel’s calls open settled `lost` under the id the app was given, once per cockpit, no other, every answer to it refused, R-i a request settled `lost` listed only while its call is open; the assignment loop: W1 a session listing `next-assignment` exactly while its agent’s presence is `waiting`, W2 every assignment told open settled once before its agent is signalled, killed or gone, W3 no key over a wait for work but an interrupt’s, W4 no wait for work and no request `lost` taken back from a call of the loop open in the record, W5 every `assign` and `cancel` resolved or refused for a reason, W6 every follower told the same of each assignment, `queued` at falling places, `taken` once, settled once, from handlers that re-enter too',
     async () => {
       const { replayPath } = runOf(GENERATED_TESTS.interleavings);
       await checkGenerated(
@@ -4423,8 +5043,11 @@ describe('the sessions, whatever the order of what happens to them', () => {
               if (!world.closed) world.checkTheClosingReplies();
               if (!world.closed) world.checkTheHandOvers();
               if (!world.closed) world.channel.checkEveryRequestSettled();
+              if (!world.closed) world.channel.checkEveryAssignmentSettled();
+              world.checkTheAppsLoopCalls();
               world.checkTheRefusals();
               expect(world.channelBreaches).toEqual([]);
+              expect(world.loopBreaches).toEqual([]);
               expect(world.channelFailures).toEqual([]);
               expect(world.taskBreaches).toEqual([]);
               expect(world.busyKeysTooEarly).toEqual([]);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { requestRouteOf, socketRouteOf } from '../../src/server/http/router.ts';
+import * as wire from '../../src/shared/wire.ts';
 
 describe('the routes of HTTP requests, under the mount', () => {
   it('runs a job on POST /run', () => {
@@ -32,6 +33,64 @@ describe('the routes of HTTP requests, under the mount', () => {
   it('answers an ask on POST /asks/answer', () => {
     expect(requestRouteOf('POST', '/asks/answer')).toEqual({ route: 'answer' });
     expect(requestRouteOf('GET', '/asks/answer')).toEqual({ route: 'wrong-method', allow: 'POST' });
+  });
+
+  it('cancels an assignment on POST /channel/cancel', () => {
+    expect(requestRouteOf('POST', '/channel/cancel')).toEqual({ route: 'cancel' });
+    expect(requestRouteOf('GET', '/channel/cancel')).toEqual({
+      route: 'wrong-method',
+      allow: 'POST',
+    });
+  });
+
+  it('has these paths and no other, each an operation’s, and none that assigns', () => {
+    const paths = Object.entries(wire)
+      .filter(([name, value]) => name.endsWith('_PATH') && typeof value === 'string')
+      .map(([, value]) => value as string);
+    const requested = paths.filter((path) => !path.startsWith('/follow/'));
+
+    // Only the app's server hands an assignment: a path added here that does is a decision, not a route.
+    expect(requested.sort()).toEqual(
+      [
+        '/run',
+        '/send',
+        '/open',
+        '/interrupt',
+        '/end',
+        '/remove',
+        '/jobs',
+        '/options',
+        '/sessions',
+        '/activity/history',
+        '/asks/answer',
+        '/channel/respond',
+        '/channel/cancel',
+      ].sort(),
+    );
+    expect(paths.filter((path) => path.startsWith('/follow/')).sort()).toEqual([
+      '/follow/activity',
+      '/follow/asks',
+      '/follow/channel',
+      '/follow/sessions',
+    ]);
+    for (const path of requested) {
+      const routes = [requestRouteOf('GET', path), requestRouteOf('POST', path)];
+      expect(routes.filter(({ route }) => route === 'wrong-method')).toHaveLength(1);
+      expect(routes.map(({ route }) => route)).not.toContain('unknown');
+    }
+    expect(paths.filter((path) => path.includes('assign'))).toEqual([]);
+  });
+
+  it.each([
+    '/channel/assign',
+    '/channel/assign/',
+    '/assign',
+    '/channel/assignments',
+    '/channel/cancel/x',
+  ])('knows no route that assigns, nor one beside the cancel: %j', (path) => {
+    expect(requestRouteOf('GET', path)).toEqual({ route: 'unknown' });
+    expect(requestRouteOf('POST', path)).toEqual({ route: 'unknown' });
+    expect(socketRouteOf(path)).toBeUndefined();
   });
 
   it('answers another method on a known path with the one it takes', () => {

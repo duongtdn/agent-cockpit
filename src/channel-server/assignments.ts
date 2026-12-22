@@ -70,6 +70,14 @@ export interface EndingCall {
 
 type SettledState = 'done' | 'failed' | 'cancelled' | 'lost';
 
+/** The news a connection's next call is answered with: the assignment it held ended without it. */
+export interface LoopNews {
+  /** What ended, and how. */
+  readonly ended: { readonly assignment: string; readonly state: 'cancelled' | 'lost' };
+  /** The tool error that tells the agent. */
+  readonly answer: ToolResult;
+}
+
 /** The assignment a connection holds, and what its agent knows of it. */
 interface Holding {
   /** The assignment as it was taken. */
@@ -201,13 +209,14 @@ export class Assignments {
   }
 
   /**
-   * Cancels an assignment: one queued leaves its line; one taken is settled
-   * at once, each request made within it answered with the cancellation,
-   * and its agent told at its next call.
+   * Cancels an assignment: one queued leaves its line, and each one behind
+   * it is told its new place; one taken is settled at once, each request
+   * made within it answered with the cancellation, and its agent told at its
+   * next call.
    *
    * @param id - The assignment's id.
    * @returns The assignment, `cancelled`; or `already-settled` with its
-   * state, for one settled before or held as lost; or `unknown-id`.
+   * state, for one settled before; or `unknown-id`.
    * @throws {@link ChannelClosedError} once closed.
    */
   cancel(id: string): CancelOutcome {
@@ -226,7 +235,9 @@ export class Assignments {
       if (held?.record.id !== id) {
         const at = loop.line.findIndex((queued) => queued.id === id);
         const [queued] = loop.line.splice(at, 1);
-        return { cancelled: this.#settle(queued as ChannelAssignment, 'cancelled') };
+        const cancelled = this.#settle(queued as ChannelAssignment, 'cancelled');
+        this.#tellPlaces(loop);
+        return { cancelled };
       }
       held.told = 'cancelled';
       this.#moved.add(loop);
@@ -265,30 +276,16 @@ export class Assignments {
   }
 
   /**
-   * Holds an assignment this runtime never knew, open in an earlier process
-   * of the app, as settled `lost`: a cancel of it is refused
-   * `already-settled`. Nobody is told.
-   *
-   * @param id - The assignment's id.
-   * @returns `false`, holding nothing, when an assignment of that id is
-   * open or was settled here.
-   */
-  assignmentLost(id: string): boolean {
-    if (this.#open.has(id) || this.#settled.of(id) !== undefined) return false;
-    this.#settled.remember(id, 'lost');
-    return true;
-  }
-
-  /**
    * A call of a tool of the server came on a connection: its silence ends,
    * and when the assignment it held was cancelled or lost meanwhile, this
    * call is the one that tells it.
    *
    * @param connection - The connection.
-   * @returns The tool error to answer the call with, whatever its tool, in
-   * place of anything it asked for; nothing when there is none to tell.
+   * @returns What ended, with the tool error to answer the call with,
+   * whatever its tool, in place of anything it asked for; nothing when there
+   * is none to tell.
    */
-  called(connection: string): ToolResult | undefined {
+  called(connection: string): LoopNews | undefined {
     const loop = this.#loops.get(connection);
     if (loop === undefined) return undefined;
     loop.lapsed = false;
@@ -297,7 +294,8 @@ export class Assignments {
     if (held === undefined || held.told === 'taken') return undefined;
     this.#release(loop);
     const { id } = held.record;
-    return toolError(held.told === 'cancelled' ? LOOP_ANSWER.cancelled(id) : LOOP_ANSWER.lost(id));
+    const text = held.told === 'cancelled' ? LOOP_ANSWER.cancelled(id) : LOOP_ANSWER.lost(id);
+    return { ended: { assignment: id, state: held.told }, answer: toolError(text) };
   }
 
   /**
@@ -313,8 +311,9 @@ export class Assignments {
 
   /**
    * Takes a waiting call: refused while its connection holds an assignment
-   * or waits already; given the head of the line when there is one; else
-   * held open until an assignment is handed.
+   * or waits already; given the head of the line when there is one, each
+   * one behind it then told its new place; else held open until an
+   * assignment is handed.
    *
    * @param call - See {@link WaitingCall}.
    * @returns The call's result; nothing when the call is held.
@@ -328,7 +327,11 @@ export class Assignments {
     this.#endGrace(loop);
     this.#moved.add(loop);
     const head = loop.line.shift();
-    if (head !== undefined) return handedOver(this.#take(loop, head));
+    if (head !== undefined) {
+      const taken = this.#take(loop, head);
+      this.#tellPlaces(loop);
+      return handedOver(taken);
+    }
     const waiting = {
       meta: call.meta,
       call: this.#options.held.hold({
@@ -403,13 +406,22 @@ export class Assignments {
   }
 
   /**
-   * Closes a connection: its held calls released first (its requests
-   * settled, its waiting call let go), then the assignment it holds lost,
-   * its line lost in order, and the connection absent.
+   * Closes a connection. One that waits is let go first, in a step of its
+   * own, and told absent: whoever is then told its requests settled finds
+   * no agent said to wait. Then its held calls are released (its requests
+   * settled), the assignment it holds lost, its line lost in order, and the
+   * connection absent.
    *
    * @param connection - The connection.
    */
   closeConnection(connection: string): void {
+    const waiting = this.#loops.get(connection);
+    if (waiting?.waiting !== undefined) {
+      this.step(() => {
+        this.#endGrace(waiting);
+        this.#letGo(waiting);
+      });
+    }
     this.step(() => {
       this.#options.held.closeConnection(connection);
       const loop = this.#loops.get(connection);
@@ -466,23 +478,24 @@ export class Assignments {
     if (loop.waiting === undefined && loop.line.length >= lineLimit) {
       return { refused: 'line-full', limit: lineLimit };
     }
-    const queued: ChannelAssignment = deepFrozen({
+    const handed = {
       id: randomUUID(),
       connection: loop.connection,
       message,
       input,
       state: 'queued',
       since: this.#now(),
-    });
-    this.#open.set(queued.id, loop);
+    } as const;
+    this.#open.set(handed.id, loop);
     if (loop.waiting === undefined) {
+      const queued: ChannelAssignment = deepFrozen({ ...handed, place: loop.line.length + 1 });
       loop.line.push(queued);
       this.#options.told.assignmentQueued(queued);
       return { assignment: queued };
     }
     const { call } = loop.waiting;
     loop.waiting = undefined;
-    const taken = this.#take(loop, queued);
+    const taken = this.#take(loop, handed);
     call.answer(handedOver(taken));
     return { assignment: taken };
   }
@@ -502,10 +515,27 @@ export class Assignments {
     return loop;
   }
 
+  /**
+   * Tells each assignment of a line whose place changed, in line order, as a
+   * new record: after what moved them was told. A line about to be emptied
+   * whole (its connection absent) is told no place.
+   */
+  #tellPlaces(loop: Loop): void {
+    if (this.#stateOf(loop) === 'absent') return;
+    // The line is read anew at each one: a sink told of a place may cancel another.
+    for (let at = 0; at < loop.line.length; at += 1) {
+      const queued = loop.line[at] as ChannelAssignment;
+      if (queued.place === at + 1) continue;
+      const moved: ChannelAssignment = deepFrozen({ ...queued, place: at + 1 });
+      loop.line[at] = moved;
+      this.#options.told.assignmentQueued(moved);
+    }
+  }
+
   /** Makes an assignment its connection's own: `taken`, told, its silence counted from here. */
   #take(loop: Loop, queued: ChannelAssignment): ChannelAssignment {
     const taken: ChannelAssignment = deepFrozen({
-      ...queued,
+      ...unplaced(queued),
       state: 'taken',
       takenAt: this.#now(),
     });
@@ -524,7 +554,7 @@ export class Assignments {
     this.#open.delete(record.id);
     this.#settled.remember(record.id, state);
     const settled: ChannelAssignment = deepFrozen({
-      ...record,
+      ...unplaced(record),
       state,
       settledAt: this.#now(),
       ...outcome,
@@ -666,6 +696,12 @@ export class Assignments {
   #now(): string {
     return this.#options.clock().toISOString();
   }
+}
+
+/** An assignment without its place in line: only a queued one says where it stands. */
+function unplaced(assignment: ChannelAssignment): Omit<ChannelAssignment, 'place'> {
+  const { place: _place, ...rest } = assignment;
+  return rest;
 }
 
 /** The assignment held, as a text names it. */

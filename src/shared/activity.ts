@@ -100,18 +100,27 @@ export interface AskSettledEvent extends ActivityBase {
   readonly answer?: AskSettled['answer'];
 }
 
-/** A call of a channel tool, accepted or refused by its message's input schema. */
+/**
+ * A call of a channel tool: of a message's, accepted or refused, or of a
+ * tool of the assignment loop (the call that waits for the next
+ * assignment, one that returns a result, one that says an assignment cannot
+ * be done), whatever came of it.
+ */
 export interface ChannelCallEvent extends ActivityBase {
   readonly type: 'channel-call';
-  /** The message's name: the tool the agent called. */
+  /** The tool the agent called: a message's name, or a tool of the assignment loop. */
   readonly message: string;
-  /** The message's kind. */
-  readonly kind: 'notice' | 'request';
-  /** The arguments as the agent sent them, not as the input schema gives them. */
+  /** The message's kind; `assignment` for a tool of the assignment loop. */
+  readonly kind: 'notice' | 'request' | 'assignment';
+  /**
+   * The arguments as the agent sent them, not as a schema gives them. A
+   * result's or a failure's name their assignment: `{ assignment, result }`,
+   * `{ assignment, reason }`.
+   */
   readonly input: unknown;
   /** The agent's own id of the call, as its `tool-started` gave it, when the agent named it. */
   readonly call?: string;
-  /** Its id in `cockpit.channel`, when it was accepted. */
+  /** Its id in `cockpit.channel`, when a message's call was accepted; never for `assignment`. */
   readonly id?: string;
   /** The background task that called; absent for the session's own call. */
   readonly task?: ChannelTask;

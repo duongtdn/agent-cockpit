@@ -141,6 +141,17 @@ function mayBeAnAsksDialog(screen: ScreenSeen): boolean {
   return screen.shows === 'unknown' || (screen.shows === 'dialog' && screen.dialog === undefined);
 }
 
+/** What a rebuild reads of the app's channel. */
+export interface RebuiltChannel {
+  /**
+   * When this process began to take its sessions back: a channel call
+   * recorded later is on its way to it, not lost.
+   */
+  readonly startedAt: string;
+  /** Whether a tool of the channel's server is one of the assignment loop's. */
+  readonly isLoopTool: (tool: string) => boolean;
+}
+
 /**
  * Rebuilds a session found live: its course, whether it is heard past its
  * start, and what watches it.
@@ -149,21 +160,20 @@ function mayBeAnAsksDialog(screen: ScreenSeen): boolean {
  * @param read - Where its agent stands and its tasks; `undefined` when its record could not be read.
  * @param screen - What was read of its screen.
  * @param launch - How its launch gave its first prompt, and when.
- * @param startedAt - When this process began to take its sessions back: a
- * channel call recorded later is on its way to it, not lost.
+ * @param channel - What the rebuild reads of the app's channel.
  */
 export function rebuiltCourse(
   key: string,
   read: RecordStanding | undefined,
   screen: ScreenSeen,
   launch: LaunchFacts,
-  startedAt: string,
+  channel: RebuiltChannel,
 ): Rebuilt {
   const standing = read?.standing;
   if (standing?.kind === 'resting') {
     return heard({ session: restingSession(key, standing, read, screen) });
   }
-  if (standing?.kind === 'in-turn') return inTurnRebuilt(key, standing, read, screen, startedAt);
+  if (standing?.kind === 'in-turn') return inTurnRebuilt(key, standing, read, screen, channel);
   return nothingRecorded(key, screen, launch);
 }
 
@@ -220,7 +230,7 @@ function inTurnRebuilt(
   standing: Extract<AgentStanding, { kind: 'in-turn' }>,
   read: RecordStanding | undefined,
   screen: ScreenSeen,
-  startedAt: string,
+  channel: RebuiltChannel,
 ): Rebuilt {
   const tasks = read?.tasks ?? [];
   const turn = {
@@ -228,7 +238,7 @@ function inTurnRebuilt(
     ...(tasks.length === 0 ? {} : { tasksDuringTurn: tasks }),
   };
   const calls = ownCallsOf(standing);
-  const lostRequests = lostRequestsOf(standing, startedAt);
+  const lostRequests = lostRequestsOf(standing, channel);
   const atADialog = showsNoInputBox(screen);
   if (atADialog || lostRequests.length > 0) {
     const waitedOn = [...(atADialog ? calls : []), ...lostRequests];
@@ -261,14 +271,16 @@ function inTurnRebuilt(
  * The channel's calls open that the agent recorded by the start, oldest
  * first, as the requests lost with the stopped server. The agent records a
  * call before it sends it: one recorded since is on its way to this
- * process, which opens its request as it arrives.
+ * process, which opens its request as it arrives. A call of a tool of the
+ * assignment loop is no request: the new process keeps no assignment, and
+ * the agent learns of the stream gone by itself.
  */
 function lostRequestsOf(
   standing: Extract<AgentStanding, { kind: 'in-turn' }>,
-  startedAt: string,
+  { startedAt, isLoopTool }: RebuiltChannel,
 ): LostRequest[] {
   return byTime(standing.calls).flatMap(({ ref, at, channel }) =>
-    channel === undefined || Date.parse(at) > Date.parse(startedAt)
+    channel === undefined || isLoopTool(channel) || Date.parse(at) > Date.parse(startedAt)
       ? []
       : [{ ref, at, message: channel }],
   );

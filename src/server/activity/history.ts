@@ -55,7 +55,7 @@ export interface ActivityHistoryParts {
   readonly activity: ActivityPlaces;
   /** Reads a record of the agent's; `undefined` when the agent keeps none. */
   readonly readRecord: (request: RecordRequest) => Promise<RecordReading | undefined>;
-  /** The kind of a message of the app's channel; `undefined` for one it does not declare. */
+  /** The kind of a call of a tool of the app's channel; `undefined` for a tool it does not serve. */
   readonly channelKind?: (message: string) => ChannelCallEvent['kind'] | undefined;
 }
 

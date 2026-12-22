@@ -36,6 +36,9 @@ const everyField: { [C in CockpitErrorCode]: Required<CockpitErrorFields[C]> } =
   'already-settled': { id: 'a1', by: 'terminal' },
   'terminal-only': { id: 'a1' },
   'invalid-answer': { id: 'a1', issues },
+  'agent-absent': { target: { key: 'chapter-1' } },
+  'line-full': { target: { key: 'chapter-1' }, limit: 16 },
+  'invalid-input': { issues },
   'not-logged-in': {},
   'model-unavailable': { model: 'no-such-model' },
   'invalid-output': { issues, raw: '{"title": 1}' },
@@ -125,6 +128,46 @@ describe('CockpitError', () => {
     const summary = describeError(error);
 
     expect(summary).toBe('chapter-1 is waiting on 2');
+  });
+
+  it("narrows the fields of an assignment's refusals: whom it was for, the line's limit, the issues", () => {
+    const refusals: CockpitError[] = [
+      new CockpitError('agent-absent', 'No agent is in the loop.', {
+        target: { key: 'chapter-1' },
+      }),
+      new CockpitError('line-full', 'The line is full.', {
+        target: { key: 'chapter-1' },
+        limit: 16,
+      }),
+      new CockpitError('invalid-input', 'The input does not fit.', { issues }),
+    ];
+
+    expect(refusals.map(describeError)).toEqual([
+      'nobody for chapter-1',
+      '16 in line for chapter-1',
+      'chapters.0.title: Expected a string.',
+    ]);
+    expect(refusals.map((error) => JSON.parse(JSON.stringify(error)))).toEqual([
+      {
+        name: 'CockpitError',
+        code: 'agent-absent',
+        message: 'No agent is in the loop.',
+        target: { key: 'chapter-1' },
+      },
+      {
+        name: 'CockpitError',
+        code: 'line-full',
+        message: 'The line is full.',
+        target: { key: 'chapter-1' },
+        limit: 16,
+      },
+      {
+        name: 'CockpitError',
+        code: 'invalid-input',
+        message: 'The input does not fit.',
+        issues,
+      },
+    ]);
   });
 });
 
@@ -321,6 +364,12 @@ function describeError(error: CockpitError): string {
       return `${error.key} is ${error.state} on ${error.pending?.length ?? 0}`;
     case 'prompt-too-long':
       return `${error.length} over ${error.max}`;
+    case 'agent-absent':
+      return `nobody for ${error.target.key}`;
+    case 'line-full':
+      return `${error.limit} in line for ${error.target.key}`;
+    case 'invalid-input':
+      return error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`).join('; ');
     default:
       return error.message;
   }

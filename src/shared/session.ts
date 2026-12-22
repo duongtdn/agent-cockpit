@@ -3,8 +3,8 @@ import type { ChannelDenial } from './channel.js';
 /**
  * The state of a unit of work's session: `starting` (the agent is launching),
  * `idle` (it waits for a prompt), `busy` (it works on a turn), `waiting` (it
- * waits for a person: an ask, a channel request or something in the
- * terminal), `ended` (no agent runs).
+ * waits for a person or for the app: an ask, a channel request, something
+ * in the terminal, or its next assignment), `ended` (no agent runs).
  */
 export type SessionState = 'starting' | 'idle' | 'busy' | 'waiting' | 'ended';
 
@@ -17,17 +17,20 @@ export type StartupDialog = 'trust-folder' | 'bypass-permissions' | 'onboarding'
 
 /**
  * One thing a `waiting` session waits for: an ask of the agent's the app
- * can answer (`ask`), a channel request (`request`), or something only the
+ * can answer (`ask`), a channel request (`request`), something only the
  * terminal can answer (`terminal`): an ask answerable there only, a
- * start-up dialog, a panel. Asks are listed in the order they opened.
+ * start-up dialog, a panel; or its next assignment (`next-assignment`: the
+ * agent's call for one is open, and `channel.assign` hands it one). Asks
+ * are listed in the order they opened.
  */
 export interface Pending {
   /** What kind of thing waits. */
-  readonly kind: 'ask' | 'request' | 'terminal';
+  readonly kind: 'ask' | 'request' | 'terminal' | 'next-assignment';
   /**
    * The id of the ask or the channel request: an ask's or a request's to
    * answer it by, an ask answerable in the terminal only to find it among
-   * the asks followed; none for a dialog or a panel.
+   * the asks followed; none for a dialog or a panel, and none for
+   * `next-assignment`, which is answered by nothing.
    */
   readonly id?: string;
   /** The start-up dialog shown in the terminal, when it is a known one. */

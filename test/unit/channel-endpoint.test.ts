@@ -261,7 +261,7 @@ describe("the channel's endpoint", () => {
         capabilities: { tools: {} },
         serverInfo: { name: 'house', version: '0.0.0' },
         instructions:
-          "This server hands you work as assignments. Call next_assignment and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with return_<kind>, or call fail_assignment with a reason if it cannot be done, each time giving the assignment's id. Then call next_assignment again, every time, until the person tells you to stop. You hold one assignment at a time.",
+          "This server hands you work as assignments. Call next_assignment and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with return_<kind>, or call fail_assignment with a reason if it cannot be done, each time giving the assignment's id. Then call next_assignment again, every time, until the person tells you to stop. Wait for the result of return_<kind> or fail_assignment before you call next_assignment: never send the two calls together, since next_assignment is refused while you hold an assignment. You hold one assignment at a time.",
       },
     });
   });

@@ -15,7 +15,7 @@ export interface DenialSources {
   readonly server: string;
   /** The channel's URL, as the launch's MCP configuration names it. */
   readonly url: string;
-  /** The declaration's message names. */
+  /** The names of the channel's tools. */
   readonly messages: readonly string[];
   /** The agent's configuration folder, which holds the person's `settings.json`. */
   readonly configFolder: string;

@@ -7,6 +7,11 @@
  * @packageDocumentation
  */
 
-export type { ChannelShape } from '../shared/channel-shape.js';
+export type {
+  AssignInput,
+  AssignmentNames,
+  AssignmentResult,
+  ChannelShape,
+} from '../shared/channel-shape.js';
 export type { Assignment, Channel, ChannelMessage, Notice, Request } from './declaration.js';
 export { assignment, defineChannel, notice, request } from './declaration.js';

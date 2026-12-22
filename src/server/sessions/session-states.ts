@@ -23,6 +23,17 @@ export interface AskPending {
 }
 
 /**
+ * What a `waiting` session lists while its agent waits for its next
+ * assignment: no id, for there is nothing to answer it by.
+ */
+export interface WorkPending {
+  readonly kind: 'next-assignment';
+}
+
+/** What a `waiting` session lists for something its agent waits on: an ask, a request, its next assignment. */
+export type AgentPending = AskPending | WorkPending;
+
+/**
  * A session as the core follows it from its agent's events: the session as
  * it is listed, and what a later event needs that the session does not
  * carry.
@@ -191,7 +202,8 @@ export function tasksKnown(course: SessionCourse): readonly BackgroundTask[] {
 }
 
 /**
- * Gives the course once the agent asks a person: `waiting`, the ask listed
+ * Gives the course once the agent asks a person, or waits for its next
+ * assignment: `waiting`, the ask listed
  * after whatever the session waited for already, its `since` kept when it
  * waited already. A session not yet in a turn enters one, setting aside
  * the tasks it listed; the turn's prompt is no longer withdrawable, for the
@@ -202,7 +214,7 @@ export function tasksKnown(course: SessionCourse): readonly BackgroundTask[] {
  * @param now - The time the ask opened, as `since` holds it.
  * @returns The new course.
  */
-export function courseAsked(course: SessionCourse, ask: AskPending, now: string): SessionCourse {
+export function courseAsked(course: SessionCourse, ask: AgentPending, now: string): SessionCourse {
   if (course.session.state === 'waiting') {
     // Its own turn, beneath a task's ask, enters a turn as an own ask comes.
     const turn = underTheAsks(course, (own) => inTurn(own, now));
@@ -213,7 +225,8 @@ export function courseAsked(course: SessionCourse, ask: AskPending, now: string)
 }
 
 /**
- * Gives the course once a background task asks a person: `waiting`, the
+ * Gives the course once a background task asks a person, or waits for its
+ * next assignment: `waiting`, the
  * ask listed after whatever the session waited for already, its `since`
  * kept when it waited already. The session's own turn is left as it was,
  * beneath the ask: an `idle` session stays so, with its last message,
@@ -226,7 +239,7 @@ export function courseAsked(course: SessionCourse, ask: AskPending, now: string)
  */
 export function courseTaskAsked(
   course: SessionCourse,
-  ask: AskPending,
+  ask: AgentPending,
   now: string,
 ): SessionCourse {
   const { session } = course;
@@ -254,25 +267,26 @@ export function courseLetGo(course: SessionCourse, id: string): SessionCourse {
 }
 
 /**
- * The session as its own turn has it: the asks of background tasks set
- * aside. Not waiting, the session; waiting on any entry that is no task's
- * ask, waiting on those; waiting on tasks' asks alone, what is beneath.
+ * The session as its own turn has it: what background tasks wait on (an
+ * ask, a request, the next assignment) set aside. Not waiting, the
+ * session; waiting on any entry that is no task's, waiting on those;
+ * waiting on tasks' entries alone, what is beneath.
  *
  * @param course - The course as it is.
- * @param isTasks - Whether the ask of an id is a background task's.
+ * @param isTasks - Whether an entry of its list is a background task's.
  * @returns The session.
  */
-export function ownTurnOf(course: SessionCourse, isTasks: (id: string) => boolean): Session {
+export function ownTurnOf(course: SessionCourse, isTasks: (pending: Pending) => boolean): Session {
   const { session } = course;
   if (session.state !== 'waiting') return session;
-  const own = session.pending.filter((each) => each.id === undefined || !isTasks(each.id));
+  const own = session.pending.filter((each) => !isTasks(each));
   if (own.length === session.pending.length) return session;
   if (own.length > 0) return { ...session, pending: own };
   return course.beneath ?? session;
 }
 
 /** The course of a waiting session with the ask listed after what it waits for: `since` and `beneath` kept. */
-function listed(course: SessionCourse, waited: WaitingSession, ask: AskPending): SessionCourse {
+function listed(course: SessionCourse, waited: WaitingSession, ask: AgentPending): SessionCourse {
   return { ...course, session: { ...waited, pending: [...waited.pending, ask] } };
 }
 
@@ -283,7 +297,7 @@ function listed(course: SessionCourse, waited: WaitingSession, ask: AskPending):
 function waitingOn(
   course: SessionCourse,
   session: Session,
-  ask: AskPending,
+  ask: AgentPending,
   now: string,
 ): SessionCourse {
   const waiting: WaitingSession = {
@@ -313,9 +327,41 @@ export function courseSettled(
   ids: readonly string[],
   now: string,
 ): SessionCourse {
+  return courseWithout(course, (each) => each.id !== undefined && ids.includes(each.id), now);
+}
+
+/**
+ * Gives the course once the agent waits for its next assignment no more
+ * (handed one, or its call let go): the entry leaves the session's list; a
+ * session that waits for nothing more is what was beneath, else `busy`,
+ * from now.
+ *
+ * @param course - The course as it is.
+ * @param now - The time the wait ended, as `since` holds it.
+ * @returns The course, the same object when the session listed no such wait.
+ */
+export function courseWorkNoLongerAwaited(course: SessionCourse, now: string): SessionCourse {
+  return courseWithout(course, isWorkAwaited, now);
+}
+
+/** Whether a pending entry is the agent's wait for its next assignment. */
+export function isWorkAwaited(pending: Pending): boolean {
+  return pending.kind === 'next-assignment';
+}
+
+/**
+ * The course with the entries picked gone from the session's list: one
+ * that waits for nothing more goes on by what was beneath, else `busy`,
+ * from now. The same object when none was listed.
+ */
+function courseWithout(
+  course: SessionCourse,
+  leaves: (pending: Pending) => boolean,
+  now: string,
+): SessionCourse {
   const { session } = course;
   if (session.state !== 'waiting') return course;
-  const pending = session.pending.filter((each) => each.id === undefined || !ids.includes(each.id));
+  const pending = session.pending.filter((each) => !leaves(each));
   if (pending.length === session.pending.length) return course;
   if (pending.length > 0) return { ...course, session: { ...session, pending } };
   const { beneath, ...rest } = course;
@@ -515,9 +561,12 @@ export function waitsOnAnAsk(session: Session): boolean {
   return session.state === 'waiting' && session.pending.some(isAsk);
 }
 
-/** Whether the session lists something its agent waits on: an ask, or a channel request. */
+/** Whether the session lists something its agent waits on: an ask, a channel request, its next assignment. */
 function waitsOnItsAgent(session: Session): boolean {
-  return session.state === 'waiting' && session.pending.some((pending) => pending.id !== undefined);
+  return (
+    session.state === 'waiting' &&
+    session.pending.some((pending) => pending.id !== undefined || isWorkAwaited(pending))
+  );
 }
 
 /** Whether a pending entry is an ask of the agent's: one with an id, not a channel request. */

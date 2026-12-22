@@ -239,7 +239,7 @@ describe('a misfit', () => {
     ]);
   });
 
-  it('is told as a refusal: the input as sent, frozen, and its issues', async () => {
+  it('is told as a refusal: the input as sent, frozen, its issues, and no assignment ended', async () => {
     const { base, told } = await serveChannel();
     const sent = { rooms: [{ name: 3 }] };
 
@@ -262,6 +262,8 @@ describe('a misfit', () => {
     ]);
     expect(Object.isFrozen((refusal as { arguments: object }).arguments)).toBe(true);
     expect('input' in (refusal as object)).toBe(false);
+    // Nothing of the assignment loop ended here: the input was judged, and found wrong.
+    expect(refusal).not.toHaveProperty('ended');
   });
 });
 

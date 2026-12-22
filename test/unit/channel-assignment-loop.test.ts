@@ -25,6 +25,7 @@ import { callInMemory } from '../support/channel-in-memory.ts';
 import {
   assignmentIn,
   at,
+  besidesLoopCalls,
   callTool,
   checkResult,
   handed,
@@ -64,7 +65,7 @@ describe('the waiting call', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/event-stream');
     expect(await events.next()).toEqual(progressEvent(9, 1));
-    expect(served.told).toEqual([['presenceChanged', { ...WAITING, meta }]]);
+    expect(besidesLoopCalls(served.told)).toEqual([['presenceChanged', { ...WAITING, meta }]]);
     expect(served.server.presence('launch-1')).toEqual({ ...WAITING, meta });
     expect(served.server.pending()).toEqual([]);
     expect(idOf).not.toHaveBeenCalled();
@@ -106,12 +107,12 @@ describe('the waiting call', () => {
   it('is refused while an assignment is held, naming it and its result tool; then the result is taken and the next call held', async () => {
     const served = await serveLoop();
     const { id, assignment } = await holdAssignment(served, 1);
-    const toldBefore = [...served.told];
+    const toldBefore = besidesLoopCalls(served.told);
 
     const refused = await callTool(served, 2, 'next_assignment');
 
     expect(refused).toEqual(toolError(LOOP_TEXT.holds(id, 'check')));
-    expect(served.told).toEqual(toldBefore);
+    expect(besidesLoopCalls(served.told)).toEqual(toldBefore);
     expect(served.server.assignments()).toEqual([assignment]);
     expect(await callTool(served, 3, 'return_check', checkResult(id))).toEqual(
       textResult(LOOP_TEXT.returned(id)),
@@ -127,7 +128,7 @@ describe('the waiting call', () => {
     await rpc(served.base, cancellation(5));
 
     expect(await events.rest()).toEqual([END]);
-    expect(served.told).toEqual([
+    expect(besidesLoopCalls(served.told)).toEqual([
       ['presenceChanged', WAITING],
       ['presenceChanged', { connection: 'launch-1', state: 'absent', since: at(0) }],
     ]);
@@ -144,7 +145,7 @@ describe('the waiting call', () => {
     leaving.abort();
     await eventually(() => expect(presencesTold(served.told)).toHaveLength(2));
 
-    expect(served.told).toEqual([
+    expect(besidesLoopCalls(served.told)).toEqual([
       ['presenceChanged', WAITING],
       ['presenceChanged', { connection: 'launch-1', state: 'absent', since: at(0) }],
     ]);
@@ -178,7 +179,10 @@ describe('the waiting call', () => {
 
     expect(outcome).toEqual({ refused: 'no-agent' });
     expect(toldAtOnce).toEqual(['waiting', 'absent']);
-    expect(told.map(([sink]) => sink)).toEqual(['presenceChanged', 'presenceChanged']);
+    expect(besidesLoopCalls(told).map(([sink]) => sink)).toEqual([
+      'presenceChanged',
+      'presenceChanged',
+    ]);
     expect(waiting.frames).toEqual([]);
     expect(failures).toEqual([]);
     server.close();
@@ -232,7 +236,7 @@ describe('a result', () => {
   it('that does not fit is a tool error with each path under result: nothing told, still taken, then corrected', async () => {
     const served = await serveLoop();
     const { id, assignment } = await holdAssignment(served, 1);
-    const toldBefore = [...served.told];
+    const toldBefore = besidesLoopCalls(served.told);
 
     const misfit = await callTool(served, 2, 'return_check', checkResult(id, 'yes'));
 
@@ -241,7 +245,7 @@ describe('a result', () => {
         LOOP_TEXT.misfit('- result.passed: Invalid input: expected boolean, received string'),
       ),
     );
-    expect(served.told).toEqual(toldBefore);
+    expect(besidesLoopCalls(served.told)).toEqual(toldBefore);
     expect(served.server.assignments()).toEqual([assignment]);
     expect(await callTool(served, 3, 'return_check', checkResult(id, false))).toEqual(
       textResult(LOOP_TEXT.returned(id)),
@@ -333,13 +337,13 @@ describe('a result', () => {
   ])('is refused, its checks in their order: $title', async ({ held, tool, args, said }) => {
     const served = await serveLoop();
     const id = held ? (await holdAssignment(served, 1)).id : 'none';
-    const toldBefore = [...served.told];
+    const toldBefore = besidesLoopCalls(served.told);
     const openBefore = served.server.assignments();
 
     const answer = await callTool(served, 2, tool, args(id));
 
     expect(answer).toEqual(toolError(said(id)));
-    expect(served.told).toEqual(toldBefore);
+    expect(besidesLoopCalls(served.told)).toEqual(toldBefore);
     expect(served.server.assignments()).toEqual(openBefore);
   });
 
@@ -554,13 +558,13 @@ describe('the tool that says an assignment cannot be done', () => {
   ])('is refused, its checks in their order: $title', async ({ held, args, said }) => {
     const served = await serveLoop();
     const id = held ? (await holdAssignment(served, 1)).id : 'none';
-    const toldBefore = [...served.told];
+    const toldBefore = besidesLoopCalls(served.told);
     const openBefore = served.server.assignments();
 
     const answer = await callTool(served, 2, 'fail_assignment', args(id));
 
     expect(answer).toEqual(toolError(said(id)));
-    expect(served.told).toEqual(toldBefore);
+    expect(besidesLoopCalls(served.told)).toEqual(toldBefore);
     expect(served.server.assignments()).toEqual(openBefore);
   });
 });

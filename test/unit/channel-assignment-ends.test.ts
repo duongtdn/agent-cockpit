@@ -17,6 +17,7 @@ import {
 import {
   assignmentIn,
   at,
+  besidesLoopCalls,
   callTool,
   checkResult,
   fakeTimeouts,
@@ -29,13 +30,13 @@ import {
   type ServedLoop,
   serveLoop,
   settledTold,
+  unplaced,
   waitForWork,
 } from '../support/channel-loop.ts';
 
 /**
  * How assignments end without the agent or the app ending them: a closed
- * connection (its work `lost`), an id of an earlier process held as `lost`,
- * and a closed runtime, which tells nobody.
+ * connection (its work `lost`) and a closed runtime, which tells nobody.
  */
 
 beforeEach(fakeTimeouts);
@@ -66,7 +67,7 @@ function questWithHeldResultCheck() {
 }
 
 describe('a closed connection', () => {
-  it('loses its work: its request cancelled, its taken assignment lost, each queued one lost in order, then absent; another connection untouched', async () => {
+  it('loses its work: its request cancelled, its taken assignment lost, each queued one lost in order with no place, then absent; another connection untouched', async () => {
     const served = await serveLoop();
     const elsewhere = await waitForWork(served, 1, { token: OTHER_TOKEN });
     const a = await holdAssignment(served, 1);
@@ -85,10 +86,13 @@ describe('a closed connection', () => {
         { id: request.id, connection: 'launch-1', message: 'ask', by: 'cancelled', at: at(3000) },
       ],
       ['assignmentSettled', { ...a.assignment, ...lost }],
-      ['assignmentSettled', { ...b, ...lost }],
-      ['assignmentSettled', { ...c, ...lost }],
+      ['assignmentSettled', { ...unplaced(b), ...lost }],
+      ['assignmentSettled', { ...unplaced(c), ...lost }],
       ['presenceChanged', { connection: 'launch-1', state: 'absent', since: at(3000) }],
     ]);
+    // A line emptied whole: each had its place, and nobody is told one on the way out.
+    expect([b, c].map((queued) => (queued as { place?: number }).place)).toEqual([1, 2]);
+    for (const settled of settledTold(served.told)) expect(settled).not.toHaveProperty('place');
     expect(served.server.assignments()).toEqual([]);
     const { id } = handed(await served.server.assign('launch-2', 'check', { code: 'x' }));
     expect(
@@ -104,6 +108,26 @@ describe('a closed connection', () => {
 
     expect(await events.rest()).toEqual([END]);
     expect(presencesTold(served.told).map(({ state }) => state)).toEqual(['waiting', 'absent']);
+  });
+
+  it('while it waits beside a request of its own: absent is told before the request is settled, so that nobody is told the request gone by an agent still said to wait', async () => {
+    const served = await serveLoop();
+    await waitForWork(served, 1);
+    const { opened: request } = await openAsk(served, 2);
+    const toldBefore = served.told.length;
+
+    served.server.closeConnection('launch-1');
+
+    expect(
+      besidesLoopCalls(served.told.slice(toldBefore)).map(([sink, record]) => [
+        sink,
+        (record as { state?: string; by?: string }).state ?? (record as { by?: string }).by,
+      ]),
+    ).toEqual([
+      ['presenceChanged', 'absent'],
+      ['requestSettled', 'cancelled'],
+    ]);
+    expect(request.connection).toBe('launch-1');
   });
 
   it('with a cancelled assignment its agent was not told of: not settled again, absent told, and forgotten', async () => {
@@ -230,7 +254,7 @@ describe('an app that closes the connection from the sink told of a settlement',
       await end(served, id);
 
       const toldByTheEnd = served.told.slice(toldBefore);
-      expect(toldByTheEnd).toEqual([
+      expect(besidesLoopCalls(toldByTheEnd)).toEqual([
         ['assignmentSettled', expect.objectContaining({ id, state })],
         ['presenceChanged', expect.objectContaining({ connection: 'launch-1', state: 'absent' })],
       ]);
@@ -243,53 +267,6 @@ describe('an app that closes the connection from the sink told of a settlement',
       expect(served.failures).toEqual([]);
     },
   );
-});
-
-describe('an assignment of an earlier process', () => {
-  it('is held as lost: cancelling it is refused already settled, lost, and no sink is told', async () => {
-    const served = await serveLoop();
-
-    expect(served.server.assignmentLost('of-an-earlier-process')).toBe(true);
-
-    expect(served.server.cancel('of-an-earlier-process')).toEqual({
-      refused: 'already-settled',
-      state: 'lost',
-    });
-    expect(served.told).toEqual([]);
-  });
-
-  it('is never one in line here: nothing held, and it can still be cancelled', async () => {
-    const served = await serveLoop();
-    await holdAssignment(served, 1);
-    const queued = await queueCheck(served, 'b');
-
-    expect(served.server.assignmentLost(queued.id)).toBe(false);
-
-    expect(served.server.cancel(queued.id)).toEqual({
-      cancelled: expect.objectContaining({ id: queued.id, state: 'cancelled' }),
-    });
-  });
-
-  it('is never one taken here: nothing held, and it can still be cancelled', async () => {
-    const served = await serveLoop();
-    const { id } = await holdAssignment(served, 1);
-
-    expect(served.server.assignmentLost(id)).toBe(false);
-
-    expect(served.server.cancel(id)).toEqual({
-      cancelled: expect.objectContaining({ id, state: 'cancelled' }),
-    });
-  });
-
-  it('is never one settled here: nothing held, and it keeps its own state', async () => {
-    const served = await serveLoop();
-    const { id } = await holdAssignment(served, 1);
-    await callTool(served, 2, 'return_check', checkResult(id));
-
-    expect(served.server.assignmentLost(id)).toBe(false);
-
-    expect(served.server.cancel(id)).toEqual({ refused: 'already-settled', state: 'done' });
-  });
 });
 
 describe('a closed runtime', () => {

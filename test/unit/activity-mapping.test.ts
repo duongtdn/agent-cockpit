@@ -5,8 +5,10 @@ import {
   createActivityMapping,
 } from '../../src/server/activity/mapping.ts';
 import type { ChannelRecord } from '../../src/server/sessions/session-channels.ts';
-import type { ActivityEvent, PromptSource } from '../../src/shared/activity.ts';
+import type { ActivityEvent, ChannelCallEvent, PromptSource } from '../../src/shared/activity.ts';
 import type { Ask } from '../../src/shared/ask.ts';
+import { callKindOf } from '../../src/shared/channel-shape.ts';
+import { QUEST } from '../support/channel-client.ts';
 
 /**
  * The mapping from the driver's facts, and the core's, to activity events:
@@ -25,7 +27,7 @@ function at(milliseconds: number): string {
 /** A fresh mapping of the key, every prompt not the agent's the terminal's unless a test says. */
 function fresh(
   sourceOf: (prompt: PromptTaken) => Exclude<PromptSource, 'agent'> = () => 'terminal',
-  channelKind?: (message: string) => 'notice' | 'request' | undefined,
+  channelKind?: (message: string) => ChannelCallEvent['kind'] | undefined,
 ): ActivityMapping {
   return createActivityMapping({
     key: KEY,
@@ -643,6 +645,122 @@ describe('a channel call read from the record', () => {
     expect(feed(fresh(undefined, kinds), [[called('gone'), 0]])).toEqual([]);
     expect(feed(fresh(), [[called('publishModel'), 0]])).toEqual([]);
   });
+});
+
+describe("a call of a tool of the assignment loop, told by the channel's record", () => {
+  const task = { id: 'a1', type: 'general-purpose' };
+  const loopRecord = (tool: string, sent: unknown, ofTask?: typeof task): ChannelRecord => ({
+    type: 'loop',
+    key: KEY,
+    ref: 'toolu_7',
+    ...(ofTask === undefined ? {} : { task: ofTask }),
+    connection: 'conn-1',
+    tool,
+    arguments: sent,
+    at: at(10),
+    meta: {},
+  });
+
+  it.each([
+    ['next_assignment', {}],
+    ['return_check', { assignment: 'a-1', result: { passed: true } }],
+    ['fail_assignment', { assignment: 'a-1', reason: 'The file is missing.' }],
+  ])(
+    'is a channel call of kind assignment: %s, the tool as its message, the arguments as sent, the agent’s call, a task’s task, and no id',
+    (tool, sent) => {
+      const events = feed(fresh(), [
+        [{ type: 'channel-record', record: loopRecord(tool, sent) }, 10],
+        [{ type: 'channel-record', record: loopRecord(tool, sent, task) }, 20],
+      ]);
+
+      const own = {
+        type: 'channel-call',
+        ...of(10),
+        message: tool,
+        kind: 'assignment',
+        input: sent,
+        call: 'toolu_7',
+      };
+      expect(events).toEqual([own, { ...own, ...of(20), task }]);
+      expect(events[0]).not.toHaveProperty('id');
+      expect(events[0]).not.toHaveProperty('task');
+    },
+  );
+
+  it.each([
+    ['next_assignment', {}],
+    ['return_check', { assignment: 'a-1', result: { passed: true } }],
+    ['fail_assignment', { assignment: 'a-1', reason: 'The file is missing.' }],
+  ])('is the same event when the call of %s is read from the record', (tool, sent) => {
+    const kinds = (message: string) => callKindOf(QUEST, message);
+    const live = feed(fresh(undefined, kinds), [
+      [{ type: 'channel-record', record: loopRecord(tool, sent) }, 10],
+    ]);
+
+    const read = feed(fresh(undefined, kinds), [
+      [{ type: 'channel-called', ref: 'toolu_7', message: tool, input: sent }, 10],
+    ]);
+
+    expect(read).toEqual([
+      {
+        type: 'channel-call',
+        ...of(10),
+        message: tool,
+        kind: 'assignment',
+        input: sent,
+        call: 'toolu_7',
+      },
+    ]);
+    expect(read).toEqual(live);
+  });
+
+  it("tells nothing for an assignment's own name read from the record: it is no tool", () => {
+    const kinds = (message: string) => callKindOf(QUEST, message);
+
+    expect(
+      feed(fresh(undefined, kinds), [
+        [{ type: 'channel-called', ref: 'toolu_7', message: 'check', input: { code: 'x' } }, 10],
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe("a message's call answered with the news that its assignment ended", () => {
+  it.each([
+    ['say', 'notice', 'cancelled'],
+    ['ask', 'request', 'lost'],
+  ] as const)(
+    'is one channel call of the message %s, of its own kind %s, its input as sent, with no id',
+    (message, kind, state) => {
+      const refused: ChannelRecord = {
+        type: 'refused',
+        key: KEY,
+        ref: 'toolu_3',
+        connection: 'conn-1',
+        message,
+        kind,
+        arguments: { text: 1 },
+        issues: [],
+        ended: { assignment: 'a-1', state },
+        at: at(10),
+        meta: {},
+      };
+
+      const events = feed(fresh(), [[{ type: 'channel-record', record: refused }, 10]]);
+
+      expect(events).toEqual([
+        {
+          type: 'channel-call',
+          ...of(10),
+          message,
+          kind,
+          input: { text: 1 },
+          call: 'toolu_3',
+        },
+      ]);
+      expect(events[0]).not.toHaveProperty('id');
+    },
+  );
 });
 
 describe("a session's end", () => {

@@ -7,7 +7,7 @@ import { LIVENESS_INTERVAL_MS, SCREEN_INTERVAL_MS } from '../../src/server/sessi
 import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
 import { CockpitError, isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
-import { HOUSE, UUID } from '../support/channel-client.ts';
+import { HOUSE, QUEST, UUID } from '../support/channel-client.ts';
 import {
   type InMemoryExchange,
   resultFrameOf,
@@ -925,6 +925,118 @@ describe('the records for the activity listing', () => {
         arguments: { rooms: [] },
         input: { rooms: [], floors: 1 },
       }),
+    ]);
+  });
+});
+
+describe("the records of the assignment loop's calls", () => {
+  /** The session's world anew on a declaration with assignments, nothing followed. */
+  function questWorld(): void {
+    world.close();
+    world = channelWorld({ declaration: QUEST });
+  }
+
+  function loopCall(tool: string, args: unknown, ref: string, rpcId: number): InMemoryExchange {
+    return world.call(KEY, {
+      message: tool,
+      arguments: args,
+      rpcId,
+      meta: { 'claudecode/toolUseId': ref },
+    });
+  }
+
+  it('carry each call of a tool of the loop with its key, task, ref, connection, tool and arguments as sent, whatever came of it; a notice answered with a cancellation is one refused record with what ended; none for a call dropped while checked', async () => {
+    questWorld();
+    exitOnSignal = false;
+    await busySession();
+    const connection = world.sessions.channelLaunchOf(KEY)?.connection;
+    const at = T0.toISOString();
+    const place = { key: KEY, connection, at };
+    hook(taskCallStartedPath('a1', 'r1'));
+
+    loopCall('next_assignment', {}, 'r1', 1);
+    await settle();
+    loopCall('next_assignment', {}, 'r2', 2);
+    await settle();
+
+    const waited = {
+      type: 'loop',
+      ...place,
+      task: { id: 'a1', type: STUB_TASK_TYPE },
+      ref: 'r1',
+      tool: 'next_assignment',
+      arguments: {},
+      meta: { 'claudecode/toolUseId': 'r1' },
+    };
+    const refusedWait = {
+      type: 'loop',
+      ...place,
+      ref: 'r2',
+      tool: 'next_assignment',
+      arguments: {},
+      meta: { 'claudecode/toolUseId': 'r2' },
+    };
+    expect(world.records).toEqual([waited, refusedWait]);
+
+    const { id } = await world.channels.assign({ key: KEY }, 'check', { code: 'x' });
+    const misfit = { assignment: id, result: { passed: 'yes' } };
+    loopCall('return_check', misfit, 'r3', 3);
+    await settle();
+    await world.channels.cancel(id);
+    loopCall('say', { text: 'Half way.' }, 'r4', 4);
+    await settle();
+    const held = world.call(KEY, { message: 'next_assignment', rpcId: 5, bodyHeld: true });
+    await settle();
+    void world.sessions.end(KEY, 'app').catch(() => undefined);
+    await settle();
+    held.release();
+    await settle();
+
+    expect(world.records).toEqual([
+      waited,
+      refusedWait,
+      {
+        type: 'loop',
+        ...place,
+        ref: 'r3',
+        tool: 'return_check',
+        arguments: misfit,
+        meta: { 'claudecode/toolUseId': 'r3' },
+      },
+      {
+        type: 'refused',
+        ...place,
+        ref: 'r4',
+        message: 'say',
+        kind: 'notice',
+        arguments: { text: 'Half way.' },
+        issues: [],
+        ended: { assignment: id, state: 'cancelled' },
+        meta: { 'claudecode/toolUseId': 'r4' },
+      },
+    ]);
+  });
+});
+
+describe('the channel a launch gives the driver', () => {
+  it("names the declaration's messages when it has no assignment", async () => {
+    await busySession();
+
+    expect(world.driver.launches[0]?.channel?.messages).toEqual(['publishModel', 'awaitReview']);
+  });
+
+  it("names the tools the agent is served, not the declaration's keys: the loop's tools in place of each assignment's own name", async () => {
+    world.close();
+    world = channelWorld({ declaration: QUEST });
+    await busySession();
+
+    expect(world.driver.launches[0]?.channel?.messages).toEqual([
+      'say',
+      'ask',
+      'next_assignment',
+      'return_check',
+      'return_grade',
+      'fail_assignment',
     ]);
   });
 });

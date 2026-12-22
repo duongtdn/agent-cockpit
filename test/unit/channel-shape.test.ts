@@ -1,8 +1,24 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { Channel, ChannelShape } from '../../src/channel/index.ts';
 import type { CockpitClient, CockpitClientOptions } from '../../src/client/index.ts';
-import type { ChannelSettled, CockpitOptions } from '../../src/server/index.ts';
+import type {
+  ActivityEvent,
+  CancelResult,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelSettled,
+  Cockpit,
+  CockpitOptions,
+  Pending,
+} from '../../src/server/index.ts';
 import {
+  type AssignInput,
+  type AssignmentNames,
+  type AssignmentResult,
+  type CallInput,
+  callKindOf,
+  checkAssignmentName,
   checkMessageName,
   loopToolOf,
   messageKind,
@@ -10,6 +26,19 @@ import {
   toolNamesOf,
 } from '../../src/shared/channel-shape.ts';
 import { HOUSE, QUEST } from '../support/channel-client.ts';
+
+/** A declaration with no assignment whose request has the name the loop's waiting tool takes elsewhere. */
+const OWN_NEXT = {
+  next_assignment: { kind: 'request', description: 'The app’s own.', input: {}, output: {} },
+} as unknown as ChannelShape;
+
+/**
+ * Checks that two types are one, a type parameter still open among them,
+ * which `expectTypeOf` cannot compare: takes `true` only when they are.
+ */
+function sameType<A, B>(
+  _same: (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false,
+): void {}
 
 // What both sides read of a declaration, typed by its shape: the client imports no zod and no
 // server code, yet a declaration's types reach its handlers and its answers.
@@ -149,5 +178,178 @@ describe("the loop's tools, told from a declaration's messages", () => {
       'fail_assignment',
     ]);
     expect(toolNamesOf(HOUSE)).toEqual(['publishModel', 'awaitReview']);
+  });
+});
+
+describe('an assignment name, as `assign` and `followAssignments` take it', () => {
+  it.each(['check', 'grade'])('is taken: %s', (name) => {
+    expect(() => checkAssignmentName(QUEST, name)).not.toThrow();
+  });
+
+  it.each([
+    [undefined, 'check', 'The cockpit has no channel: no message "check".'],
+    [QUEST, 'nope', 'The channel declares no message "nope".'],
+    [QUEST, 'toString', 'The channel declares no message "toString".'],
+    [QUEST, 'say', 'The message "say" is a notice: only an assignment is handed.'],
+    [QUEST, 'ask', 'The message "ask" is a request: only an assignment is handed.'],
+  ])('is refused, a programming error: %#', (channel, name, said) => {
+    const refused = () => checkAssignmentName(channel, name);
+
+    expect(refused).toThrow(TypeError);
+    expect(refused).toThrow(new TypeError(said));
+  });
+});
+
+describe('what a call of a tool of the channel is, as the activity names it', () => {
+  it.each([
+    ['say', 'notice', QUEST],
+    ['ask', 'request', QUEST],
+    ['next_assignment', 'assignment', QUEST],
+    ['return_check', 'assignment', QUEST],
+    ['return_grade', 'assignment', QUEST],
+    ['fail_assignment', 'assignment', QUEST],
+    // An assignment's own name is no tool: the agent makes no call of it.
+    ['check', undefined, QUEST],
+    ['nope', undefined, QUEST],
+    ['return_say', undefined, QUEST],
+    // With no assignment declared the name is the app's own message.
+    ['next_assignment', 'request', OWN_NEXT],
+    ['next_assignment', undefined, undefined],
+  ] as const)('%s is %s (row %#)', (tool, kind, channel) => {
+    expect(callKindOf(channel, tool)).toBe(kind);
+  });
+});
+
+describe("a declaration's assignments, typed", () => {
+  it('names them, takes what the input schema takes, and returns what the output schema gives', () => {
+    expectTypeOf<AssignmentNames<typeof QUEST>>().toEqualTypeOf<'check' | 'grade'>();
+    expectTypeOf<AssignmentNames<typeof HOUSE>>().toEqualTypeOf<never>();
+
+    // The two sides of a schema with a default differ: `assign` takes the input, the record holds the output.
+    expectTypeOf<AssignInput<typeof QUEST, 'check'>>().toEqualTypeOf<{
+      code: string;
+      strict?: boolean | undefined;
+    }>();
+    expectTypeOf<CallInput<typeof QUEST, 'check'>>().toEqualTypeOf<{
+      code: string;
+      strict: boolean;
+    }>();
+    expectTypeOf<AssignmentResult<typeof QUEST, 'check'>>().toEqualTypeOf<{
+      passed: boolean;
+      notes: string;
+    }>();
+    expectTypeOf<AssignmentResult<typeof QUEST, 'grade'>>().toEqualTypeOf<number>();
+  });
+
+  it("types the server's members from the declaration, and the record by its state", () => {
+    // Its members do nothing: what is checked is what the compiler takes.
+    const channel = {
+      assign: async () => ({}),
+      cancel: async () => ({}),
+      presence: () => ({}),
+      followAssignments: () => () => {},
+    } as unknown as Cockpit<typeof QUEST>['channel'];
+    type Check = ChannelAssignment<
+      'check',
+      { code: string; strict: boolean },
+      { passed: boolean; notes: string }
+    >;
+
+    expectTypeOf(
+      channel.assign({ key: 'k' }, 'check', { code: 'x' }),
+    ).resolves.toEqualTypeOf<Check>();
+    // @ts-expect-error: a request is not handed
+    expect(() => channel.assign({ key: 'k' }, 'ask', { question: 'q' })).toBeDefined();
+    // @ts-expect-error: a notice is not handed
+    expect(() => channel.assign({ key: 'k' }, 'say', { text: 't' })).toBeDefined();
+    // @ts-expect-error: the input of another assignment
+    expect(() => channel.assign({ key: 'k' }, 'check', { answer: 'a' })).toBeDefined();
+    // @ts-expect-error: a request's assignments are not followed
+    expect(() => channel.followAssignments('ask', () => {})).toBeDefined();
+
+    channel.followAssignments('check', (assignment) => {
+      expectTypeOf(assignment).toEqualTypeOf<Check>();
+      expectTypeOf(assignment.input).toEqualTypeOf<{ code: string; strict: boolean }>();
+      // @ts-expect-error: a result is read only once the state says there is one
+      expect(() => assignment.output).toBeDefined();
+      if (assignment.state === 'done') {
+        expectTypeOf(assignment.output).toEqualTypeOf<{ passed: boolean; notes: string }>();
+        expectTypeOf(assignment.takenAt).toEqualTypeOf<string>();
+      }
+      if (assignment.state === 'queued') {
+        expectTypeOf(assignment.place).toEqualTypeOf<number>();
+        // @ts-expect-error: one in line was never taken
+        expect(() => assignment.takenAt).toBeDefined();
+      }
+      if (assignment.state === 'failed') {
+        expectTypeOf(assignment.reason).toEqualTypeOf<string>();
+      }
+      if (assignment.state === 'cancelled' || assignment.state === 'lost') {
+        expectTypeOf(assignment.takenAt).toEqualTypeOf<string | undefined>();
+        expectTypeOf(assignment.settledAt).toEqualTypeOf<string>();
+      }
+    });
+    expectTypeOf(channel.presence({ key: 'k' })).toEqualTypeOf<ChannelPresence>();
+    expectTypeOf(channel.cancel('an-id')).resolves.toEqualTypeOf<CancelResult>();
+  });
+
+  it('takes an assignment’s name known only as a type parameter: a helper of an app’s, generic over the assignment', () => {
+    type Quest = typeof QUEST;
+    // Never called: what is checked is what the compiler takes, and what it types the handler's.
+    const helpers = {
+      served<M extends 'check' | 'grade'>(
+        cockpit: Cockpit<Quest>,
+        message: M,
+        input: AssignInput<Quest, M>,
+      ) {
+        cockpit.channel.followAssignments(message, (assignment) => {
+          sameType<typeof assignment.input, CallInput<Quest, M>>(true);
+        });
+        return cockpit.channel.assign({ key: 'k' }, message, input);
+      },
+      browsed<M extends 'check' | 'grade'>(client: CockpitClient<Quest>, message: M) {
+        client.channel.followAssignments(message, (assignment) => {
+          if (assignment.state !== 'done') return;
+          sameType<typeof assignment.output, AssignmentResult<Quest, M>>(true);
+        });
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(2);
+  });
+
+  it('gives the browser the following and the cancel, typed as the server’s, and no way to assign', () => {
+    type Served = Cockpit<typeof QUEST>['channel'];
+    type Browsed = CockpitClient<typeof QUEST>['channel'];
+
+    expectTypeOf<Browsed['followAssignments']>().toEqualTypeOf<Served['followAssignments']>();
+    expectTypeOf<Browsed['followPresence']>().toEqualTypeOf<Served['followPresence']>();
+    expectTypeOf<Browsed['cancel']>().toEqualTypeOf<Served['cancel']>();
+    expectTypeOf<Browsed>().not.toHaveProperty('assign');
+    expectTypeOf<Browsed>().not.toHaveProperty('presence');
+    expectTypeOf<CockpitClient['channel']>().not.toHaveProperty('assign');
+
+    // With no declaration neither side takes a message.
+    const served = {
+      assign: async () => ({}),
+      followAssignments: () => () => {},
+    } as unknown as Cockpit['channel'];
+    const browsed = { followAssignments: () => () => {} } as unknown as CockpitClient['channel'];
+    // @ts-expect-error: no declaration, no assignment to hand
+    expect(() => served.assign({ key: 'k' }, 'check', {})).toBeDefined();
+    // @ts-expect-error: no declaration, no assignment to follow
+    expect(() => served.followAssignments('check', () => {})).toBeDefined();
+    // @ts-expect-error: no declaration, no assignment to follow
+    expect(() => browsed.followAssignments('check', () => {})).toBeDefined();
+  });
+
+  it('adds one value to each of two public unions, and the assignment a call was made within', () => {
+    expectTypeOf<Pending['kind']>().toEqualTypeOf<
+      'ask' | 'request' | 'terminal' | 'next-assignment'
+    >();
+    expectTypeOf<Extract<ActivityEvent, { type: 'channel-call' }>['kind']>().toEqualTypeOf<
+      'notice' | 'request' | 'assignment'
+    >();
+    expectTypeOf<ChannelCall['assignment']>().toEqualTypeOf<string | undefined>();
   });
 });

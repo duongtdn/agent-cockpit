@@ -1,6 +1,7 @@
 import {
   ACTIVITY_HISTORY_PATH,
   ASKS_ANSWER_PATH,
+  CHANNEL_CANCEL_PATH,
   CHANNEL_RESPOND_PATH,
   END_PATH,
   FOLLOW_CHANNEL_PATH,
@@ -31,7 +32,8 @@ type OperationRoute =
   | 'sessions'
   | 'history'
   | 'answer'
-  | 'respond';
+  | 'respond'
+  | 'cancel';
 
 /** Where an HTTP request under the mount goes. */
 export type RequestRoute =
@@ -72,6 +74,7 @@ const REQUEST_PATHS: Readonly<Record<string, { method: string; route: OperationR
   [ACTIVITY_HISTORY_PATH]: { method: 'POST', route: 'history' },
   [ASKS_ANSWER_PATH]: { method: 'POST', route: 'answer' },
   [CHANNEL_RESPOND_PATH]: { method: 'POST', route: 'respond' },
+  [CHANNEL_CANCEL_PATH]: { method: 'POST', route: 'cancel' },
 };
 
 /**

@@ -83,9 +83,10 @@ export interface ActivityMappingOptions {
    */
   readonly sourceOf: (prompt: PromptTakenFact) => Exclude<PromptSource, 'agent'>;
   /**
-   * The kind of a message of the app's channel, as its declaration gives
-   * it; `undefined` for one it does not declare. A channel call read from
-   * the record is told only with a kind; none is told without this.
+   * The kind of a call of a tool of the app's channel, as its declaration
+   * gives it: a message's, or `assignment` for a tool of the assignment
+   * loop; `undefined` for a tool it does not serve. A channel call read
+   * from the record is told only with a kind; none is told without this.
    */
   readonly channelKind?: (message: string) => ChannelCallEvent['kind'] | undefined;
 }
@@ -332,12 +333,16 @@ export function createActivityMapping({
 
   function channelCall(record: ChannelRecord, at: string): ChannelCallEvent[] {
     if (record.type === 'settled') return [];
+    // A call of a tool of the assignment loop is told by its tool: a result names its assignment in its input.
+    const called =
+      record.type === 'loop'
+        ? ({ message: record.tool, kind: 'assignment' } as const)
+        : { message: record.message, kind: record.kind };
     return [
       {
         type: 'channel-call',
         ...base(at),
-        message: record.message,
-        kind: record.kind,
+        ...called,
         input: record.arguments,
         ...(record.ref === undefined ? {} : { call: record.ref }),
         ...(record.type === 'call' ? { id: record.id } : {}),

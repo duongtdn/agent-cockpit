@@ -547,6 +547,17 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   it was launched with, its `--settings` file rewritten; 40 hooks to an
   address that does not answer leave it working; 41 a stateless MCP
   server started again at its address used with no new `initialize`),
+  `assignments` (230–235, the assignment loop through the cockpit's
+  `channel.assign`, the model scripted: 230 ten rounds in one turn, each
+  handed, taken, returned and told done, the session listing
+  `next-assignment` between two; 231 a result that does not fit corrected
+  in the turn; 232 a cancel while a request is open within the assignment;
+  233 an interrupt while the agent waits for work, then back in the loop;
+  234 a restart of the app's server with one taken and one queued, once
+  the agent recorded the handing; 235 a waiting call while an assignment
+  is held, refused, the loop going on. A tool error the model is given may
+  end with a paragraph of the agent's own, for a tool the model called
+  without loading it: the rows read the cockpit's text at its start),
   `mcp-calls` (34–36 and 43 `slow`, above; 71 `MCP_TOOL_TIMEOUT` cutting
   a call of a server with no `timeout` of its own, whatever its progress).
   These two, and rows 56–58 of `channel` (the allow rule by mode, the
@@ -846,8 +857,12 @@ whose assertion is made at its owning level is not written.
   generated test of interleavings (`test/unit/session-interleavings.test.ts`,
   its one list of commands). What can happen to the channel's
   assignment loop (a call of the agent's, a move of the app's, a timer)
-  joins its own (`test/unit/channel-assignment-interleavings.test.ts`). A generated test runs through `checkGenerated`,
-  never `fc.assert`.
+  joins its own (`test/unit/channel-assignment-interleavings.test.ts`); what
+  the loop does to a session (a waiting call of its own or a task's, an
+  assign, a cancel, the grace and the silence limit, a follower that calls
+  the cockpit from its handler) joins the sessions' list, and a call of a
+  tool of the loop the seam's (`test/unit/activity-history-seam.test.ts`).
+  A generated test runs through `checkGenerated`, never `fc.assert`.
 - **A test waits for the effect it needs, never for a time.** Every bound a
   test waits under comes from `test/support/patience.ts` (`PATIENCE`),
   multiplied by `COCKPIT_TEST_SLOWNESS` (1 here, 2 in `check:ci`, on CI and

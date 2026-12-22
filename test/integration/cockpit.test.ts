@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -25,10 +26,11 @@ import {
 } from '../../src/server/index.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import { SessionsClosedError } from '../../src/server/sessions/sessions.ts';
+import type { ChannelAssignment, ChannelPresence } from '../../src/shared/channel.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { SESSION_ENDED_CLOSE_CODE } from '../../src/shared/wire.ts';
 import { writeAgentShim } from '../support/agent-shim.ts';
-import { HOUSE } from '../support/channel-client.ts';
+import { HOUSE, QUEST, readEvents, rpc, toolCall } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { fakeAgentCommand } from '../support/fake-agent/launching.ts';
 import { release, writeScript } from '../support/fake-agent/script.ts';
@@ -710,6 +712,76 @@ describe('creating and closing the cockpit', () => {
   });
 });
 
+/** The channel's epoch, as its first message names the process that serves it. */
+const EPOCH = /^[0-9a-f]{12}$/;
+
+/** A grace short enough to run out well within a condition's patience. */
+const GRACE_MS = Math.round(PATIENCE.condition / 5);
+
+/** A time as the wire writes one. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * The agent's MCP client, played by the test: the fake agent plays no
+ * answered call, so the test posts to the channel's endpoint itself, with
+ * the launch's token as the session's `mcp.json` gives it.
+ */
+interface AgentsClient {
+  /** Makes a call and comes back once its stream is open: a waiting call is held from then on. */
+  call(id: number, tool: string, input?: unknown): Promise<Response>;
+  /** Makes a call that is answered, and reads its stream to the end. */
+  answered(id: number, tool: string, input?: unknown): Promise<unknown[]>;
+}
+
+/** The MCP client of a key's session; its open streams are cut after the test. */
+function agentsClientOf(stateDirectory: string, key: string): AgentsClient {
+  const config = JSON.parse(
+    readFileSync(join(stateDirectory, 'sessions', key, 'mcp.json'), 'utf8'),
+  ) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> };
+  const [server] = Object.values(config.mcpServers) as [
+    { url: string; headers: Record<string, string> },
+  ];
+  const cut = new AbortController();
+  cleanups.push(async () => cut.abort());
+  const call = (id: number, tool: string, input: unknown = {}) =>
+    rpc(server.url, toolCall(id, tool, input), {
+      token: null,
+      headers: server.headers,
+      path: new URL(server.url).pathname,
+      signal: cut.signal,
+    });
+  return {
+    call,
+    answered: async (id, tool, input) => readEvents(await call(id, tool, input)).rest(),
+  };
+}
+
+/** The channel of a cockpit that declared {@link QUEST}. */
+function questOf(cockpit: Cockpit) {
+  return (cockpit as unknown as Cockpit<typeof QUEST>).channel;
+}
+
+/** The messages of one type a channel socket received, parsed, in order. */
+function messagesOf(follower: OpenSocket, type: string, from = 0): Record<string, unknown>[] {
+  return follower.messages
+    .slice(from)
+    .map((message) => JSON.parse(String(message)) as Record<string, unknown>)
+    .filter((message) => message.type === type);
+}
+
+/** Waits for the socket's next message of a type that passes a test, and gives it parsed. */
+async function messageOf(
+  follower: OpenSocket,
+  type: string,
+  test: (message: Record<string, unknown>) => boolean = () => true,
+): Promise<unknown> {
+  const found = await follower.next((message) => {
+    const parsed = JSON.parse(String(message)) as Record<string, unknown>;
+    return parsed.type === type && test(parsed);
+  });
+  return JSON.parse(String(found));
+}
+
 describe("the channel's endpoint, on real sockets", () => {
   it("takes the launch's token from its mcp.json for initialize and tools/list, then refuses it 401 once the session ended", async () => {
     const { cockpit, directory, stateDirectory } = await newCockpit([explain as unknown as Job], {
@@ -765,7 +837,16 @@ describe("the channel's endpoint, on real sockets", () => {
     const { base } = await mount(onFastify, cockpit);
     const follower = await openedSocket(ws(base, '/follow/channel'), { token });
     const first = await follower.next(() => true);
-    expect(JSON.parse(String(first))).toEqual({ type: 'channel', pending: [], settled: [] });
+    expect(JSON.parse(String(first))).toEqual({
+      type: 'channel',
+      pending: [],
+      settled: [],
+      epoch: expect.stringMatching(EPOCH),
+      at: expect.stringMatching(ISO_TIME),
+      assignments: [],
+      assignmentsSettled: [],
+      presence: [],
+    });
     writeScript(directory, [{ do: 'stay-busy' }]);
     await cockpit.run('explain', { file: 'README.md' });
     const config = JSON.parse(
@@ -807,5 +888,119 @@ describe("the channel's endpoint, on real sockets", () => {
     // The app's server closes only once its sockets are gone.
     follower.socket.close();
     await follower.closed;
+  });
+
+  it("carries the assignment loop over the browser's WebSocket and its cancel route, and hands work by no route: the agent's waiting call told as a presence, an assignment taken, its cancel answered 200 and told, an id never handed 404 unknown-id, a POST to /channel/assign 404 with nothing told", async () => {
+    const key = 'explain-readme-md';
+    const { cockpit, token, directory, stateDirectory } = await newCockpit(
+      [explain as unknown as Job],
+      { channel: QUEST } as Partial<CockpitOptions>,
+    );
+    const channel = questOf(cockpit);
+    const { base } = await mount(onFastify, cockpit);
+    const follower = await openedSocket(ws(base, '/follow/channel'), { token });
+    expect(JSON.parse(String(await follower.next(() => true)))).toEqual({
+      type: 'channel',
+      pending: [],
+      settled: [],
+      epoch: expect.stringMatching(EPOCH),
+      at: expect.stringMatching(ISO_TIME),
+      assignments: [],
+      assignmentsSettled: [],
+      presence: [],
+    });
+    const followed: ChannelAssignment[] = [];
+    channel.followAssignments('check', (assignment) => void followed.push(assignment));
+    writeScript(directory, [{ do: 'stay-busy' }]);
+    await cockpit.run('explain', { file: 'README.md' });
+    const agent = agentsClientOf(stateDirectory, key);
+
+    const waiting = await agent.call(1, 'next_assignment');
+    expect(await messageOf(follower, 'channel-presence')).toMatchObject({
+      type: 'channel-presence',
+      presence: { state: 'waiting', session: { key } },
+    });
+
+    const taken = await channel.assign({ key }, 'check', { code: 'x' });
+    expect(taken).toMatchObject({ state: 'taken', message: 'check', session: { key } });
+    expect(await messageOf(follower, 'channel-assignment')).toEqual({
+      type: 'channel-assignment',
+      assignment: JSON.parse(JSON.stringify(taken)),
+    });
+    await readEvents(waiting).rest();
+
+    const cancelled = await post(`${base}/channel/cancel`, { id: taken.id }, { token });
+    expect(cancelled.status).toBe(200);
+    expect(JSON.parse(cancelled.body)).toEqual({ action: 'cancelled', state: 'cancelled' });
+    expect(
+      await messageOf(
+        follower,
+        'channel-assignment',
+        (message) => (message.assignment as ChannelAssignment).state === 'cancelled',
+      ),
+    ).toMatchObject({ assignment: { id: taken.id, state: 'cancelled' } });
+
+    const never = randomUUID();
+    const unknown = await post(`${base}/channel/cancel`, { id: never }, { token });
+    expect(unknown.status).toBe(404);
+    expect(errorOf(unknown.body)).toMatchObject({ code: 'unknown-id', id: never });
+
+    const toldBefore = followed.length;
+    const receivedBefore = follower.messages.length;
+    const assigned = await post(
+      `${base}/channel/assign`,
+      { key, message: 'check', input: { code: 'y' } },
+      { token },
+    );
+    expect(assigned.status).toBe(404);
+    // What the route told, had it handed anything, would be on the socket before what follows:
+    // the agent reads the cancellation's news, then waits again, and the socket says so.
+    await agent.answered(2, 'next_assignment');
+    await agent.call(3, 'next_assignment');
+    await eventually(() =>
+      expect(
+        messagesOf(follower, 'channel-presence', receivedBefore).map(
+          (message) => (message.presence as ChannelPresence).state,
+        ),
+      ).toContain('waiting'),
+    );
+    expect(messagesOf(follower, 'channel-assignment', receivedBefore)).toEqual([]);
+    expect(followed).toHaveLength(toldBefore);
+
+    follower.socket.close();
+    await follower.closed;
+  });
+
+  it("gives the runtime the limits of the cockpit's options: with a line of one, a second queued assignment is refused line-full, limit 1; with a short grace, the agent that returned its result and waits no more is told absent", async () => {
+    const key = 'explain-readme-md';
+    const { cockpit, directory, stateDirectory } = await newCockpit([explain as unknown as Job], {
+      port: APP_PORT,
+      channel: QUEST,
+      assignments: { lineLimit: 1, grace: `${GRACE_MS}ms` },
+    } as Partial<CockpitOptions>);
+    const channel = questOf(cockpit);
+    const presences: ChannelPresence[] = [];
+    channel.followPresence((presence) => void presences.push(presence));
+    writeScript(directory, [{ do: 'stay-busy' }]);
+    await cockpit.run('explain', { file: 'README.md' });
+    const agent = agentsClientOf(stateDirectory, key);
+    const waiting = await agent.call(1, 'next_assignment');
+    await eventually(() => expect(presences.at(-1)).toMatchObject({ state: 'waiting' }));
+
+    const taken = await channel.assign({ key }, 'check', { code: 'a' });
+    await readEvents(waiting).rest();
+    const queued = await channel.assign({ key }, 'check', { code: 'b' });
+    expect([taken.state, queued.state]).toEqual(['taken', 'queued']);
+    await expect(channel.assign({ key }, 'check', { code: 'c' })).rejects.toMatchObject({
+      code: 'line-full',
+      target: { key },
+      limit: 1,
+    });
+
+    await agent.answered(2, 'return_check', { assignment: taken.id, result: { passed: true } });
+
+    await eventually(() =>
+      expect(presences.at(-1)).toMatchObject({ state: 'absent', session: { key } }),
+    );
   });
 });

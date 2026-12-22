@@ -36,10 +36,14 @@ export type {
   QuestionOption,
 } from '../shared/ask.js';
 export type {
+  CancelResult,
+  ChannelAssignment,
   ChannelCall,
   ChannelDenial,
+  ChannelPresence,
   ChannelRequest,
   ChannelSettled,
+  ChannelTarget,
 } from '../shared/channel.js';
 export type { CockpitErrorCode, CockpitErrorFields, Issue } from '../shared/cockpit-error.js';
 export { CockpitError, isCockpitError } from '../shared/cockpit-error.js';

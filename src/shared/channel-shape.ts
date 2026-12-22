@@ -37,7 +37,35 @@ export type RequestNames<C> = {
     : never;
 }[MessageNames<C>];
 
-/** What a call of a message carries as its input: the input schema's output. */
+/** The names of a declaration's assignments: the messages `assign` and `followAssignments` take. */
+export type AssignmentNames<C> = {
+  [M in MessageNames<C>]: C extends ChannelShape
+    ? C[M]['kind'] extends 'assignment'
+      ? M
+      : never
+    : never;
+}[MessageNames<C>];
+
+/** What `assign` takes for an assignment: its input schema's input. */
+export type AssignInput<C, M extends string> = C extends ChannelShape
+  ? M extends keyof C
+    ? C[M]['input']['_zod']['input']
+    : never
+  : never;
+
+/** What an assignment returns: its output schema's output. */
+export type AssignmentResult<C, M extends string> = C extends ChannelShape
+  ? M extends keyof C
+    ? C[M] extends { readonly output: SchemaShape }
+      ? C[M]['output']['_zod']['output']
+      : never
+    : never
+  : never;
+
+/**
+ * What a call of a message carries as its input, and an assignment's record
+ * as what the agent was sent: the input schema's output.
+ */
 export type CallInput<C, M extends string> = C extends ChannelShape
   ? M extends keyof C
     ? C[M]['input']['_zod']['output']
@@ -89,14 +117,7 @@ export function checkMessageName(
   name: string,
   requestsOnly: boolean,
 ): void {
-  const kind = messageKind(channel, name);
-  if (kind === undefined) {
-    throw new TypeError(
-      channel === undefined
-        ? `The cockpit has no channel: no message ${JSON.stringify(name)}.`
-        : `The channel declares no message ${JSON.stringify(name)}.`,
-    );
-  }
+  const kind = declaredKind(channel, name);
   if (kind === 'assignment') {
     throw new TypeError(
       requestsOnly
@@ -109,6 +130,34 @@ export function checkMessageName(
       `The message ${JSON.stringify(name)} is a notice: only a request is followed.`,
     );
   }
+}
+
+/**
+ * Checks a message name as `assign` and `followAssignments` take it,
+ * against the declaration: only an assignment is handed.
+ *
+ * @param channel - The declaration; none when the app gave none.
+ * @param name - The message's name.
+ * @throws `TypeError` for a name the declaration does not hold, every name
+ * when there is none, a notice and a request.
+ */
+export function checkAssignmentName(channel: ChannelShape | undefined, name: string): void {
+  const kind = declaredKind(channel, name);
+  if (kind === 'assignment') return;
+  throw new TypeError(
+    `The message ${JSON.stringify(name)} is a ${kind}: only an assignment is handed.`,
+  );
+}
+
+/** A declared message's kind; a name the declaration does not hold is a programming error. */
+function declaredKind(channel: ChannelShape | undefined, name: string): MessageShape['kind'] {
+  const kind = messageKind(channel, name);
+  if (kind !== undefined) return kind;
+  throw new TypeError(
+    channel === undefined
+      ? `The cockpit has no channel: no message ${JSON.stringify(name)}.`
+      : `The channel declares no message ${JSON.stringify(name)}.`,
+  );
 }
 
 /** The tool an agent waits for an assignment on. */
@@ -153,6 +202,25 @@ export function loopToolOf(channel: ChannelShape | undefined, tool: string): Loo
   if (!tool.startsWith(RESULT_TOOL_PREFIX)) return undefined;
   const message = tool.slice(RESULT_TOOL_PREFIX.length);
   return messageKind(channel, message) === 'assignment' ? { tool: 'return', message } : undefined;
+}
+
+/**
+ * Tells what a call of a tool of a declaration's server is, as the activity
+ * names it.
+ *
+ * @param channel - The declaration; none when there is none.
+ * @param tool - The tool's name, as the agent called it.
+ * @returns `notice` or `request` for a message's tool; `assignment` for a
+ * tool of the assignment loop; `undefined` for an assignment's own name
+ * (the agent makes no call of it) and any other name.
+ */
+export function callKindOf(
+  channel: ChannelShape | undefined,
+  tool: string,
+): 'notice' | 'request' | 'assignment' | undefined {
+  if (loopToolOf(channel, tool) !== undefined) return 'assignment';
+  const kind = messageKind(channel, tool);
+  return kind === 'assignment' ? undefined : kind;
 }
 
 /**

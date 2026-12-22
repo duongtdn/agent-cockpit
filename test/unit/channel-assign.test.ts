@@ -19,6 +19,7 @@ import {
 import {
   assignmentIn,
   at,
+  besidesLoopCalls,
   callTool,
   checkResult,
   handed,
@@ -27,6 +28,7 @@ import {
   presencesTold,
   queueCheck,
   serveLoop,
+  unplaced,
   waitForWork,
 } from '../support/channel-loop.ts';
 import { eventually } from '../support/eventually.ts';
@@ -80,7 +82,7 @@ describe('an assignment handed to an agent that waits', () => {
       ),
       END,
     ]);
-    expect(served.told).toEqual([
+    expect(besidesLoopCalls(served.told)).toEqual([
       ['presenceChanged', expect.objectContaining({ state: 'waiting' })],
       ['assignmentTaken', handed(outcome)],
       [
@@ -107,7 +109,7 @@ describe('an assignment handed to an agent that waits', () => {
 });
 
 describe('an assignment handed while the agent is on other work', () => {
-  it('is queued: an id of its own, queued told, no presence told, and its place in the open ones', async () => {
+  it('is queued with its place, 1 the next to be taken: an id of its own, queued told, no presence told, and listed among the open ones', async () => {
     const served = await serveLoop();
     const { assignment: taken } = await holdAssignment(served, 1);
     const toldBefore = served.told.length;
@@ -123,10 +125,21 @@ describe('an assignment handed while the agent is on other work', () => {
         message: 'check',
         input: { code: 'b', strict: false },
         state: 'queued',
+        place: 1,
         since: at(3000),
       },
     });
-    expect(handed(second).state).toBe('queued');
+    expect(handed(second)).toEqual({
+      id: expect.stringMatching(UUID),
+      connection: 'launch-1',
+      message: 'grade',
+      input: { answer: 'c' },
+      state: 'queued',
+      place: 2,
+      since: at(3000),
+    });
+    // Only a queued one says where it stands.
+    expect(taken).not.toHaveProperty('place');
     expect(new Set([taken.id, handed(first).id, handed(second).id]).size).toBe(3);
     expect(served.told.slice(toldBefore)).toEqual([
       ['assignmentQueued', handed(first)],
@@ -151,13 +164,84 @@ describe('an assignment handed while the agent is on other work', () => {
     expect(assignmentIn(second)).toEqual({ id: b.id, kind: 'check', input: b.input });
     expect(assignmentIn(third)).toEqual({ id: c.id, kind: 'check', input: c.input });
     expect(toldOf(served.told, 'assignmentTaken').slice(1)).toEqual([
-      { ...b, state: 'taken', takenAt: at(0) },
-      { ...c, state: 'taken', takenAt: at(0) },
+      { ...unplaced(b), state: 'taken', takenAt: at(0) },
+      { ...unplaced(c), state: 'taken', takenAt: at(0) },
     ]);
+    for (const taken of toldOf(served.told, 'assignmentTaken')) {
+      expect(taken).not.toHaveProperty('place');
+    }
     // The clock stood still, so nothing of its presence changed: no `waiting` between two of the line.
     expect(presencesTold(served.told)).toHaveLength(presencesBefore);
     await waitForWork(served, 7);
     expect(served.server.presence('launch-1').state).toBe('waiting');
+  });
+
+  it('tells each one behind its new place once the head is taken, after the taking is told', async () => {
+    const served = await serveLoop();
+    const a = await holdAssignment(served, 1);
+    const b = await queueCheck(served, 'b');
+    const c = await queueCheck(served, 'c');
+    const d = await queueCheck(served, 'd');
+    await callTool(served, 2, 'return_check', checkResult(a.id));
+    const toldBefore = served.told.length;
+    served.setTime(5000);
+
+    await callTool(served, 3, 'next_assignment');
+
+    const cMoved = { ...c, place: 1 };
+    const dMoved = { ...d, place: 2 };
+    expect(served.told.slice(toldBefore)).toEqual([
+      ['loopCalled', expect.objectContaining({ tool: 'next_assignment' })],
+      ['assignmentTaken', { ...unplaced(b), state: 'taken', takenAt: at(5000) }],
+      ['assignmentQueued', cMoved],
+      ['assignmentQueued', dMoved],
+      [
+        'presenceChanged',
+        { connection: 'launch-1', state: 'working', since: at(0), silentSince: at(5000) },
+      ],
+    ]);
+    // A new frozen record each time: what was told before still says the place it had.
+    expect([b.place, c.place, d.place]).toEqual([1, 2, 3]);
+    const retold = toldOf(served.told, 'assignmentQueued').slice(-2);
+    expect(retold.every(isDeeplyFrozen)).toBe(true);
+    expect(served.server.assignments().slice(1)).toEqual([cMoved, dMoved]);
+  });
+
+  describe('with three in line, one cancelled', () => {
+    it.each([
+      { cancelled: 'the first', at: 0, retold: [1, 2] },
+      { cancelled: 'the middle one', at: 1, retold: [2] },
+      { cancelled: 'the last', at: 2, retold: [] },
+    ])(
+      '$cancelled: settled with no place, then only those behind it told their new place',
+      async ({ at: index, retold }) => {
+        const served = await serveLoop();
+        await holdAssignment(served, 1);
+        const line = [
+          await queueCheck(served, 'b'),
+          await queueCheck(served, 'c'),
+          await queueCheck(served, 'd'),
+        ];
+        const toldBefore = served.told.length;
+        served.setTime(4000);
+        const gone = line[index] as (typeof line)[number];
+
+        served.server.cancel(gone.id);
+
+        const settled = { ...unplaced(gone), state: 'cancelled', settledAt: at(4000) };
+        expect(served.told.slice(toldBefore)).toEqual([
+          ['assignmentSettled', settled],
+          ...retold.map((position) => ['assignmentQueued', { ...line[position], place: position }]),
+        ]);
+        expect(toldOf(served.told, 'assignmentSettled').at(-1)).not.toHaveProperty('place');
+        expect(
+          served.server
+            .assignments()
+            .slice(1)
+            .map((queued) => (queued as { place?: number }).place),
+        ).toEqual([1, 2]);
+      },
+    );
   });
 
   it('is refused once the line holds its limit, an option: nothing told, the line unchanged, and room again once one is taken', async () => {

@@ -369,6 +369,52 @@ describe('entries derived from a kept one', () => {
   const written = (...each: readonly unknown[]) =>
     `${each.map((entry) => JSON.stringify(entry)).join('\n')}\n`;
 
+  it("a call of a tool of the assignment loop: the channel's, when the tools' names are given; an assignment's own name is no tool", async () => {
+    const called = lines('channel-calls')[2]?.entry as {
+      message: { content: Record<string, unknown>[] };
+    };
+    const callOf = (id: string, tool: string, input: unknown) => ({
+      ...called,
+      message: {
+        ...called.message,
+        content: [{ ...called.message.content[0], id, name: `mcp__house__${tool}`, input }],
+      },
+    });
+    const result = { assignment: 'an-id', result: { passed: true } };
+    writeFileSync(
+      join(project(), `${C}.jsonl`),
+      written(
+        callOf('toolu_1', 'next_assignment', {}),
+        callOf('toolu_2', 'return_check', result),
+        callOf('toolu_3', 'check', { code: 'x' }),
+      ),
+    );
+
+    const read = (await entries({
+      channel: {
+        server: 'house',
+        // The names of the tools a declaration of `say`, `ask`, `check` and `grade` is served as.
+        messages: [
+          'say',
+          'ask',
+          'next_assignment',
+          'return_check',
+          'return_grade',
+          'fail_assignment',
+        ],
+      },
+    })) as RecordEntry[];
+
+    expect(read.map(({ facts }) => facts.filter((fact) => fact.type !== 'call-started'))).toEqual([
+      [{ type: 'channel-called', ref: 'toolu_1', message: 'next_assignment', input: {} }],
+      [{ type: 'channel-called', ref: 'toolu_2', message: 'return_check', input: result }],
+      [],
+    ]);
+    expect(read[2]?.facts).toEqual([
+      expect.objectContaining({ type: 'call-started', tool: 'mcp__house__check' }),
+    ]);
+  });
+
   it('a prompt of text blocks: the texts joined by a newline', async () => {
     const blocks = {
       ...prompt,

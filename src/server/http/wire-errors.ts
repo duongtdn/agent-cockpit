@@ -55,6 +55,10 @@ export const STATUS_OF_CODE: Readonly<Record<CockpitErrorCode, number>> = {
   'already-settled': 409,
   'terminal-only': 409,
   'invalid-answer': 400,
+  // No route assigns: only the app's own server can raise these three.
+  'agent-absent': 500,
+  'line-full': 500,
+  'invalid-input': 500,
   'not-logged-in': 502,
   'model-unavailable': 502,
   'invalid-output': 502,

@@ -30,12 +30,13 @@ export default class ContractResultsReporter implements Reporter {
         .filter((module) => module.project.name === project)
         .flatMap((module) =>
           Array.from(module.children.allTests(), (test) => {
-            const { lostEnters, networkReach } = test.meta();
+            const { lostEnters, networkReach, findings } = test.meta();
             return {
               name: test.name,
               state: test.result().state,
               lostEnters: lostEnters ?? [],
               ...(networkReach === undefined ? {} : { networkReach }),
+              ...(findings === undefined ? {} : { findings }),
             };
           }),
         );

@@ -8,6 +8,7 @@ import {
   courseSettled,
   courseTaskAsked,
   courseWithdrawn,
+  courseWorkNoLongerAwaited,
   ownTurnOf,
   type SessionCourse,
   tasksKnown,
@@ -778,7 +779,7 @@ describe('a session whose agent asks a person', () => {
 describe("a session beside a background task's ask", () => {
   const taskAsk = { kind: 'ask', id: 'ask-t' } as const;
   const ownAsk = { kind: 'ask', id: 'ask-1' } as const;
-  const isTasks = (id: string) => id === 'ask-t';
+  const isTasks = ({ id }: { readonly id?: string }) => id === 'ask-t';
   const LATER = '2026-11-26T10:09:00.000Z';
   const SETTLED = '2026-11-26T10:10:00.000Z';
 
@@ -1087,6 +1088,91 @@ describe('a channel request in the course', () => {
     };
 
     expect(waitsOnAnAsk(session)).toBe(false);
+  });
+});
+
+describe('the wait for an assignment in the course', () => {
+  const work = { kind: 'next-assignment' } as const;
+  const taskAsk = { kind: 'ask', id: 'ask-t' } as const;
+  const LATER = '2026-11-26T10:09:00.000Z';
+  const isWork = (each: { readonly kind: string }) => each.kind === 'next-assignment';
+
+  it('is listed on a busy session as an ask is: waiting from then, the entry alone, busy beneath', () => {
+    const awaited = courseAsked({ session: busy }, work, NOW);
+
+    expect(awaited.session).toEqual({ key: KEY, state: 'waiting', since: NOW, pending: [work] });
+    expect(awaited.beneath).toEqual(busy);
+  });
+
+  it('is listed after what a waiting session waits for already, its since kept', () => {
+    const asked = courseAsked({ session: busy }, taskAsk, NOW);
+
+    expect(courseAsked(asked, work, LATER).session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [taskAsk, work],
+    });
+  });
+
+  it("is listed as a task's over an idle session, which stays beneath with its tasks", () => {
+    const awaited = courseTaskAsked({ session: idleWithTasks }, work, NOW);
+
+    expect(awaited.session).toEqual({ key: KEY, state: 'waiting', since: NOW, pending: [work] });
+    expect(awaited.beneath).toEqual(idleWithTasks);
+  });
+
+  it('once over, the only entry over a busy turn: busy from then', () => {
+    const awaited = courseAsked({ session: busy }, work, NOW);
+
+    const over = courseWorkNoLongerAwaited(awaited, LATER);
+
+    expect(over.session).toEqual({ key: KEY, state: 'busy', since: LATER });
+    expect('beneath' in over).toBe(false);
+  });
+
+  it('once over, the only entry over what is beneath: that again from then, with all it carried', () => {
+    const awaited = courseTaskAsked({ session: idleWithTasks }, work, NOW);
+
+    const over = courseWorkNoLongerAwaited(awaited, LATER);
+
+    expect(over.session).toEqual({ ...idleWithTasks, since: LATER });
+    expect('beneath' in over).toBe(false);
+  });
+
+  it('once over beside another entry: that entry stays, since and beneath unchanged', () => {
+    const both = courseAsked(courseTaskAsked({ session: idle }, taskAsk, NOW), work, LATER);
+
+    const over = courseWorkNoLongerAwaited(both, '2026-11-26T10:20:00.000Z');
+
+    expect(over.session).toEqual({ key: KEY, state: 'waiting', since: NOW, pending: [taskAsk] });
+    expect(over.beneath).toEqual(both.beneath);
+  });
+
+  it.each<[string, SessionCourse]>([
+    ['busy', { session: busy }],
+    ['waiting on an ask alone', courseAsked({ session: busy }, taskAsk, NOW)],
+    ['waiting on a dialog', { session: waiting }],
+  ])('once over where none is listed, changes nothing: the same course, %s', (_title, course) => {
+    expect(courseWorkNoLongerAwaited(course, LATER)).toBe(course);
+  });
+
+  it("is set aside from the own turn when it is a task's, as a task's ask is", () => {
+    const overIdle = courseTaskAsked({ session: idle }, work, NOW);
+    const besideOwnAsk = courseTaskAsked(
+      courseAsked({ session: busy }, { kind: 'ask', id: 'ask-1' }, NOW),
+      work,
+      NOW,
+    );
+
+    expect(ownTurnOf(overIdle, isWork)).toEqual(idle);
+    expect(ownTurnOf(besideOwnAsk, isWork)).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: NOW,
+      pending: [{ kind: 'ask', id: 'ask-1' }],
+    });
+    expect(ownTurnOf(overIdle, () => false)).toBe(overIdle.session);
   });
 });
 

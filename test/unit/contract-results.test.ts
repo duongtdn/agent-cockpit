@@ -202,6 +202,21 @@ describe("the live suite's results", () => {
     ]);
   });
 
+  it('keep what a check noted beside its verdict, failed or passed, and add nothing to a check that noted nothing', () => {
+    const findings = { rounds: [{ calls: ['next_assignment', 'return_check'] }], sentTogether: 1 };
+
+    const results = liveResults([
+      { name: 'L5 — The loop', state: 'failed', findings },
+      { name: 'L1 — The login works', state: 'passed' },
+    ]);
+
+    expect(results).toEqual([
+      { id: 'L1', title: 'The login works', result: 'pass' },
+      { id: 'L5', title: 'The loop', result: 'fail', findings },
+    ]);
+    expect(results[0]).not.toHaveProperty('findings');
+  });
+
   it('never read a live check as a behavior, nor a behavior as a live check', () => {
     expect(behaviorResults([{ name: 'L1 — x', state: 'passed' }])).toEqual([]);
     expect(

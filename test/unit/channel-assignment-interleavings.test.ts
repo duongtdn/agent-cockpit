@@ -11,10 +11,14 @@
  * call was answered and what the runtime's reads give, never from a second
  * copy of the machine:
  *
- * - (G1) an assignment is told queued, taken and settled at most once each,
- *   in that order, as `assign` answered; in the end it is settled exactly
- *   once; no sink names an id `assign` never gave; nothing is told once the
- *   runtime is closed;
+ * - (G1) an assignment is told queued, then taken, then settled, in that
+ *   order, as `assign` answered: taken and settled at most once each, queued
+ *   again only at a place lower than the last and never once taken or
+ *   settled; in the end it is settled exactly once; no sink names an id
+ *   `assign` never gave; a call of a tool of the loop, and a message's call
+ *   answered with the news that what its connection held has ended, is told
+ *   in the step of a call the test made, once, and each such call answered
+ *   is told so; nothing is told once the runtime is closed;
  * - (G2) an assignment is settled `done` (or `failed`) only in the step of a
  *   result (or failure) call on its own connection that named its very id,
  *   through its own kind's tool, and was answered without an error; and
@@ -39,7 +43,10 @@
  *   `cancel` answers by what the sinks told of the id; a request settled in
  *   a cancel's step was made within the assignment cancelled;
  * - (G7) in the end every call the agent made has ended, and nothing was
- *   reported as a failure.
+ *   reported as a failure;
+ * - (G8) the queued assignments of each connection, as each was last told
+ *   queued, have the places 1 to n in the order they joined the line, and
+ *   `assignments()` lists those very records.
  *
  * What it tries is said in `test/support/generated-tests.ts`: a fixed seed,
  * unless its variables name another. A failure prints the shrunk sequence
@@ -73,6 +80,52 @@ const LINE_LIMIT = 2;
 const GRACE_MS = 1000;
 const SILENCE_LIMIT_MS = 5000;
 const SETTLED_STATES = ['done', 'failed', 'cancelled', 'lost'];
+
+/** A queued assignment as it is told: with its place in its connection's line. */
+type Queued = ChannelAssignment & { readonly place?: number };
+
+/** A call told to the app: of a tool of the loop, or of a message answered with what ended. */
+interface ToldCall {
+  readonly connection: string;
+  readonly tool?: string;
+  readonly message?: string;
+  readonly arguments: unknown;
+  readonly ended?: { readonly assignment: string; readonly state: 'cancelled' | 'lost' };
+}
+
+/** The texts that tell an agent the assignment it held has ended without it, by the state they tell. */
+const NEWS: readonly { readonly state: 'cancelled' | 'lost'; readonly text: RegExp }[] = [
+  { state: 'cancelled', text: /^The app cancelled the assignment (\S+)\. / },
+  { state: 'lost', text: /^The assignment (\S+) was given up as lost/ },
+];
+
+/**
+ * The requests a step's news tells opened, each to be taken once by a call
+ * of its connection and message made in that step.
+ */
+function requestsOpenedIn(news: readonly Told[]): { take(call: MadeCall): boolean } {
+  const opened = news
+    .filter(([sink]) => sink === 'requestOpened')
+    .map(([, record]) => record as { connection: string; message: string });
+  return {
+    take(call) {
+      const at = opened.findIndex(
+        (each) => each.connection === call.connection && each.message === call.tool,
+      );
+      if (at === -1) return false;
+      opened.splice(at, 1);
+      return true;
+    },
+  };
+}
+
+/** What a tool result's text tells its agent has ended without it; nothing for any other text. */
+function endedIn(text: string): ToldCall['ended'] {
+  return NEWS.flatMap(({ state, text: pattern }) => {
+    const assignment = pattern.exec(text)?.[1];
+    return assignment === undefined ? [] : [{ assignment, state }];
+  })[0];
+}
 
 /** The texts that tell an agent what it held has ended: each begins the grace. */
 const ENDS_WHAT_WAS_HELD = [
@@ -110,6 +163,8 @@ interface MadeCall {
   readonly rpcId: number;
   /** The id of the assignment it named; `undefined` for none, and for a tool that names none. */
   readonly named: string | undefined;
+  /** The arguments it sent. */
+  readonly args: Record<string, unknown>;
   readonly exchange: InMemoryExchange;
   /** The step its body was sent whole in; `undefined` while it is held back. */
   step: number | undefined;
@@ -139,6 +194,10 @@ class World {
   readonly given = new Map<string, ChannelAssignment>();
   /** What the sinks told of each assignment, in order: `queued`, `taken`, then its settled state. */
   readonly #lives = new Map<string, string[]>();
+  /** Each assignment as it was last told queued, in the order they first were: a line's order. */
+  readonly #queuedAs = new Map<string, Queued>();
+  /** The calls told to the app, and what each message's call among them was told to have ended. */
+  readonly #toldCalls = new Map<MadeCall, ToldCall['ended']>();
   /** The requests told opened, and those of them told settled. */
   readonly #opened: ChannelCall[] = [];
   readonly #settledRequests = new Set<string>();
@@ -291,10 +350,11 @@ class World {
   call(connection: Connection, drawn: CallDrawn, bodyHeld: boolean) {
     this.#rpcId += 1;
     const named = 'naming' in drawn ? this.#named(connection, drawn.naming, drawn.pick) : undefined;
+    const args = argumentsOf(drawn, named);
     const exchange = callInMemory(this.server.handle, {
       token: connection,
       message: drawn.tool,
-      arguments: argumentsOf(drawn, named),
+      arguments: args,
       rpcId: this.#rpcId,
       bodyHeld,
     });
@@ -303,6 +363,7 @@ class World {
       tool: drawn.tool,
       rpcId: this.#rpcId,
       named,
+      args,
       exchange,
       step: bodyHeld ? undefined : this.#step,
       read: 0,
@@ -396,6 +457,7 @@ class World {
     this.#toldRead = this.told.length;
     const answers = this.#newAnswers();
     for (const [sink, record] of news) this.#read(sink, record);
+    this.#checkCallsTold(news, answers);
     this.#checkSettlements(news, answers);
     this.#checkHandovers(news, answers);
     for (const { call, text } of answers) {
@@ -449,6 +511,17 @@ class World {
     if (given === undefined) breach('G1 an id assign never gave', record);
     const life = this.#lives.get(id) ?? [];
     const last = life.at(-1);
+    if (sink === 'assignmentQueued' && state === 'queued' && last === 'queued') {
+      // Told again: only because it moved up its line.
+      const before = this.#queuedAs.get(id)?.place;
+      const now = (record as Queued).place;
+      if (typeof now !== 'number' || before === undefined || now >= before) {
+        breach('G1 told queued again at no lower place', { id, before, now });
+      }
+      this.#queuedAs.set(id, record as Queued);
+      return;
+    }
+    if (sink === 'assignmentQueued') this.#queuedAs.set(id, record as Queued);
     const fits =
       (sink === 'assignmentQueued' && state === 'queued' && last === undefined) ||
       (sink === 'assignmentTaken' &&
@@ -463,6 +536,82 @@ class World {
     }
     if (state === 'cancelled' && last === 'taken') this.#untold.set(given.connection, id);
     this.#lives.set(id, [...life, state]);
+  }
+
+  /**
+   * G1, for the calls told: each is a call the test made, whose step this
+   * is, told once; and each call of a tool of the loop that was answered,
+   * or is held open since this step, and each message's call answered in
+   * its own step with the news that what its connection held has ended,
+   * was told so.
+   */
+  #checkCallsTold(
+    news: readonly Told[],
+    answers: readonly { call: MadeCall; text: string; isError: boolean }[],
+  ): void {
+    for (const [sink, record] of news) {
+      const told = record as ToldCall;
+      if (sink !== 'loopCalled' && !(sink === 'callRefused' && told.ended !== undefined)) continue;
+      const tool = sink === 'loopCalled' ? told.tool : told.message;
+      const candidates = this.calls.filter(
+        (made) =>
+          !this.#toldCalls.has(made) &&
+          made.step === this.#step &&
+          made.connection === told.connection &&
+          made.tool === tool &&
+          (made.tool === 'say' || made.tool === 'ask') === (sink === 'callRefused') &&
+          isDeepStrictEqual(made.args, told.arguments),
+      );
+      // Several calls alike may share a step (bodies released together): the telling is read as
+      // the one's whose answer it explains, then as one's still held, a call dropped at its step last.
+      const call =
+        candidates.find((made) =>
+          answers.some(
+            (answer) =>
+              answer.call === made &&
+              (sink === 'loopCalled' || isDeepStrictEqual(endedIn(answer.text), told.ended)),
+          ),
+        ) ??
+        candidates.find((made) => !made.exchange.ended) ??
+        candidates[0];
+      if (call === undefined) breach('G1 a call told that no call of this step made', [sink, told]);
+      this.#toldCalls.set(call, told.ended);
+    }
+    // A call of a tool of the loop held open reached its step: told, though nothing answered it yet.
+    for (const made of this.calls) {
+      const heldOpen = made.step === this.#step && !made.exchange.ended;
+      if (heldOpen && made.tool !== 'say' && made.tool !== 'ask' && !this.#toldCalls.has(made)) {
+        breach('G1 a call of a tool of the loop held and never told', {
+          tool: made.tool,
+          rpcId: made.rpcId,
+        });
+      }
+    }
+    const openedHere = requestsOpenedIn(news);
+    for (const { call, text } of answers) {
+      if (call.tool !== 'say' && call.tool !== 'ask') {
+        if (!this.#toldCalls.has(call)) {
+          breach('G1 a call of a tool of the loop answered and never told', {
+            tool: call.tool,
+            rpcId: call.rpcId,
+          });
+        }
+        continue;
+      }
+      // A request answered in a later step was opened first: its cancellation is no refusal.
+      if (call.step !== this.#step) continue;
+      const ended = endedIn(text);
+      // Nor is it one for a request opened in this very step and answered with a cancellation
+      // later in it (several bodies let go at once, a sink that cancels): told opened, each once.
+      if (ended !== undefined && !this.#toldCalls.has(call) && openedHere.take(call)) continue;
+      if (!isDeepStrictEqual(this.#toldCalls.get(call), ended)) {
+        breach('G1 a message answered with what ended, told otherwise', {
+          tool: call.tool,
+          text,
+          told: this.#toldCalls.get(call),
+        });
+      }
+    }
   }
 
   /** G2: `done` and `failed` are told in the step of the call that returned or failed that very assignment, and only there. */
@@ -554,6 +703,7 @@ class World {
   #checkConnection(connection: Connection, news: readonly Told[]): void {
     const queued = this.#queuedOn(connection);
     const taken = this.#openOn(connection, 'taken');
+    this.#checkPlaces(connection);
     const waiting = this.calls.filter(
       (call) =>
         call.connection === connection &&
@@ -619,6 +769,28 @@ class World {
       breach('G4 absent sooner than the grace after what it held ended', {
         ...seen,
         afterMs: Date.now() - endedAt,
+      });
+    }
+  }
+
+  /** G8: a connection's line, as each in it was last told queued, has the places 1 to n, and is what `assignments()` lists. */
+  #checkPlaces(connection: Connection): void {
+    const line = [...this.#queuedAs.values()].filter(
+      (queued) =>
+        queued.connection === connection && this.#lives.get(queued.id)?.at(-1) === 'queued',
+    );
+    const places = line.map(({ place }) => place);
+    if (places.some((place, index) => place !== index + 1)) {
+      breach('G8 the places last told are not 1 to n in line order', { connection, places });
+    }
+    const listed = this.server
+      .assignments()
+      .filter((open) => open.connection === connection && open.state === 'queued');
+    if (!isDeepStrictEqual(listed, line)) {
+      breach('G8 assignments() lists other records than those last told queued', {
+        connection,
+        listed,
+        line,
       });
     }
   }
@@ -820,7 +992,7 @@ afterEach(() => {
 
 describe('the assignment loop, whatever the order of what happens to it', () => {
   it(
-    'settles each assignment once (G1), never by a call that names another (G2), keeps the line and what is held within their limits (G3), tells a presence that matches what is held (G4), answers assign by it (G5), reads what the sinks left open (G6), and leaves no call hanging (G7)',
+    'settles each assignment once (G1), never by a call that names another (G2), keeps the line and what is held within their limits (G3), tells a presence that matches what is held (G4), answers assign by it (G5), reads what the sinks left open (G6), leaves no call hanging (G7), and tells each queued one its place in line (G8)',
     async () => {
       const { replayPath } = runOf(GENERATED_TESTS.assignmentLoop);
       await checkGenerated(

@@ -11,6 +11,10 @@ import { RECORD_LAG_BOUND_MS, RECORD_LAG_INTERVAL_MS } from '../../src/server/se
 import { type FoundSession, findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
 import { requestIdOf } from '../../src/server/sessions/request-ids.ts';
 import {
+  createSessionChannels,
+  type SessionChannels,
+} from '../../src/server/sessions/session-channels.ts';
+import {
   createSessions,
   LIVENESS_INTERVAL_MS,
   READY_BOUND_MS,
@@ -23,7 +27,11 @@ import type { LaunchFile } from '../../src/server/state/launch-files.ts';
 import type { UnitRecord } from '../../src/server/state/records.ts';
 import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
 import type { Ask, AskSettled } from '../../src/shared/ask.ts';
+import type { ChannelSettled } from '../../src/shared/channel.ts';
 import type { Session } from '../../src/shared/session.ts';
+import { QUEST, toolError } from '../support/channel-client.ts';
+import { callInMemory, resultFrameOf } from '../support/channel-in-memory.ts';
+import { checkResult, LOOP_TEXT } from '../support/channel-loop.ts';
 import {
   ASK_PATH,
   ASKED_IN_TERMINAL_PATH,
@@ -122,12 +130,55 @@ function createCore(): Sessions {
         lost.push(args);
         return channelLostAtStart();
       },
+      isLoopTool: () => false,
     },
     activity: spyActivity(),
   });
 }
 
+/**
+ * Replaces the test's core by one wired to the real channel of a
+ * declaration with assignments, as `createCockpit` wires them: what the
+ * core gives the driver and the rebuild is then the channel's own.
+ */
+function coreWithAssignments(): SessionChannels {
+  sessions.close();
+  const channels = createSessionChannels({
+    declaration: QUEST,
+    serverInfo: { name: 'house', version: '0.0.0' },
+    url: `${URL}/channel`,
+    callRefOf: (meta) => driver.callRefOf(meta),
+    reportFailure: (cause) => {
+      throw cause;
+    },
+  });
+  sessions = createSessions({
+    host,
+    driver,
+    hooks: access,
+    folders,
+    environment: () => ({ PATH: '/usr/bin' }),
+    admitAgent: async () => {},
+    confinement: async () => CONFINEMENT,
+    holds: createTerminalHolds(),
+    asks,
+    channel: channels,
+    activity: spyActivity(),
+  });
+  channels.bind(sessions);
+  sessions.follow((listed) => {
+    for (const session of listed) if (session.key === KEY) told.push(session);
+  });
+  questChannels = channels;
+  return channels;
+}
+
+/** The channel of {@link coreWithAssignments}, closed with the test. */
+let questChannels: SessionChannels | undefined;
+
 afterEach(() => {
+  questChannels?.close();
+  questChannels = undefined;
   sessions.close();
   vi.useRealTimers();
 });
@@ -251,7 +302,8 @@ describe('as the adoption begins, before it waits on anything', () => {
 });
 
 describe("the reading of a found session's record", () => {
-  it("reads the found conversation since its launch, with the app's channel", async () => {
+  it("reads the found conversation since its launch, with the names of the channel's tools", async () => {
+    coreWithAssignments();
     await leftLive();
 
     await adopted();
@@ -265,7 +317,18 @@ describe("the reading of a found session's record", () => {
         },
         options: {
           since: LAUNCHED_AT,
-          channel: { server: 'demo', messages: ['notice', 'awaitReview'] },
+          // The tools the agent calls: an assignment's own name is none, the loop's three are.
+          channel: {
+            server: 'house',
+            messages: [
+              'say',
+              'ask',
+              'next_assignment',
+              'return_check',
+              'return_grade',
+              'fail_assignment',
+            ],
+          },
         },
       },
     ]);
@@ -396,6 +459,51 @@ describe('what a found session hears while it is rebuilt', () => {
       pending: [{ kind: 'request', id: 'r-1' }],
     });
     expect(told).toEqual([sessionOf()]);
+  });
+});
+
+describe('a call that waits for work, heard while a found session is rebuilt', () => {
+  it('is kept, untold, then listed once the session is live, after its rebuilt course: told once', async () => {
+    const launch = await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(callOpen));
+    const reading = driver.holdStanding();
+    await adopting();
+    await settle();
+    host.show(KEY, 'the tool at work');
+    const connection = sessions.connectionOf(launch.address.token) ?? '';
+
+    expect(sessions.workAwaited(connection, undefined)).toEqual({ key: KEY });
+    expect(told).toEqual([]);
+    expect(sessions.list()).toEqual([]);
+
+    reading.open();
+    await settle();
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: T0.toISOString(),
+      pending: [{ kind: 'next-assignment' }],
+    });
+    expect(told).toEqual([sessionOf()]);
+  });
+
+  it('is never listed when the agent let it go meanwhile', async () => {
+    const launch = await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(callOpen));
+    const reading = driver.holdStanding();
+    await adopting();
+    await settle();
+    host.show(KEY, 'the tool at work');
+    const connection = sessions.connectionOf(launch.address.token) ?? '';
+
+    sessions.workAwaited(connection, undefined);
+    sessions.workNoLongerAwaited(connection);
+    reading.open();
+    await settle();
+
+    expect(told).toEqual([{ key: KEY, state: 'busy', since: ENTRY_AT }]);
+    expect(sessionOf()).toEqual({ key: KEY, state: 'busy', since: ENTRY_AT });
   });
 });
 
@@ -1262,6 +1370,108 @@ describe('a channel call the agent recorded once the new cockpit began, on its w
       state: 'waiting',
       pending: [{ kind: 'request', id: REQUEST_ID }],
     });
+  });
+});
+
+describe('a found session whose record holds the call that waits for work open', () => {
+  const waitingCall = openCall(
+    'toolu_w',
+    CALL_AT,
+    'mcp__house__next_assignment',
+    'next_assignment',
+  );
+
+  it('is busy, with no request lost; a waiting call that then reaches the new core puts it back in the loop', async () => {
+    const channels = coreWithAssignments();
+    const settled: ChannelSettled[] = [];
+    channels.follow(
+      'ask',
+      () => {},
+      (settlement) => void settled.push(settlement),
+    );
+    await leftAt('the tool at work', waitingCall);
+
+    await adopted();
+
+    expect(told).toEqual([{ key: KEY, state: 'busy', since: ENTRY_AT }]);
+    expect(settled).toEqual([]);
+    expect(channels.snapshot().settled).toEqual([]);
+
+    callInMemory(channels.handle, {
+      token: launchFile().address.token,
+      message: 'next_assignment',
+    });
+    await settle();
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: T0.toISOString(),
+      pending: [{ kind: 'next-assignment' }],
+    });
+    await expect(channels.assign({ key: KEY }, 'check', { code: 'x' })).resolves.toMatchObject({
+      state: 'taken',
+      message: 'check',
+      session: { key: KEY },
+    });
+  });
+});
+
+describe('a found session whose record ends at the turn before the one its agent was handed an assignment in', () => {
+  /** An assignment the earlier process handed: the new one knows nothing of it. */
+  const EARLIER = '0b0e6f0c-5a50-4c63-9d3b-3d3f0a4f7c11';
+
+  // The agent writes its record a moment behind its hooks: a process started in that moment reads
+  // the turn before, over, while the agent works in a turn on an assignment nobody holds any more.
+  it('is idle and its agent absent, an assign refused; the result it then returns is refused as no longer its own, nobody told; its next waiting call lists it waiting for work, and what is handed then is taken', async () => {
+    const channels = coreWithAssignments();
+    const followed: unknown[] = [];
+    channels.followAssignments('check', (each) => void followed.push(each.state));
+    channels.followPresence((each) => void followed.push(each.state));
+    const { token } = launchFile().address;
+    await leftLive();
+    driver.standings.set(conversationOf(KEY), standing(resting));
+
+    await adopted();
+
+    const idle = { key: KEY, state: 'idle', since: ENTRY_AT, lastMessage: 'Earlier.' };
+    expect(told).toEqual([idle]);
+    expect(channels.presence({ key: KEY })).toMatchObject({ state: 'absent' });
+    await expect(channels.assign({ key: KEY }, 'check', { code: 'x' })).rejects.toMatchObject({
+      code: 'agent-absent',
+    });
+
+    const returned = callInMemory(channels.handle, {
+      token,
+      message: 'return_check',
+      arguments: checkResult(EARLIER),
+    });
+    await settle();
+
+    expect(resultFrameOf(returned)).toMatchObject({
+      result: toolError(LOOP_TEXT.notYoursHoldingNone(EARLIER)),
+    });
+    expect(returned.ended).toBe(true);
+    expect(followed).toEqual([]);
+    expect(sessionOf()).toEqual(idle);
+    await expect(channels.cancel(EARLIER)).rejects.toMatchObject({ code: 'unknown-id' });
+
+    const waiting = callInMemory(channels.handle, { token, message: 'next_assignment', rpcId: 2 });
+    await settle();
+
+    expect(sessionOf()).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: T0.toISOString(),
+      pending: [{ kind: 'next-assignment' }],
+    });
+    await expect(channels.assign({ key: KEY }, 'check', { code: 'x' })).resolves.toMatchObject({
+      state: 'taken',
+      session: { key: KEY },
+    });
+    expect(waiting.ended).toBe(true);
+    expect(sessionOf()).toEqual({ key: KEY, state: 'busy', since: T0.toISOString() });
+    expect(followed).toEqual(['waiting', 'taken', 'working']);
   });
 });
 

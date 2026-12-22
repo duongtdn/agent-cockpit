@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import type { ClaudeCodeOptions } from '../../src/claude-code/index.ts';
 import type { Ask, AskAnswer } from '../../src/shared/ask.ts';
+import type { ChannelShape } from '../../src/shared/channel-shape.ts';
 import {
   type ContractCockpitOptions,
   type HarnessCockpit,
   PERSONS_SANDBOX,
   startHarnessCockpit,
 } from '../contract/cockpit-harness.ts';
+import type { HOUSE } from '../support/channel-client.ts';
 import { LIVE_TOKEN_VARIABLE } from '../support/real-agent/environment.ts';
 
 /**
@@ -90,8 +92,8 @@ export function filesHolding(folder: string, token: string): string[] {
 }
 
 /** What a live check starts its cockpit with. */
-export interface LiveCockpitOptions
-  extends Pick<ContractCockpitOptions, 'channel' | 'elicitations'> {
+export interface LiveCockpitOptions<C extends ChannelShape = typeof HOUSE>
+  extends Pick<ContractCockpitOptions<C>, 'channel' | 'elicitations'> {
   /** The driver's options beside the model, which is {@link LIVE_MODEL}. */
   readonly driver?: Omit<ClaudeCodeOptions, 'model'>;
   /** Variables the agent is given beside its recipe, each passing the live table. */
@@ -112,7 +114,9 @@ const RESULTS_FOLDER = fileURLToPath(new URL('../../test-results/', import.meta.
  * @param options - See {@link LiveCockpitOptions}.
  * @throws Error when no token was given, as {@link liveToken}.
  */
-export async function startLiveCockpit(options: LiveCockpitOptions = {}): Promise<HarnessCockpit> {
+export async function startLiveCockpit<C extends ChannelShape = typeof HOUSE>(
+  options: LiveCockpitOptions<C> = {},
+): Promise<HarnessCockpit<C>> {
   const token = liveToken(process.env);
   const { driver, variables, expects = () => false, ...rest } = options;
   const cockpit = await startHarnessCockpit(

@@ -32,14 +32,17 @@ import {
   at,
   callTool,
   checkResult,
+  fakeTimeouts,
   handed,
   holdAssignment,
+  isDeeplyFrozen,
   LOOP_TEXT,
   openAsk,
   presencesTold,
   queueCheck,
   serveLoop,
   settledTold,
+  unplaced,
   waitForWork,
 } from '../support/channel-loop.ts';
 
@@ -67,7 +70,7 @@ async function settledBy(answering: Promise<unknown>): Promise<string> {
 }
 
 describe('cancelling an assignment in line', () => {
-  it('takes it out: cancelled, told once, and the next waiting call takes the one behind it', async () => {
+  it('takes it out: cancelled with no place, told once, the one behind it told its new place, and the next waiting call takes that one', async () => {
     const served = await serveLoop();
     const a = await holdAssignment(served, 1);
     const b = await queueCheck(served, 'b');
@@ -76,12 +79,17 @@ describe('cancelling an assignment in line', () => {
 
     const outcome = served.server.cancel(b.id);
 
-    const cancelled = { ...b, state: 'cancelled', settledAt: at(4000) };
+    const cancelled = { ...unplaced(b), state: 'cancelled', settledAt: at(4000) };
+    const moved = { ...c, place: 1 };
     expect(outcome).toEqual({ cancelled });
     expect(cancelled).not.toHaveProperty('takenAt');
-    expect(served.told.at(-1)).toEqual(['assignmentSettled', cancelled]);
+    expect(served.told.slice(-2)).toEqual([
+      ['assignmentSettled', cancelled],
+      ['assignmentQueued', moved],
+    ]);
     expect(settledTold(served.told)).toHaveLength(1);
-    expect(served.server.assignments()).toEqual([a.assignment, c]);
+    expect(settledTold(served.told)[0]).not.toHaveProperty('place');
+    expect(served.server.assignments()).toEqual([a.assignment, moved]);
     await callTool(served, 2, 'return_check', checkResult(a.id));
     expect(assignmentIn(await callTool(served, 3, 'next_assignment')).id).toBe(c.id);
   });
@@ -115,23 +123,36 @@ describe('cancelling an assignment taken', () => {
     readonly args: (id: string) => unknown;
     /** The same call made again, nothing held: what the agent reads. */
     readonly again: (id: string) => unknown;
+    /** The message the call names, when it names one: its call is told as a refusal that says what ended. */
+    readonly refusedAs?: { readonly message: string; readonly kind: 'notice' | 'request' };
+    /** The one sink the same call made again is told to, the presence left out. */
+    readonly againTold: 'notice' | 'callRefused' | 'loopCalled';
   }
 
   const delivered = textResult('Delivered to the app.');
 
   it.each<NextCall>([
-    { title: 'a notice', tool: 'say', args: () => ({ text: 'hello' }), again: () => delivered },
+    {
+      title: 'a notice',
+      tool: 'say',
+      args: () => ({ text: 'hello' }),
+      again: () => delivered,
+      refusedAs: { message: 'say', kind: 'notice' },
+      againTold: 'notice',
+    },
     {
       title: 'the result, with its id',
       tool: 'return_check',
       args: (id) => checkResult(id),
       again: (id) => toolError(LOOP_TEXT.notYoursHoldingNone(id)),
+      againTold: 'loopCalled',
     },
     {
       title: 'the tool that says it cannot be done',
       tool: 'fail_assignment',
       args: (id) => ({ assignment: id, reason: 'No.' }),
       again: (id) => toolError(LOOP_TEXT.notYoursHoldingNone(id)),
+      againTold: 'loopCalled',
     },
     {
       title: 'a notice that does not fit',
@@ -139,27 +160,57 @@ describe('cancelling an assignment taken', () => {
       args: () => ({ text: 7 }),
       again: () =>
         toolError(LOOP_TEXT.misfit('- text: Invalid input: expected string, received number')),
+      refusedAs: { message: 'say', kind: 'notice' },
+      againTold: 'callRefused',
     },
     {
       title: 'a result that does not fit',
       tool: 'return_check',
       args: (id) => checkResult(id, 'yes'),
       again: (id) => toolError(LOOP_TEXT.notYoursHoldingNone(id)),
+      againTold: 'loopCalled',
     },
   ])('tells the agent at its next call, whichever it is, once: $title', async (next) => {
     const served = await serveLoop();
     const { id } = await holdAssignment(served, 1);
     served.server.cancel(id);
     const toldBefore = served.told.length;
+    const besidesPresence = (from: number) =>
+      served.told.slice(from).filter(([sink]) => sink !== 'presenceChanged');
+    served.setTime(5000);
 
     const first = await callTool(served, 2, next.tool, next.args(id));
-    const sinksAfterFirst = served.told.slice(toldBefore).map(([sink]) => sink);
+    const toldByFirst = besidesPresence(toldBefore);
+    const toldBeforeAgain = served.told.length;
     const again = await callTool(served, 3, next.tool, next.args(id));
 
     expect(first).toEqual(toolError(LOOP_TEXT.cancelled(id)));
-    // Not delivered, not refused, not settled again: only the presence moved, to the grace.
-    expect(sinksAfterFirst.filter((sink) => sink !== 'presenceChanged')).toEqual([]);
+    // Not delivered, not settled again. A message's call is told as a refusal that says what
+    // ended, its input never judged; a call of a tool of the loop is told as one, and no refusal.
+    expect(toldByFirst).toEqual(
+      next.refusedAs === undefined
+        ? [['loopCalled', expect.objectContaining({ tool: next.tool })]]
+        : [
+            [
+              'callRefused',
+              {
+                connection: 'launch-1',
+                ...next.refusedAs,
+                arguments: next.args(id),
+                issues: [],
+                ended: { assignment: id, state: 'cancelled' },
+                at: at(5000),
+                meta: {},
+              },
+            ],
+          ],
+    );
+    expect(toldByFirst.every(([, record]) => isDeeplyFrozen(record))).toBe(true);
     expect(again).toEqual(next.again(id));
+    // Made again, the call is its own sink's, and says nothing of an assignment ended.
+    const toldByAgain = besidesPresence(toldBeforeAgain);
+    expect(toldByAgain.map(([sink]) => sink)).toEqual([next.againTold]);
+    expect(toldByAgain[0]?.[1]).not.toHaveProperty('ended');
     expect(settledTold(served.told)).toEqual([expect.objectContaining({ id, state: 'cancelled' })]);
     for (const call of toldOf(served.told, 'notice')) expect(call).not.toHaveProperty('assignment');
   });
@@ -169,13 +220,30 @@ describe('cancelling an assignment taken', () => {
     const { id } = await holdAssignment(served, 1);
     served.server.cancel(id);
 
+    served.setTime(5000);
+
     const first = await callTool(served, 2, 'ask', { question: 'Which?' });
     expect(first).toEqual(toolError(LOOP_TEXT.cancelled(id)));
     expect(toldOf(served.told, 'requestOpened')).toEqual([]);
     expect(served.server.pending()).toEqual([]);
+    const refusals = toldOf<unknown>(served.told, 'callRefused');
+    expect(refusals).toEqual([
+      {
+        connection: 'launch-1',
+        message: 'ask',
+        kind: 'request',
+        arguments: { question: 'Which?' },
+        issues: [],
+        ended: { assignment: id, state: 'cancelled' },
+        at: at(5000),
+        meta: {},
+      },
+    ]);
+    expect(isDeeplyFrozen(refusals[0])).toBe(true);
 
     const { opened } = await openAsk(served, 3);
     expect(opened).not.toHaveProperty('assignment');
+    expect(toldOf<unknown>(served.told, 'callRefused')).toHaveLength(1);
   });
 
   it('tells the agent at its next call when that is the waiting call: not held; made again, it is held', async () => {
@@ -368,15 +436,17 @@ describe('cancelling what is not open', () => {
     },
   );
 
-  it('is refused for one of an earlier process held as lost', async () => {
-    const served = await serveLoop();
-    served.server.assignmentLost('of-an-earlier-process');
+  it('is refused for one lost to the silence limit, with that state, nothing told', async () => {
+    fakeTimeouts();
+    const SILENCE_LIMIT_MS = 5000;
+    const served = await serveLoop({ assignments: { silenceLimitMs: SILENCE_LIMIT_MS } });
+    const { id } = await holdAssignment(served, 1);
+    served.pass(SILENCE_LIMIT_MS);
+    expect(settledTold(served.told)).toEqual([expect.objectContaining({ id, state: 'lost' })]);
+    const toldBefore = [...served.told];
 
-    expect(served.server.cancel('of-an-earlier-process')).toEqual({
-      refused: 'already-settled',
-      state: 'lost',
-    });
-    expect(served.told).toEqual([]);
+    expect(served.server.cancel(id)).toEqual({ refused: 'already-settled', state: 'lost' });
+    expect(served.told).toEqual(toldBefore);
   });
 
   it('remembers the last 1,000 settled: the one before them is unknown again', async () => {

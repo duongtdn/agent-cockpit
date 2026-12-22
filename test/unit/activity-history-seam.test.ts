@@ -6,10 +6,13 @@ import { ACTIVITY_RECORD_WAIT_MS } from '../../src/server/activity/order.ts';
 import { ACTIVITY_BUFFER_BYTES } from '../../src/server/activity/stream.ts';
 import type { Asks } from '../../src/server/asks/asks.ts';
 import type { AskContent, DriverEvent, RecordEntry } from '../../src/server/driver.ts';
+import type { ChannelRecord } from '../../src/server/sessions/session-channels.ts';
 import type { LiveActivityEvent } from '../../src/shared/activity.ts';
+import { callKindOf } from '../../src/shared/channel-shape.ts';
 import type { HistoryEntry } from '../../src/shared/session.ts';
 import type { ActivityServerMessage } from '../../src/shared/wire.ts';
 import { boundReleased, historyThrough, sameAsLive } from '../support/activity-events.ts';
+import { QUEST } from '../support/channel-client.ts';
 import { checkGenerated, GENERATED_TESTS, timeoutOf } from '../support/generated-tests.ts';
 import { recordOf, recordsOf } from '../support/record-readings.ts';
 import { createTestAsks } from '../support/sessions-doubles.ts';
@@ -18,7 +21,8 @@ import { createTestAsks } from '../support/sessions-doubles.ts';
  * The seam between history and the live stream, generated: a key's entries
  * told live as the driver tells them (the hooks' facts before their entry,
  * the record's at it, some let out by the bound, asks and withdrawals
- * among them, events large enough to turn the buffer over), and the same
+ * among them, events large enough to turn the buffer over, calls of the
+ * app's channel told live by the channel's own record), and the same
  * entries read as history. For every cursor the stream gave that history
  * takes, history through it then the live events after it are the key's
  * whole line, each event once. A cursor of an event the bound let out is
@@ -32,6 +36,21 @@ import { createTestAsks } from '../support/sessions-doubles.ts';
 const KEY = 'chapter-1';
 const C = 'c1';
 const TASK_TYPE = 'general-purpose';
+/** The name of the channel's MCP server, as the agent's tools carry it. */
+const SERVER = 'house';
+/** The launch's connection to the channel. */
+const CONNECTION = 'conn-1';
+/** The tools of the assignment loop the generated agent calls, each with what it sends. */
+const LOOP_CALLS = {
+  next_assignment: {},
+  return_check: { assignment: 'a-1', result: { passed: true } },
+  fail_assignment: { assignment: 'a-1', reason: 'The file is missing.' },
+} as const;
+/** The messages a call answered with the loop's news was a call of, each with what it sent. */
+const MESSAGE_CALLS = {
+  say: { kind: 'notice', sent: { text: 'Checked.' } },
+  ask: { kind: 'request', sent: { question: 'Which file?' } },
+} as const;
 const LIST: AskContent = {
   kind: 'permission',
   tool: 'Bash',
@@ -44,6 +63,12 @@ type Step =
   | { readonly do: 'prompt' }
   | { readonly do: 'text'; readonly big: boolean }
   | { readonly do: 'call' }
+  | { readonly do: 'loop-call'; readonly tool: keyof typeof LOOP_CALLS }
+  | {
+      readonly do: 'call-answered-with-news';
+      readonly message: keyof typeof MESSAGE_CALLS;
+      readonly ended: 'cancelled' | 'lost';
+    }
   | { readonly do: 'call-ends'; readonly how: 'done' | 'agent' | 'denied' }
   | { readonly do: 'turn-ends' }
   | { readonly do: 'compaction' }
@@ -55,6 +80,21 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { arbitrary: fc.constant({ do: 'prompt' } as const), weight: 2 },
   { arbitrary: fc.boolean().map((big) => ({ do: 'text', big }) as const), weight: 4 },
   { arbitrary: fc.constant({ do: 'call' } as const), weight: 3 },
+  {
+    arbitrary: fc
+      .constantFrom(...(Object.keys(LOOP_CALLS) as (keyof typeof LOOP_CALLS)[]))
+      .map((tool) => ({ do: 'loop-call', tool }) as const),
+    weight: 2,
+  },
+  {
+    arbitrary: fc
+      .record({
+        message: fc.constantFrom(...(Object.keys(MESSAGE_CALLS) as (keyof typeof MESSAGE_CALLS)[])),
+        ended: fc.constantFrom('cancelled', 'lost'),
+      })
+      .map((drawn) => ({ do: 'call-answered-with-news', ...drawn }) as const),
+    weight: 1,
+  },
   {
     arbitrary: fc
       .constantFrom('done', 'agent', 'denied')
@@ -93,7 +133,19 @@ function play(steps: readonly Step[], late: readonly boolean[]) {
   const conversations = [C];
   const current = () => conversations.at(-1) as string;
   const started: HistoryEntry[] = [];
-  activity = createActivity({ session: () => undefined, conversationOf: current, asks });
+  const channelListeners = new Set<(record: ChannelRecord) => void>();
+  activity = createActivity({
+    session: () => undefined,
+    conversationOf: current,
+    asks,
+    channel: {
+      records(listener) {
+        channelListeners.add(listener);
+        return () => void channelListeners.delete(listener);
+      },
+      snapshot: () => ({ pending: [] }),
+    },
+  });
   const records: Record<string, ReturnType<typeof recordOf>> = { [C]: recordOf([]) };
   let record = records[C] as ReturnType<typeof recordOf>;
   const live: LiveActivityEvent[] = [];
@@ -115,12 +167,15 @@ function play(steps: readonly Step[], late: readonly boolean[]) {
     anchor: DriverEvent | undefined,
     history: readonly DriverEvent[],
     ofRecord: readonly DriverEvent[] = [],
+    ofChannel?: ChannelRecord,
   ) => {
     const from = offset;
     const to = offset + 50;
     offset = to;
     const span = { conversation: current(), from, to };
     activity.told(KEY, hooks);
+    // The call reaches the channel after its hook and before the agent records it.
+    if (ofChannel !== undefined) for (const tell of [...channelListeners]) tell(ofChannel);
     if (hooks.length > 0 && late[lateAt++ % late.length] === true) {
       vi.advanceTimersByTime(ACTIVITY_RECORD_WAIT_MS);
     }
@@ -134,9 +189,68 @@ function play(steps: readonly Step[], late: readonly boolean[]) {
     activity.told(KEY, anchor === undefined ? told : [...told, { ...anchor, span } as DriverEvent]);
   };
 
+  /**
+   * A call of a tool of the channel's server in a turn: its hook, the
+   * channel's record of it (the live event's source), and its entry, which
+   * holds what history reads (`channel-called`). It stays open for a later end.
+   */
+  const channelCall = (
+    tool: string,
+    sent: unknown,
+    recordOfCall: (ref: string) => ChannelRecord,
+  ) => {
+    if (turn === undefined) return;
+    const ref = `t${count}`;
+    open.push(ref);
+    const startedFact: DriverEvent = {
+      type: 'call-started',
+      ref,
+      tool: `mcp__${SERVER}__${tool}`,
+      summary: '',
+    };
+    entry(
+      [startedFact],
+      { type: 'recorded', anchor: { call: ref } },
+      [startedFact, { type: 'channel-called', ref, message: tool, input: sent }],
+      [],
+      recordOfCall(ref),
+    );
+  };
+
   for (const each of steps) {
     count += 1;
     switch (each.do) {
+      case 'loop-call': {
+        const sent = LOOP_CALLS[each.tool];
+        channelCall(each.tool, sent, (ref) => ({
+          type: 'loop',
+          key: KEY,
+          ref,
+          connection: CONNECTION,
+          tool: each.tool,
+          arguments: sent,
+          at: new Date().toISOString(),
+          meta: {},
+        }));
+        break;
+      }
+      case 'call-answered-with-news': {
+        const { kind, sent } = MESSAGE_CALLS[each.message];
+        channelCall(each.message, sent, (ref) => ({
+          type: 'refused',
+          key: KEY,
+          ref,
+          connection: CONNECTION,
+          message: each.message,
+          kind,
+          arguments: sent,
+          issues: [],
+          ended: { assignment: 'a-1', state: each.ended },
+          at: new Date().toISOString(),
+          meta: {},
+        }));
+        break;
+      }
       case 'prompt': {
         turn = `p${count}`;
         open.length = 0;
@@ -276,6 +390,7 @@ it(
             },
             sessions: { session: () => ({}), conversationOf: () => conversations.at(-1) },
             appTurnsOf: () => new Set(),
+            channelKind: (message) => callKindOf(QUEST, message),
             activity,
             readRecord: reads.readRecord,
           });

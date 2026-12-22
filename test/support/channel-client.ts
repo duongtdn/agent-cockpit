@@ -98,6 +98,7 @@ export function recordingSinks(told: Told[]): ChannelSinks {
     assignmentTaken: (assignment) => told.push(['assignmentTaken', assignment]),
     assignmentSettled: (assignment) => told.push(['assignmentSettled', assignment]),
     presenceChanged: (presence) => told.push(['presenceChanged', presence]),
+    loopCalled: (call) => told.push(['loopCalled', call]),
   };
 }
 

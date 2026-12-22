@@ -52,11 +52,14 @@ import { type KeyLog, startKeyLog } from './key-log.ts';
  * with the recipe's variables), and every launch passes the real-agent
  * guard before the cockpit starts it.
  */
-export interface ContractCockpit {
+export interface ContractCockpit<C extends ChannelShape = typeof HOUSE> {
   /** The app's name: its channel's server, which the agent's tool names carry (`mcp__<name>__<message>`). */
   readonly name: string;
-  /** The cockpit's channel, of {@link HOUSE} when the test declared it. */
-  readonly channel: Cockpit<typeof HOUSE>['channel'];
+  /**
+   * The cockpit's channel, of the declaration the test gave: {@link HOUSE}'s
+   * for the rows that name none. The one {@link restart} made, once it did.
+   */
+  readonly channel: Cockpit<C>['channel'];
   /** The scripted double of the API the agent talks to. */
   readonly api: FakeApi;
   /** The cockpit: the one {@link restart} made, once it did. */
@@ -291,7 +294,7 @@ function attachedCount(
 export type CockpitFolders = Pick<RealAgentShim, 'root' | 'home' | 'configFolder' | 'workFolder'>;
 
 /** What a test chooses of the cockpit it starts. */
-export interface ContractCockpitOptions {
+export interface ContractCockpitOptions<C extends ChannelShape = typeof HOUSE> {
   /**
    * The driver's options, as an app gives them, or built from the run's
    * folders (a plugin's folder among them): none by default.
@@ -324,8 +327,8 @@ export interface ContractCockpitOptions {
   readonly jobs?: readonly Job[];
   /** Whether an MCP server's input requests are offered to the app: the cockpit's default when left out. */
   readonly elicitations?: 'terminal' | 'app';
-  /** The app's channel: none by default; the tests declare {@link HOUSE}. */
-  readonly channel?: typeof HOUSE;
+  /** The app's channel: none by default; most rows declare {@link HOUSE}, a row of its own declaration gives it. */
+  readonly channel?: C;
   /**
    * How the API's double tells side requests: by default a request that
    * offers no tools, which a one-shot call's text request is too; its rows
@@ -357,7 +360,7 @@ export type HarnessApi =
   | { readonly kind: 'anthropic'; readonly token: string };
 
 /** The harness's cockpit, whichever API its agents talk to: {@link ContractCockpit} without the double. */
-export type HarnessCockpit = Omit<ContractCockpit, 'api'>;
+export type HarnessCockpit<C extends ChannelShape = typeof HOUSE> = Omit<ContractCockpit<C>, 'api'>;
 
 /** What the harness's waits read of the API: a request nothing scripted fails them at once. */
 interface ApiWatch {
@@ -381,9 +384,9 @@ const NOTHING_UNEXPECTED: ApiWatch = {
  *
  * @param options - See {@link ContractCockpitOptions}.
  */
-export async function startContractCockpit(
-  options: ContractCockpitOptions = {},
-): Promise<ContractCockpit> {
+export async function startContractCockpit<C extends ChannelShape = typeof HOUSE>(
+  options: ContractCockpitOptions<C> = {},
+): Promise<ContractCockpit<C>> {
   const api = await startFakeApi(options.api);
   const cockpit = await startHarnessCockpit({ kind: 'scripted', api }, options);
   // The same object, its getters kept: the double added beside them.
@@ -398,10 +401,10 @@ export async function startContractCockpit(
  * @param source - The API the agents talk to.
  * @param options - See {@link ContractCockpitOptions}; its `api` is the double's own.
  */
-export async function startHarnessCockpit(
+export async function startHarnessCockpit<C extends ChannelShape = typeof HOUSE>(
   source: HarnessApi,
-  options: Omit<ContractCockpitOptions, 'api'> = {},
-): Promise<HarnessCockpit> {
+  options: Omit<ContractCockpitOptions<C>, 'api'> = {},
+): Promise<HarnessCockpit<C>> {
   const closers: (() => Promise<void>)[] = [];
   const finalChecks: (() => void)[] = [];
   onTestFinished(() => runAll([...closers.reverse(), ...finalChecks]));
@@ -460,7 +463,7 @@ export async function startHarnessCockpit(
   const driverOptions =
     typeof options.driver === 'function' ? options.driver(shim) : options.driver;
   const directory = options.directory?.(shim) ?? shim.workFolder;
-  // Any declaration's cockpit, as the harness keeps it; the tests read its channel as HOUSE's.
+  // Any declaration's cockpit, as the harness keeps it; the tests read its channel as their declaration's.
   const cockpitOptions: CockpitOptions<ChannelShape | undefined> = {
     name,
     directory,
@@ -537,7 +540,7 @@ export async function startHarnessCockpit(
     },
     name,
     get channel() {
-      return cockpit.channel as Cockpit<typeof HOUSE>['channel'];
+      return cockpit.channel as unknown as Cockpit<C>['channel'];
     },
     workFolder: directory,
     root: shim.root,

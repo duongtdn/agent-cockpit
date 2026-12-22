@@ -29,11 +29,16 @@ import type { SessionHost } from '../../src/server/session-host/session-host.ts'
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import type { Ask, AskSettled } from '../../src/shared/ask.ts';
-import type { ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
+import type {
+  ChannelAssignment,
+  ChannelPresence,
+  ChannelRequest,
+  ChannelSettled,
+} from '../../src/shared/channel.ts';
 import { isCockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { writeAgentShim } from '../support/agent-shim.ts';
-import { HOUSE, UUID } from '../support/channel-client.ts';
+import { HOUSE, QUEST, readEvents, rpc, toolCall, UUID } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { ofTheCall } from '../support/fake-agent/agent.ts';
 import { fakeAgentCommand } from '../support/fake-agent/launching.ts';
@@ -49,7 +54,7 @@ import { firstStanding } from '../support/first-standing.ts';
 import { type NodeHttpApp, startNodeHttpApp } from '../support/node-http-app.ts';
 import { recordedPayload } from '../support/recorded-hooks.ts';
 import { screenFirst } from '../support/screen-first.ts';
-import { openedSocket } from '../support/wire-client.ts';
+import { openedSocket, post } from '../support/wire-client.ts';
 
 /**
  * A restarted server: `createCockpit` again, on the state folder of a
@@ -336,7 +341,44 @@ async function channelAtConnection(served: NodeHttpApp, app: App) {
     type: string;
     pending: unknown[];
     settled: ChannelSettled[];
+    epoch: string;
+    at: string;
+    assignments: ChannelAssignment[];
+    assignmentsSettled: ChannelAssignment[];
+    presence: ChannelPresence[];
   };
+}
+
+/** The channel's epoch, as its first message names the process that serves it. */
+const EPOCH = /^[0-9a-f]{12}$/;
+
+/** The channel of an app that declared {@link QUEST}. */
+function questOf(app: App) {
+  return (app.cockpit as unknown as Cockpit<typeof QUEST>).channel;
+}
+
+/**
+ * Makes a call of the channel as the agent's MCP client of a key's session
+ * does: the fake agent plays no answered call, so the test posts to the
+ * channel's endpoint itself, with the launch's token as the session's
+ * `mcp.json` gives it. Comes back once the call's stream is open; the
+ * stream is cut after the test.
+ */
+function agentCalls(app: App, id: number, tool: string, input: unknown = {}): Promise<Response> {
+  const config = JSON.parse(readFileSync(join(sessionFolderOf(app), 'mcp.json'), 'utf8')) as {
+    mcpServers: Record<string, { url: string; headers: Record<string, string> }>;
+  };
+  const [server] = Object.values(config.mcpServers) as [
+    { url: string; headers: Record<string, string> },
+  ];
+  const cut = new AbortController();
+  cleanups.push(async () => cut.abort());
+  return rpc(server.url, toolCall(id, tool, input), {
+    token: null,
+    headers: server.headers,
+    path: new URL(server.url).pathname,
+    signal: cut.signal,
+  });
 }
 
 /** The app's channel, as a cockpit of {@link HOUSE} gives it. */
@@ -509,6 +551,7 @@ describe('a live session, after the server restarts on its state folder', () => 
     );
     await recordedAt(app, await recordedConversation(app), isCall);
 
+    const epochs: string[] = [];
     for (let restarts = 1; restarts <= 2; restarts += 1) {
       await restart(app);
       const served = await servedApp(app);
@@ -516,6 +559,14 @@ describe('a live session, after the server restarts on its state folder', () => 
       expect(listedPending(app)).toEqual([{ kind: 'request', id: request.id }]);
       const standing = await channelAtConnection(served, app);
       expect(standing.pending).toEqual([]);
+      expect(standing).toMatchObject({
+        epoch: expect.stringMatching(EPOCH),
+        assignments: [],
+        assignmentsSettled: [],
+        presence: [],
+      });
+      expect(epochs).not.toContain(standing.epoch);
+      epochs.push(standing.epoch);
       expect(standing.settled.filter((settled) => settled.id === request.id)).toEqual([
         expect.objectContaining({ id: request.id, message: 'awaitReview', by: 'lost' }),
       ]);
@@ -526,6 +577,49 @@ describe('a live session, after the server restarts on its state folder', () => 
     }
     answerInTerminal(app.directory, 'esc');
     expect(await inState(app, 'idle')).not.toHaveProperty('pending');
+  });
+
+  it('keeps no assignment: one taken and one queued before it are in no list of the new first message, whose epoch is another; the new cockpit replays none to a follower and refuses a cancel of either unknown-id, 404 over HTTP; the session is `busy`, listing no wait for work', async () => {
+    const app = await startApp(claudeCode(), { channel: QUEST } as Partial<CockpitOptions>);
+    void runScript(app, [{ do: 'stay-busy' }]);
+    await inState(app, 'busy');
+    const presences: ChannelPresence[] = [];
+    questOf(app).followPresence((presence) => void presences.push(presence));
+    const waiting = await agentCalls(app, 1, 'next_assignment');
+    await eventually(() => expect(presences.at(-1)).toMatchObject({ state: 'waiting' }));
+    const taken = await questOf(app).assign({ key: KEY }, 'check', { code: 'a' });
+    await readEvents(waiting).rest();
+    const queued = await questOf(app).assign({ key: KEY }, 'check', { code: 'b' });
+    const before = await channelAtConnection(await servedApp(app), app);
+    expect(before.assignments).toEqual(JSON.parse(JSON.stringify([taken, queued])));
+    expect(before.assignments.map((assignment) => assignment.state)).toEqual(['taken', 'queued']);
+
+    await restart(app);
+    const served = await servedApp(app);
+    const replayed: ChannelAssignment[] = [];
+    questOf(app).followAssignments('check', (assignment) => void replayed.push(assignment));
+
+    const after = await channelAtConnection(served, app);
+    expect(after).toMatchObject({
+      epoch: expect.stringMatching(EPOCH),
+      assignments: [],
+      assignmentsSettled: [],
+      presence: [],
+    });
+    expect(after.epoch).not.toBe(before.epoch);
+    for (const { id } of [taken, queued]) {
+      await expect(questOf(app).cancel(id)).rejects.toMatchObject({ code: 'unknown-id', id });
+      const overHttp = await post(
+        `${served.base}/channel/cancel`,
+        { id },
+        { token: tokenOf(app.cockpit) },
+      );
+      expect(overHttp.status).toBe(404);
+      expect(JSON.parse(overHttp.body)).toMatchObject({ error: { code: 'unknown-id', id } });
+    }
+    expect(replayed).toEqual([]);
+    expect(sessionOf(app)).toMatchObject({ state: 'busy' });
+    expect(sessionOf(app)).not.toHaveProperty('pending');
   });
 
   it('is `waiting` on both an ask and a channel request held across the restart, each settled by its own end: the person’s Yes the ask at its PostToolUse, still waiting on the request; Esc then `idle`', async () => {

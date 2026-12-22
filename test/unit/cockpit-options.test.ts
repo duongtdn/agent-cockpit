@@ -14,7 +14,7 @@ import {
 } from '../../src/server/create-cockpit.ts';
 import type { Job } from '../../src/server/jobs.ts';
 import { type Issue, isCockpitError } from '../../src/shared/cockpit-error.ts';
-import { HOUSE } from '../support/channel-client.ts';
+import { HOUSE, QUEST } from '../support/channel-client.ts';
 import { pretend, refusalOfStart as refusal, restorePretended } from '../support/start-refusal.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'cockpit-options-'));
@@ -479,6 +479,77 @@ describe("createCockpit's options", () => {
     });
   });
 
+  describe("the assignment loop's limits", () => {
+    it.each([
+      [undefined, {}],
+      [{}, {}],
+      [{ lineLimit: 0 }, { lineLimit: 0 }],
+      [
+        { lineLimit: 3, grace: '45s', silenceLimit: '2h' },
+        { lineLimit: 3, graceMs: 45_000, silenceLimitMs: 7_200_000 },
+      ],
+      [{ grace: '500ms' }, { graceMs: 500 }],
+    ])('take %j, a limit not given left to its default', async (assignments, limits) => {
+      const given = assignments === undefined ? valid() : { ...valid(), assignments };
+
+      expect((await checkCockpitOptions(given)).assignmentLimits).toEqual(limits);
+    });
+
+    it('are an option of this version of the cockpit', async () => {
+      const checked = checkCockpitOptions({ ...valid(), assignments: { lineLimit: 3 } });
+
+      await expect(checked).resolves.toMatchObject({ name: 'my-app' });
+    });
+
+    it.each([
+      [{ lineLimit: -1 }, ['assignments', 'lineLimit']],
+      [{ lineLimit: 1.5 }, ['assignments', 'lineLimit']],
+      [{ lineLimit: '3' }, ['assignments', 'lineLimit']],
+      [{ lineLimit: Number.NaN }, ['assignments', 'lineLimit']],
+      [{ lineLimit: Number.POSITIVE_INFINITY }, ['assignments', 'lineLimit']],
+      [{ grace: 'soon' }, ['assignments', 'grace']],
+      [{ grace: 30 }, ['assignments', 'grace']],
+      [{ grace: '' }, ['assignments', 'grace']],
+      [{ grace: '0s' }, ['assignments', 'grace']],
+      // Nothing turns the grace off, where `false` turns the idle timeout off.
+      [{ grace: false }, ['assignments', 'grace']],
+      [{ silenceLimit: '1d' }, ['assignments', 'silenceLimit']],
+      [{ silenceLimit: '597h' }, ['assignments', 'silenceLimit']],
+      ['on', ['assignments']],
+      [{ line: 3 }, ['assignments', 'line']],
+    ])('refuse %j, the issue at its path', async (assignments, path) => {
+      expect(await optionIssues({ ...valid(), assignments })).toEqual([
+        { path, message: expect.not.stringContaining('Not an option') },
+      ]);
+    });
+
+    it('refuse false for the silence limit: nothing turns it off', async () => {
+      expect(await optionIssues({ ...valid(), assignments: { silenceLimit: false } })).toEqual([
+        {
+          path: ['assignments', 'silenceLimit'],
+          message: expect.not.stringContaining('Not an option'),
+        },
+      ]);
+    });
+
+    it.each([
+      ['no channel', {}],
+      ['a declaration with no assignment', { channel: HOUSE }],
+      ['a declaration with assignments', { channel: QUEST }],
+    ])('are refused alongside every other issue of the options, with %s', async (_, channel) => {
+      const issues = await optionIssues({
+        ...valid(),
+        ...channel,
+        idleTimeout: '1d',
+        assignments: { grace: 'soon', lineLimit: -1 },
+      });
+
+      expect(issues.map(({ path }) => path).sort()).toEqual(
+        [['idleTimeout'], ['assignments', 'grace'], ['assignments', 'lineLimit']].sort(),
+      );
+    });
+  });
+
   describe('the limits the units of work are opened with', () => {
     it('carry the idle timeout and the cap the app gave', async () => {
       const checked = await checkCockpitOptions({ ...valid(), idleTimeout: '90s', maxSessions: 2 });
@@ -648,6 +719,21 @@ describe('the channel option', () => {
 
     expect(issues).toContainEqual({ path: ['name'], message: 'Not a tool name.' });
     expect(channelIssues).toHaveBeenCalledWith('my app', ['publishModel', 'awaitReview']);
+  });
+
+  it("asks the driver about the channel's tools, not the declaration's names: an assignment is served as the loop's tools", async () => {
+    const { driver, channelIssues } = drivenWith();
+
+    await checkCockpitOptions({ ...valid(), driver, channel: QUEST });
+
+    expect(channelIssues).toHaveBeenCalledWith('my-app', [
+      'say',
+      'ask',
+      'next_assignment',
+      'return_check',
+      'return_grade',
+      'fail_assignment',
+    ]);
   });
 
   it('asks the driver nothing of the name without a channel: any name passes', async () => {

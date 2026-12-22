@@ -359,6 +359,41 @@ run.
   cannot answer it. When the cockpit closes, the hooks it held are
   dropped and the agent keeps its dialogs in the terminal.
 
+## Assignments
+
+An assignment is work the app hands an agent through the channel
+(`cockpit.channel.assign`), and whose result the agent returns.
+
+- **Only the app's server hands one.** No path of the cockpit's hands an
+  assignment, and the browser client has no `assign`: an input given to an
+  agent is a prompt by another route, and what a page may ask of an agent
+  is the app's to decide. A page that starts work calls a route of the
+  app's own, which checks who asks and builds the input, and which the
+  app guards as it guards its other routes (`cockpit.verify`).
+- **Following and cancelling are behind the same checks.** The WebSocket
+  `/follow/channel` and `POST /channel/cancel` pass the request checks and
+  need the app's token, as every path of the cockpit's does (a remote
+  request, `authorize` instead). Any page that holds the token is told
+  every assignment of every session, with its input and its result, and
+  may cancel any: the cockpit knows one app and one token, not the app's
+  users. An app with users of its own keeps assignments apart in its own
+  routes and does not give its pages the cockpit's client for them.
+- **A result is untrusted text.** It is checked against the assignment's
+  output schema and nothing else: within the schema, a model wrote it,
+  from whatever the agent read while it worked. The app treats it as it
+  treats any input from outside: it does not run it, does not put it into
+  a page as markup, and does not hand it on as an instruction without its
+  own check.
+- **Kept in memory only.** The cockpit writes no assignment to disk: its
+  input and its result live in the server's process, the settled ones as
+  far as the 1,000 most recent and 1 MiB together, and are gone at a
+  restart. The agent's own record of the conversation holds them as it
+  holds every tool call.
+- **The agent is identified by its launch's token.** A call of the loop is
+  taken for the session whose launch holds the token it carries, as every
+  channel call is: an agent returns a result only for the assignment its
+  own connection holds.
+
 ## Keeping the agent out
 
 The agent runs on the person's machine, with the person's own settings for

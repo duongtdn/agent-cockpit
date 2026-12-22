@@ -11,12 +11,20 @@ import type { Attachment, TerminalSize } from '../../src/server/session-host/ses
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import type { ActivityEvent, ActivityPage } from '../../src/shared/activity.ts';
 import type { Ask, AskSettled } from '../../src/shared/ask.ts';
-import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../src/shared/channel.ts';
+import type {
+  CancelResult,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelRequest,
+  ChannelSettled,
+} from '../../src/shared/channel.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
 import type { JobDescription } from '../../src/shared/job.ts';
 import type { EndResult, RunResult, Session } from '../../src/shared/session.ts';
 import {
   ASKS_ANSWER_PATH,
+  CHANNEL_CANCEL_PATH,
   CHANNEL_RESPOND_PATH,
   END_PATH,
   FOLLOW_ACTIVITY_PATH,
@@ -77,10 +85,21 @@ let activityStream: ActivityStream;
 let activitySnapshot: ActivityPresent;
 let historyOutcome: () => Promise<ActivityPage>;
 let channelSettled: ChannelSettled[];
-let channelWatchers: Set<{
-  onCall: (call: ChannelCall) => void;
-  onSettled: (settled: ChannelSettled) => void;
-}>;
+/** What the followed channel tells, as the handler asked to be told: one object of four handlers. */
+interface ChannelWatcher {
+  call(call: ChannelCall): void;
+  settled(settled: ChannelSettled): void;
+  assignment(assignment: ChannelAssignment): void;
+  presence(presence: ChannelPresence): void;
+}
+let channelWatchers: Set<ChannelWatcher>;
+let cancelOutcome: () => Promise<CancelResult>;
+/** The loop's part of where the channel stands: the open assignments, the settlements remembered, each agent in the loop. */
+let channelAssignments: ChannelAssignment[];
+let channelAssignmentsSettled: ChannelAssignment[];
+let channelPresence: ChannelPresence[];
+const CHANNEL_EPOCH = '0123456789ab';
+const CHANNEL_AT = '2026-11-29T10:00:00.000Z';
 
 const explainJob: JobDescription = {
   id: 'explain',
@@ -109,6 +128,10 @@ beforeEach(async () => {
   channelPending = [];
   channelSettled = [];
   channelWatchers = new Set();
+  cancelOutcome = async () => ({ action: 'cancelled', state: 'cancelled' });
+  channelAssignments = [];
+  channelAssignmentsSettled = [];
+  channelPresence = [];
   activityStream = createActivityStream({
     handlerThrew: (thrown) => failures.push({ where: 'activity', cause: thrown }),
   });
@@ -154,15 +177,26 @@ beforeEach(async () => {
         asked.push({ operation: 'respond', given });
         return respondOutcome();
       },
+      cancel(...given) {
+        asked.push({ operation: 'cancel', given });
+        return cancelOutcome();
+      },
       history(...given) {
         asked.push({ operation: 'history', given });
         return historyOutcome();
       },
     },
     channel: {
-      snapshot: () => ({ pending: channelPending, settled: channelSettled }),
-      watch(onCall, onSettled) {
-        const watcher = { onCall, onSettled };
+      snapshot: () => ({
+        pending: channelPending,
+        settled: channelSettled,
+        epoch: CHANNEL_EPOCH,
+        at: CHANNEL_AT,
+        assignments: channelAssignments,
+        assignmentsSettled: channelAssignmentsSettled,
+        presence: channelPresence,
+      }),
+      watch(watcher: ChannelWatcher) {
         channelWatchers.add(watcher);
         return () => void channelWatchers.delete(watcher);
       },
@@ -238,6 +272,7 @@ describe('the handler’s request checks', () => {
     ['POST', OPTIONS_PATH],
     ['POST', ASKS_ANSWER_PATH],
     ['POST', CHANNEL_RESPOND_PATH],
+    ['POST', CHANNEL_CANCEL_PATH],
     ['GET', FOLLOW_SESSIONS_PATH],
     ['GET', FOLLOW_ASKS_PATH],
     ['GET', FOLLOW_CHANNEL_PATH],
@@ -254,6 +289,7 @@ describe('the handler’s request checks', () => {
         key: idle.key,
         prompt: 'Hi',
         field: 'file',
+        id: 'a-1',
       });
 
       const reply = await call(`${base}${path}`, method === 'POST' ? { method, body } : { method });
@@ -1084,25 +1120,151 @@ describe("the channel's wire", () => {
     },
   );
 
-  it('sends where the channel stands at each connection, then each call and each settlement', async () => {
+  const taken: ChannelAssignment = {
+    id: 'a-1',
+    message: 'check',
+    input: { code: 'x', strict: false },
+    since: '2026-11-29T09:30:00.000Z',
+    connection: 'c-1',
+    session: { key: 'explain-a' },
+    state: 'taken',
+    takenAt: '2026-11-29T09:30:00.000Z',
+  };
+  const queued: ChannelAssignment = {
+    ...taken,
+    id: 'a-2',
+    since: '2026-11-29T09:40:00.000Z',
+    state: 'queued',
+    place: 1,
+  };
+  const done: ChannelAssignment = {
+    ...taken,
+    id: 'a-0',
+    state: 'done',
+    settledAt: '2026-11-29T09:20:00.000Z',
+    output: { passed: true, notes: '' },
+  };
+  const working: ChannelPresence = {
+    state: 'working',
+    since: '2026-11-29T09:30:00.000Z',
+    silentSince: '2026-11-29T09:45:00.000Z',
+    connection: 'c-1',
+    session: { key: 'explain-a' },
+  };
+
+  it('sends where the channel stands at each connection, whole, then each call, assignment, presence and settlement in the order told', async () => {
     channelPending = [request];
     channelSettled = [settled];
+    channelAssignments = [taken, queued];
+    channelAssignmentsSettled = [done];
+    channelPresence = [working];
     const opened = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
     await opened.next(() => opened.messages.length >= 1);
     const notice: ChannelCall = { ...request, id: 'n-1', message: 'publishModel', kind: 'notice' };
+    const returned: ChannelAssignment = {
+      ...done,
+      id: 'a-1',
+      settledAt: '2026-11-29T10:01:00.000Z',
+    };
+    const waiting: ChannelPresence = { ...working, state: 'waiting', since: returned.settledAt };
     const later: ChannelSettled = { ...settled, id: 'r-1', by: 'cancelled' };
 
-    for (const { onCall } of channelWatchers) onCall(notice);
-    for (const { onSettled } of channelWatchers) onSettled(later);
-    await opened.next(() => opened.messages.length >= 3);
+    for (const watcher of channelWatchers) watcher.call(notice);
+    for (const watcher of channelWatchers) watcher.assignment(returned);
+    for (const watcher of channelWatchers) watcher.presence(waiting);
+    for (const watcher of channelWatchers) watcher.settled(later);
+    await opened.next(() => opened.messages.length >= 5);
 
     expect(opened.messages.map((message) => JSON.parse(String(message)))).toEqual([
-      { type: 'channel', pending: [request], settled: [settled] },
+      {
+        type: 'channel',
+        pending: [request],
+        settled: [settled],
+        epoch: CHANNEL_EPOCH,
+        at: CHANNEL_AT,
+        assignments: [taken, queued],
+        assignmentsSettled: [done],
+        presence: [working],
+      },
       { type: 'channel-call', call: notice },
+      { type: 'channel-assignment', assignment: returned },
+      { type: 'channel-presence', presence: waiting },
       { type: 'channel-settled', ...later },
     ]);
     opened.socket.close();
     await eventually(() => expect(channelWatchers.size).toBe(0));
+  });
+
+  it.each<[string, CancelResult]>([
+    ['cancelled', { action: 'cancelled', state: 'cancelled' }],
+    ['settled before', { action: 'nothing-to-cancel', state: 'done' }],
+  ])('gives cancel the id and answers 200 with what the cancel did: %s', async (_title, result) => {
+    cancelOutcome = async () => result;
+
+    const reply = await post(`${base}${CHANNEL_CANCEL_PATH}`, { id: 'a-1' }, { token: TOKEN });
+
+    expect(reply.status).toBe(200);
+    expect(JSON.parse(reply.body)).toEqual(result);
+    expect(asked).toEqual([{ operation: 'cancel', given: ['a-1'] }]);
+  });
+
+  it('answers a cancel of an id nobody was handed 404, with the error', async () => {
+    const refusal = new CockpitError('unknown-id', 'No assignment has the id "a-9".', {
+      id: 'a-9',
+    });
+    cancelOutcome = async () => {
+      throw refusal;
+    };
+
+    const reply = await post(`${base}${CHANNEL_CANCEL_PATH}`, { id: 'a-9' }, { token: TOKEN });
+
+    expect(reply.status).toBe(404);
+    expect(errorOf(reply.body)).toEqual(JSON.parse(JSON.stringify(refusal)));
+    expect(failures).toEqual([]);
+  });
+
+  it('answers a cancel that failed with no code 500, with nothing of it, and reports it to the app', async () => {
+    const closed = new Error('The channel was closed before the assignment was cancelled.');
+    cancelOutcome = async () => {
+      throw closed;
+    };
+
+    const reply = await post(`${base}${CHANNEL_CANCEL_PATH}`, { id: 'a-1' }, { token: TOKEN });
+
+    expect(reply).toMatchObject({ status: 500, body: '' });
+    expect(failures).toEqual([{ where: 'handler', cause: closed }]);
+  });
+
+  it.each([
+    ['no JSON', 'not json'],
+    ['no id', JSON.stringify({ assignment: 'a-1' })],
+    ['an id that is a number', JSON.stringify({ id: 1 })],
+    ['an array', JSON.stringify(['a-1'])],
+  ])(
+    'refuses a cancel whose body is %s as the request’s arguments, cancel not asked',
+    async (_title, body) => {
+      const reply = await call(`${base}${CHANNEL_CANCEL_PATH}`, {
+        method: 'POST',
+        token: TOKEN,
+        body,
+      });
+
+      expect(reply.status).toBe(400);
+      expect(errorOf(reply.body)).toMatchObject({ code: 'invalid-arguments' });
+      expect(asked).toEqual([]);
+    },
+  );
+
+  it('has no route that assigns: a request that passes every check reaches no operation', async () => {
+    const body = JSON.stringify({ key: idle.key, message: 'check', input: { code: 'x' } });
+
+    const posted = await call(`${base}/channel/assign`, { method: 'POST', token: TOKEN, body });
+    const read = await call(`${base}/channel/assign`, { token: TOKEN });
+
+    expect(posted.status).toBe(404);
+    expect(read.status).toBe(404);
+    expect(asked).toEqual([]);
+    expect(runs).toEqual([]);
   });
 
   it("closes the channel's follower at a renewal of the token, as the others", async () => {

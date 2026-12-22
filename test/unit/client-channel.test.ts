@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  type CancelResult,
+  type ChannelAssignment,
   type ChannelCall,
+  type ChannelPresence,
   type ChannelRequest,
   type ChannelSettled,
   type CockpitClient,
@@ -8,12 +11,13 @@ import {
   createCockpitClient,
 } from '../../src/client/index.ts';
 import {
+  CHANNEL_CANCEL_PATH,
   CHANNEL_RESPOND_PATH,
   type ChannelServerMessage,
   wireSubprotocols,
 } from '../../src/shared/wire.ts';
 import { openPage } from '../support/browser-page.ts';
-import { HOUSE } from '../support/channel-client.ts';
+import { HOUSE, QUEST } from '../support/channel-client.ts';
 import { FakeWebSocket } from '../support/fake-web-socket.ts';
 import { startWireServer, type WireServer } from '../support/wire-server.ts';
 
@@ -49,7 +53,8 @@ function snapshot(
   pending: readonly ChannelRequest[],
   settled: readonly ChannelSettled[] = [],
 ): string {
-  return sent({ type: 'channel', pending, settled });
+  // The first message as a server with no assignment loop sent it: the client reads the loop's part as empty.
+  return JSON.stringify({ type: 'channel', pending, settled });
 }
 
 function settledOf(request: ChannelRequest, by: ChannelSettled['by'] = 'app'): ChannelSettled {
@@ -339,6 +344,405 @@ describe('client.channel.respond, over HTTP', () => {
     });
 
     const error = await client.channel.respond('r-1', { approved: true }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(CockpitError);
+    expect((error as CockpitError).toJSON()).toEqual(refusal.toJSON());
+  });
+});
+
+/** When the assignments below were handed, taken and settled. */
+const HANDED_AT = '2026-11-29T10:00:00.000Z';
+const TAKEN_AT = '2026-11-29T10:00:03.000Z';
+const SETTLED_AT = '2026-11-29T10:04:00.000Z';
+/** When a first message was taken by the server. */
+const FIRST_AT = '2026-11-29T10:05:00.000Z';
+const LATER_AT = '2026-11-29T10:09:00.000Z';
+
+/** What every state of an assignment carries. */
+function handed(id: string, message: 'check' | 'grade' = 'check', connection = 'c-1') {
+  return {
+    id,
+    message,
+    input: message === 'check' ? { code: `code of ${id}`, strict: false } : { answer: id },
+    since: HANDED_AT,
+    connection,
+    session: { key: 'explain-a' },
+  };
+}
+
+function queuedAt(place: number, ...of: Parameters<typeof handed>): ChannelAssignment {
+  return { ...handed(...of), state: 'queued', place };
+}
+
+function taken(...of: Parameters<typeof handed>): ChannelAssignment {
+  return { ...handed(...of), state: 'taken', takenAt: TAKEN_AT };
+}
+
+function done(...of: Parameters<typeof handed>): ChannelAssignment {
+  return {
+    ...handed(...of),
+    state: 'done',
+    takenAt: TAKEN_AT,
+    settledAt: SETTLED_AT,
+    output: { passed: true, notes: '' },
+  };
+}
+
+const waiting: ChannelPresence = {
+  state: 'waiting',
+  since: HANDED_AT,
+  connection: 'c-1',
+  session: { key: 'explain-a' },
+};
+const working: ChannelPresence = {
+  state: 'working',
+  since: TAKEN_AT,
+  silentSince: TAKEN_AT,
+  connection: 'c-1',
+  session: { key: 'explain-a' },
+};
+
+/** The channel's first message, with the assignment loop's part. */
+function first(
+  given: {
+    readonly assignments?: readonly ChannelAssignment[];
+    readonly assignmentsSettled?: readonly ChannelAssignment[];
+    readonly presence?: readonly ChannelPresence[];
+    readonly epoch?: string;
+    readonly at?: string;
+  } = {},
+): string {
+  return JSON.stringify({
+    type: 'channel',
+    pending: [],
+    settled: [],
+    epoch: given.epoch ?? '0123456789ab',
+    at: given.at ?? FIRST_AT,
+    assignments: given.assignments ?? [],
+    assignmentsSettled: given.assignmentsSettled ?? [],
+    presence: given.presence ?? [],
+  });
+}
+
+const assignmentTold = (assignment: ChannelAssignment): string =>
+  JSON.stringify({ type: 'channel-assignment', assignment });
+
+const presenceTold = (presence: ChannelPresence): string =>
+  JSON.stringify({ type: 'channel-presence', presence });
+
+describe("client.channel's assignments and presence, over the channel's WebSocket", () => {
+  let client: CockpitClient<typeof QUEST>;
+  let stops: (() => void)[];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    openPage(`http://127.0.0.1:8765/#cockpit=${token}`);
+    FakeWebSocket.install();
+    client = createCockpitClient({ baseUrl: '/cockpit', channel: QUEST });
+    stops = [];
+  });
+
+  afterEach(() => {
+    for (const stop of stops) stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function connectedWith(...messages: string[]): void {
+    const socket = FakeWebSocket.last();
+    socket.accept();
+    for (const message of messages) socket.deliver(message);
+  }
+
+  async function droppedAndReconnected(): Promise<void> {
+    const before = FakeWebSocket.created.length;
+    FakeWebSocket.last().drop();
+    await vi.advanceTimersByTimeAsync(FIRST_DELAY_MS);
+    expect(FakeWebSocket.created).toHaveLength(before + 1);
+  }
+
+  /** Follows the assignments of `check`, each record it is given kept in order. */
+  function followingChecks(): ChannelAssignment[] {
+    const given: ChannelAssignment[] = [];
+    stops.push(client.channel.followAssignments('check', (each) => void given.push(each)));
+    return given;
+  }
+
+  function followingPresence(): ChannelPresence[] {
+    const given: ChannelPresence[] = [];
+    stops.push(client.channel.followPresence((each) => void given.push(each)));
+    return given;
+  }
+
+  it("follows an assignment message: the first message's open ones in order, then each change, a queued one's new place among them, never another message's", () => {
+    const given = followingChecks();
+
+    connectedWith(
+      first({ assignments: [taken('a-1'), queuedAt(1, 'g-1', 'grade'), queuedAt(2, 'a-2')] }),
+      assignmentTold(done('a-1')),
+      assignmentTold(taken('g-1', 'grade')),
+      assignmentTold(queuedAt(1, 'a-2')),
+      assignmentTold(queuedAt(2, 'a-3')),
+      assignmentTold(done('g-1', 'grade')),
+    );
+
+    expect(given).toEqual([
+      taken('a-1'),
+      queuedAt(2, 'a-2'),
+      done('a-1'),
+      queuedAt(1, 'a-2'),
+      queuedAt(2, 'a-3'),
+    ]);
+  });
+
+  it('after a reconnection, gives again only an open assignment listed in another state or at another place', async () => {
+    const given = followingChecks();
+    connectedWith(
+      first({
+        assignments: [
+          taken('a-1'),
+          queuedAt(1, 'a-2'),
+          queuedAt(2, 'a-3'),
+          queuedAt(1, 'b-1', 'check', 'c-2'),
+        ],
+      }),
+    );
+    given.length = 0;
+
+    await droppedAndReconnected();
+    connectedWith(
+      first({
+        assignments: [
+          taken('a-1'),
+          queuedAt(1, 'a-2'),
+          queuedAt(1, 'a-3'),
+          taken('b-1', 'check', 'c-2'),
+        ],
+      }),
+    );
+
+    expect(given).toEqual([queuedAt(1, 'a-3'), taken('b-1', 'check', 'c-2')]);
+  });
+
+  it('gives the settlement of an assignment it holds from the first message, once, and no result of one it never gave: a page that opens late is given the open assignments alone', async () => {
+    const given = followingChecks();
+    connectedWith(first({ assignments: [taken('a-1')] }));
+    const settledMeanwhile = first({
+      assignments: [taken('a-2')],
+      assignmentsSettled: [done('a-0'), done('a-1')],
+    });
+
+    await droppedAndReconnected();
+    connectedWith(settledMeanwhile);
+    const openedLate: ChannelAssignment[] = [];
+    await droppedAndReconnected();
+    stops.push(client.channel.followAssignments('check', (each) => void openedLate.push(each)));
+    connectedWith(settledMeanwhile);
+
+    expect(given).toEqual([taken('a-1'), done('a-1'), taken('a-2')]);
+    expect(openedLate).toEqual([taken('a-2')]);
+  });
+
+  it.each([
+    ['queued', queuedAt(1, 'a-1'), { ...handed('a-1'), state: 'lost', settledAt: LATER_AT }],
+    [
+      'taken',
+      taken('a-1'),
+      { ...handed('a-1'), state: 'lost', takenAt: TAKEN_AT, settledAt: LATER_AT },
+    ],
+  ] as const)(
+    "tells an assignment it holds %s lost when a first message of another server's epoch lists it nowhere: once, with no place, whatever restarts follow",
+    async (_state, held, lost) => {
+      const given = followingChecks();
+      connectedWith(first({ assignments: [held], epoch: 'aaaaaaaaaaaa' }));
+      const neverGaveIt: ChannelAssignment[] = [];
+
+      await droppedAndReconnected();
+      connectedWith(first({ epoch: 'bbbbbbbbbbbb', at: LATER_AT }));
+      stops.push(client.channel.followAssignments('check', (each) => void neverGaveIt.push(each)));
+      await droppedAndReconnected();
+      connectedWith(first({ epoch: 'bbbbbbbbbbbb' }));
+      await droppedAndReconnected();
+      connectedWith(first({ epoch: 'cccccccccccc' }));
+
+      expect(given).toEqual([held, lost]);
+      expect(given[1]).not.toHaveProperty('place');
+      expect(neverGaveIt).toEqual([]);
+    },
+  );
+
+  it('drops, telling nothing, an assignment it holds that a first message of the same epoch lists nowhere, and gives no later settlement of it', async () => {
+    const given = followingChecks();
+    connectedWith(first({ assignments: [taken('a-1')] }));
+
+    await droppedAndReconnected();
+    connectedWith(first(), assignmentTold(done('a-1')));
+
+    expect(given).toEqual([taken('a-1')]);
+  });
+
+  it("follows presence: each of the first message's it has not in that state, then each change; a state it gave is not given again at a reconnection", async () => {
+    const given = followingPresence();
+
+    connectedWith(first({ presence: [waiting] }), presenceTold(working));
+    await droppedAndReconnected();
+    connectedWith(first({ presence: [working] }));
+    await droppedAndReconnected();
+    connectedWith(first({ presence: [waiting] }));
+
+    expect(given).toEqual([waiting, working, waiting]);
+  });
+
+  it.each([
+    ['the same epoch', '0123456789ab'],
+    ['another epoch', 'bbbbbbbbbbbb'],
+  ])(
+    'tells a connection it was told in the loop absent, once, when a first message of %s does not list it',
+    async (_title, epoch) => {
+      const given = followingPresence();
+      connectedWith(first({ presence: [working] }));
+
+      await droppedAndReconnected();
+      connectedWith(first({ epoch, at: LATER_AT }));
+      await droppedAndReconnected();
+      connectedWith(first({ epoch, at: LATER_AT }));
+
+      const absent = {
+        state: 'absent',
+        since: LATER_AT,
+        connection: 'c-1',
+        session: { key: 'explain-a' },
+      };
+      expect(given).toEqual([working, absent]);
+      expect(given[1]).not.toHaveProperty('silentSince');
+    },
+  );
+
+  it('gives a subscriber that joins a stream already told the open assignments of its message and the presences the stream last held, at once, then what follows', () => {
+    stops.push(client.channel.on('say', () => {}));
+    connectedWith(
+      first({ assignments: [taken('a-1'), queuedAt(1, 'g-1', 'grade')], presence: [waiting] }),
+      assignmentTold(queuedAt(2, 'a-2')),
+      assignmentTold(done('a-1')),
+      presenceTold(working),
+    );
+
+    const assignments = followingChecks();
+    const presences = followingPresence();
+    expect(assignments).toEqual([queuedAt(2, 'a-2')]);
+    expect(presences).toEqual([working]);
+    FakeWebSocket.last().deliver(assignmentTold(taken('a-2')));
+    FakeWebSocket.last().deliver(presenceTold(waiting));
+
+    expect(FakeWebSocket.created).toHaveLength(1);
+    expect(assignments).toEqual([queuedAt(2, 'a-2'), taken('a-2')]);
+    expect(presences).toEqual([working, waiting]);
+  });
+
+  it.each([
+    ['a name the declaration lacks', 'nope', 'The channel declares no message "nope".'],
+    ['a notice', 'say', 'The message "say" is a notice: only an assignment is handed.'],
+    ['a request', 'ask', 'The message "ask" is a request: only an assignment is handed.'],
+  ])('throws TypeError for followAssignments of %s, opening no stream', (_title, name, text) => {
+    expect(() => client.channel.followAssignments(name as never, () => {})).toThrow(
+      new TypeError(text),
+    );
+    expect(FakeWebSocket.created).toEqual([]);
+  });
+
+  it('throws TypeError for followAssignments of any name with no declaration', () => {
+    const bare = createCockpitClient({ baseUrl: '/cockpit' });
+
+    expect(() => bare.channel.followAssignments('check' as never, (() => {}) as never)).toThrow(
+      new TypeError('The cockpit has no channel: no message "check".'),
+    );
+    expect(FakeWebSocket.created).toEqual([]);
+  });
+
+  it('opens the one stream with followPresence alone, the token in its subprotocols, and closes it with its stop, the last', () => {
+    const stop = client.channel.followPresence(() => {});
+
+    expect(FakeWebSocket.created.map((socket) => socket.url)).toEqual([
+      'ws://127.0.0.1:8765/cockpit/follow/channel',
+    ]);
+    expect(FakeWebSocket.last().protocols).toEqual(wireSubprotocols(token));
+    stops.push(client.channel.followAssignments('check', () => {}));
+    expect(FakeWebSocket.created).toHaveLength(1);
+    stops.pop()?.();
+    expect(FakeWebSocket.last().closedByPage).toBe(false);
+    stop();
+    expect(FakeWebSocket.last().closedByPage).toBe(true);
+  });
+
+  it.each([
+    ['with a declaration', () => createCockpitClient({ baseUrl: '/cockpit', channel: QUEST })],
+    ['with no declaration', () => createCockpitClient({ baseUrl: '/cockpit' })],
+  ])(
+    'has no way to assign, %s: its members are these, and no assign nor presence',
+    (_title, create) => {
+      expect(Object.keys(create().channel).sort()).toEqual([
+        'cancel',
+        'follow',
+        'followAssignments',
+        'followPresence',
+        'on',
+        'respond',
+      ]);
+    },
+  );
+});
+
+describe('client.channel.cancel, over HTTP', () => {
+  let server: WireServer;
+  let client: CockpitClient<typeof QUEST>;
+
+  beforeEach(async () => {
+    server = await startWireServer();
+    openPage(`http://127.0.0.1:8765/#cockpit=${token}`);
+    client = createCockpitClient({ baseUrl: server.baseUrl, channel: QUEST });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await server.close();
+  });
+
+  it.each<[string, CancelResult]>([
+    ['a cancel made', { action: 'cancelled', state: 'cancelled' }],
+    ['nothing left to cancel', { action: 'nothing-to-cancel', state: 'done' }],
+  ])(
+    'posts the id with the token and resolves with the result of the 200: %s',
+    async (_title, result) => {
+      server.answer(CHANNEL_CANCEL_PATH, { status: 200, body: JSON.stringify(result) });
+
+      const cancelled = await client.channel.cancel('a-1');
+
+      expect(cancelled).toEqual(result);
+      expect(server.requests).toEqual([
+        {
+          method: 'POST',
+          path: '/channel/cancel',
+          token,
+          contentType: 'application/json',
+          body: JSON.stringify({ id: 'a-1' }),
+        },
+      ]);
+    },
+  );
+
+  it('rejects a 404 with the CockpitError unknown-id, its code and fields', async () => {
+    const refusal = new CockpitError('unknown-id', 'No assignment has the id "a-1".', {
+      id: 'a-1',
+    });
+    server.answer(CHANNEL_CANCEL_PATH, {
+      status: 404,
+      body: JSON.stringify({ error: refusal.toJSON() }),
+    });
+
+    const error = await client.channel.cancel('a-1').then(
       () => undefined,
       (thrown: unknown) => thrown,
     );

@@ -1,13 +1,18 @@
 /**
  * The channel's public shapes, the same on the server and in the browser:
- * a call of the agent's, a request, a settlement, a denial of the channel,
- * and the members `channel.on`, `follow` and `respond` both sides give.
+ * a call of the agent's, a request, a settlement, an assignment, an agent's
+ * presence in the assignment loop, a denial of the channel; the members
+ * both sides give, and those only the app's server gives (it alone hands an
+ * assignment).
  *
  * @packageDocumentation
  */
 
 import type {
   AnyAnswer,
+  AssignInput,
+  AssignmentNames,
+  AssignmentResult,
   CallInput,
   ChannelShape,
   MessageNames,
@@ -40,6 +45,12 @@ export interface ChannelCall<Message extends string = string, Input = unknown> {
   readonly session?: { readonly key: string };
   /** The background task that called; absent for the session's own call. */
   readonly task?: ChannelTask;
+  /**
+   * The id of the assignment the agent held when the call was taken; absent
+   * when it held none. The call names no assignment itself: this is the
+   * cockpit's reading, by the moment of arrival.
+   */
+  readonly assignment?: string;
 }
 
 /** A call of a request message: pending until settled. */
@@ -81,8 +92,103 @@ export interface ChannelDenial {
   readonly file?: string;
   /** The rule, in the agent's words: `permissions.deny "mcp__app"`. */
   readonly rule: string;
-  /** The messages it hides: every one, or these. */
+  /**
+   * The tools it hides, by name: every one, or these, a message's or one of
+   * the assignment loop's (`next_assignment`, `return_<name>`,
+   * `fail_assignment`: the loop cannot run without them).
+   */
   readonly messages: 'all' | readonly string[];
+}
+
+/** Whom an assignment is handed to. In a cockpit of sessions: the session of a key. */
+export interface ChannelTarget {
+  /** The key of the unit of work whose session's agent takes the assignment. */
+  readonly key: string;
+}
+
+/**
+ * An assignment, as it stands: a new record at each change of state, and
+ * for a queued one at each change of its place. `queued` in line behind the
+ * work its agent is on; `taken` by the agent; then `done` (its result
+ * returned), `failed` (the agent said it cannot be done), `cancelled` (by
+ * the app) or `lost` (its agent's session ended, its agent left the loop or
+ * made no call for too long, or the app's server restarted).
+ */
+export type ChannelAssignment<
+  Message extends string = string,
+  Input = unknown,
+  Output = unknown,
+> = {
+  /** Its id: what `cancel` takes, and the agent names when it returns it. */
+  readonly id: string;
+  /** Its name in the declaration; the agent reads it as the assignment's `kind`. */
+  readonly message: Message;
+  /** Its input as the input schema gave it: what the agent was sent. */
+  readonly input: Input;
+  /** When it was handed, ISO 8601. */
+  readonly since: string;
+  /** The agent's MCP client it was handed to, an opaque id: one per launch of a session. */
+  readonly connection: string;
+  /** The session it was handed to; absent only for a connection no session owns. */
+  readonly session?: { readonly key: string };
+} & (
+  | {
+      readonly state: 'queued';
+      /** Its place in its agent's line: 1 is the next to be taken. */
+      readonly place: number;
+    }
+  | {
+      readonly state: 'taken';
+      /** When the agent took it, ISO 8601. */
+      readonly takenAt: string;
+    }
+  | {
+      readonly state: 'done';
+      readonly takenAt: string;
+      /** When it was settled, ISO 8601. */
+      readonly settledAt: string;
+      /** The result, as the output schema gave it. */
+      readonly output: Output;
+    }
+  | {
+      readonly state: 'failed';
+      readonly takenAt: string;
+      readonly settledAt: string;
+      /** The agent's reason. */
+      readonly reason: string;
+    }
+  | {
+      readonly state: 'cancelled' | 'lost';
+      /** When the agent took it; absent for one settled from the line. */
+      readonly takenAt?: string;
+      readonly settledAt: string;
+    }
+);
+
+/**
+ * An agent's place in the assignment loop, read from its calls alone:
+ * `waiting` while its call for the next assignment is open; `working` while
+ * it holds an assignment, or for a short grace after one ended; `absent`
+ * otherwise.
+ */
+export interface ChannelPresence {
+  readonly state: 'waiting' | 'working' | 'absent';
+  /** When this state began, ISO 8601. */
+  readonly since: string;
+  /** While `working`: when its last call came; absent while a request of its is pending. */
+  readonly silentSince?: string;
+  /** The agent's MCP client; absent only from `presence(target)` of a target with no session. */
+  readonly connection?: string;
+  /** The session; absent only for a connection no session owns. */
+  readonly session?: { readonly key: string };
+}
+
+/** What a cancel of an assignment did. */
+export interface CancelResult {
+  /** `cancelled` by this call; `nothing-to-cancel` for one settled before. */
+  readonly action: 'cancelled' | 'nothing-to-cancel';
+  /** The assignment's state now: `cancelled` by this call, or what settled it before. */
+  readonly state: 'done' | 'failed' | 'cancelled' | 'lost';
 }
 
 /**
@@ -131,6 +237,84 @@ export interface ChannelMembers<C> {
    * `invalid-answer` (with `issues`), checked in that order.
    */
   respond(id: string, output: AnyAnswer<C>): Promise<void>;
+  /**
+   * Follows an assignment of the declaration: each open one as it stands
+   * first, in line order (the taken one, then those queued), then each at
+   * every change of its state, and a queued one at every change of its
+   * place. The result of an assignment comes this way, as its `done`
+   * record.
+   *
+   * @param message - An assignment of the declaration.
+   * @param handler - Receives each record; what it throws goes to the console.
+   * @returns A function that stops following.
+   * @throws `TypeError` for a name the declaration does not hold, a notice,
+   * a request, or any name with no declaration.
+   */
+  followAssignments<M extends string = AssignmentNames<C>>(
+    message: M & AssignmentNames<C>,
+    handler: (assignment: ChannelAssignment<M, CallInput<C, M>, AssignmentResult<C, M>>) => void,
+  ): () => void;
+  /**
+   * Follows the agents in the assignment loop: the presence of each one
+   * waiting or working now, then each change, `absent` among them. An agent
+   * never told is absent.
+   *
+   * @param handler - Receives each presence; what it throws goes to the console.
+   * @returns A function that stops following.
+   */
+  followPresence(handler: (presence: ChannelPresence) => void): () => void;
+  /**
+   * Cancels an assignment. One queued leaves its line. One taken is
+   * `cancelled` for the app at once; its agent learns at its next call on
+   * the channel, and a request it made within the assignment is settled
+   * `cancelled`. One settled before is left as it is: nothing to cancel is
+   * an action, not an error.
+   *
+   * @param id - The assignment's id.
+   * @returns What the cancel did, and the assignment's state now.
+   * @throws `CockpitError` `unknown-id`: an id never handed, one of an
+   * earlier process of the app's server, or one settled longer ago than the
+   * cockpit remembers.
+   */
+  cancel(id: string): Promise<CancelResult>;
+}
+
+/**
+ * The channel's members the app's server gives, `cockpit.channel`: those of
+ * both sides, and the two only a server has. A browser cannot hand an
+ * assignment: the app stands between a page and an agent.
+ *
+ * @typeParam Target - Whom this entry hands work to.
+ */
+export interface ServerChannelMembers<C, Target = ChannelTarget> extends ChannelMembers<C> {
+  /**
+   * Hands an assignment to a target's agent: taken at once by an agent that
+   * waits for one, queued behind the work of one that is on another. Its
+   * state and its result come by `followAssignments`, whose followers are
+   * told before the promise resolves.
+   *
+   * @param target - Whom it is for.
+   * @param message - An assignment of the declaration.
+   * @param input - What the agent is sent, checked against the assignment's input schema.
+   * @returns The assignment as handed, `taken` or `queued`.
+   * @throws `TypeError` for a target of another shape, or a message that is
+   * no assignment of the declaration. `CockpitError` `invalid-input` (with
+   * `issues`), `agent-absent` (with `target`), `line-full` (with `target`
+   * and `limit`), checked in that order.
+   */
+  assign<M extends string = AssignmentNames<C>>(
+    target: Target,
+    message: M & AssignmentNames<C>,
+    input: AssignInput<C, M>,
+  ): Promise<ChannelAssignment<M, CallInput<C, M>, AssignmentResult<C, M>>>;
+  /**
+   * Reads a target's agent's place in the assignment loop, now.
+   *
+   * @param target - Whose agent.
+   * @returns Its presence; `absent` since now for a target with no agent in the loop.
+   * @throws `TypeError` for a target of another shape.
+   */
+  presence(target: Target): ChannelPresence;
 }
 
 /**
@@ -142,7 +326,23 @@ export interface NoChannelMembers {
   on(message: never, handler: never): () => void;
   follow(message: never, handler: never, settled?: never): () => void;
   respond(id: string, output: never): Promise<void>;
+  followAssignments(message: never, handler: never): () => void;
+  /** Told nothing, ever: no agent is in a loop that is not declared. */
+  followPresence(handler: (presence: ChannelPresence) => void): () => void;
+  /** Rejects `unknown-id`: no assignment was ever handed. */
+  cancel(id: string): Promise<CancelResult>;
+}
+
+/** The server's channel members with no declaration: no assignment to hand, every target absent. */
+export interface NoServerChannelMembers<Target = ChannelTarget> extends NoChannelMembers {
+  assign(target: never, message: never, input: never): Promise<never>;
+  presence(target: Target): ChannelPresence;
 }
 
 /** The channel's members as a declaration, or none, types them. */
 export type ChannelMembersOf<C> = C extends ChannelShape ? ChannelMembers<C> : NoChannelMembers;
+
+/** The server's channel members as a declaration, or none, types them. */
+export type ServerChannelMembersOf<C> = C extends ChannelShape
+  ? ServerChannelMembers<C>
+  : NoServerChannelMembers;

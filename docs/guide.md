@@ -784,8 +784,10 @@ answer and refusal.
 ## The channel
 
 The typed messages an app declares between its pages and the agent:
-notices, which the agent sends and goes on, and requests, on which it waits
-in its turn until the app answers. [examples/house-design](../examples/house-design/DEMO.md)
+notices, which the agent sends and goes on, requests, on which it waits
+in its turn until the app answers, and assignments, work the app hands the
+agent and whose result the agent returns (see `assign` and
+`followAssignments` under [Channel](api.md#channel) in the API document). [examples/house-design](../examples/house-design/DEMO.md)
 is the app this section is taken from: the agent publishes a house's model
 (a notice), drawn as a plan on the page, then waits for the person's review
 (a request), or asks for it later and ends its turn.
@@ -795,7 +797,8 @@ is the app this section is taken from: the agent publishes a house's model
 The app declares the messages once, in a file its server and its pages both
 import, and gives the declaration to `createCockpit` and to
 `createCockpitClient`. Each message has a description, which the agent
-reads, and zod schemas: a notice's input; a request's input and output.
+reads, and zod schemas: a notice's input; a request's input and output;
+an assignment's input and output.
 
 From [examples/house-design/channel.js](../examples/house-design/channel.js):
 

@@ -33,7 +33,7 @@ import {
 export interface HistoryReadingOptions {
   /** A background task's own record: its texts with no turn, its calls, its channel's calls. */
   readonly task?: boolean;
-  /** The app's channel as the cockpit declares it: its MCP server's name and its messages. */
+  /** The app's channel as the cockpit declares it: its MCP server's name and the names of its tools. */
   readonly channel?: { readonly server: string; readonly messages: readonly string[] };
 }
 

@@ -1,4 +1,5 @@
 import type { Channel } from '../../src/channel/index.ts';
+import type { ChannelServerOptions } from '../../src/channel-server/index.ts';
 import type { Asks } from '../../src/server/asks/asks.ts';
 import {
   type ChannelRecord,
@@ -66,11 +67,13 @@ export const WORLD_PROGRESS_INTERVAL_MS = 15_000;
  * Builds a {@link ChannelWorld}.
  *
  * @param options - The declaration ({@link HOUSE} by default), the
- * elicitations' option, a signal handler beside the record of signals.
+ * assignment loop's limits (the runtime's own by default), a signal handler
+ * beside the record of signals.
  */
 export function channelWorld(
   options: {
     readonly declaration?: Channel;
+    readonly assignments?: ChannelServerOptions['assignments'];
     readonly signal?: (pid: number, signal: NodeJS.Signals) => void;
   } = {},
 ): ChannelWorld {
@@ -89,6 +92,7 @@ export function channelWorld(
     callRefOf: (meta) => driver.callRefOf(meta),
     reportFailure: (cause) => failures.push(cause),
     progressIntervalMs: WORLD_PROGRESS_INTERVAL_MS,
+    ...(options.assignments === undefined ? {} : { assignments: options.assignments }),
   });
   channels.records((record) => void records.push(record));
   const sessions = createSessions({

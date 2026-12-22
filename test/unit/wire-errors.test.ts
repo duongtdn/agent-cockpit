@@ -19,6 +19,14 @@ describe('the wire’s answer to a failure', () => {
     [new CockpitError('no-app-port', 'No port of the app is known.'), 503],
     [new CockpitError('not-a-choice', 'Not a choice.', { field: 'file', value: 'z' }), 400],
     [new CockpitError('unknown-key', 'No unit of work.', { key: 'k' }), 404],
+    [new CockpitError('unknown-id', 'No assignment has the id "x".', { id: 'x' }), 404],
+    // No route assigns: a code only `assign` raises is the server's fault on the wire, never the page's.
+    [new CockpitError('agent-absent', 'No agent.', { target: { key: 'k' } }), 500],
+    [new CockpitError('line-full', 'Full.', { target: { key: 'k' }, limit: 16 }), 500],
+    [
+      new CockpitError('invalid-input', 'Bad.', { issues: [{ path: ['code'], message: 'm' }] }),
+      500,
+    ],
   ])('carries %s with its status and its JSON, nothing else', (error, status) => {
     const answer = answerOfFailure(error);
 

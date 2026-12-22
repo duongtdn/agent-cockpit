@@ -13,18 +13,39 @@ import type { Channel } from '../../channel/index.js';
 import {
   type ChannelCall as CallRecord,
   type ChannelCallOrigin,
+  type ChannelLoopCall,
   type ChannelRefusal,
   type ChannelServer,
+  type ChannelServerOptions,
   type ChannelSettlement,
   type ChannelSinks,
   createChannelServer,
+  type ChannelPresence as RuntimePresence,
 } from '../../channel-server/index.js';
 import type { AskingTask } from '../../shared/ask.js';
-import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../shared/channel.js';
-import { checkMessageName } from '../../shared/channel-shape.js';
+import type {
+  CancelResult,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelRequest,
+  ChannelSettled,
+  ChannelTarget,
+} from '../../shared/channel.js';
+import {
+  checkAssignmentName,
+  checkMessageName,
+  loopToolOf,
+  toolNamesOf,
+} from '../../shared/channel-shape.js';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import { deepFrozen } from '../../shared/deep-frozen.js';
-import type { FollowedChannel } from '../http/handler.js';
+import {
+  type AssignmentFollowing,
+  createAssignmentFollowing,
+  tellHandler,
+} from '../assignment-following.js';
+import type { ChannelWatcher, FollowedChannel } from '../http/handler.js';
 import { requestIdOf } from './request-ids.js';
 import type { Sessions, SessionsChannel } from './sessions.js';
 
@@ -47,6 +68,8 @@ export interface SessionChannelsOptions {
   readonly clock?: () => Date;
   /** The interval of a request's progress; the runtime's own by default. */
   readonly progressIntervalMs?: number;
+  /** The assignment loop's limits; the runtime's own for each one left out. */
+  readonly assignments?: ChannelServerOptions['assignments'];
 }
 
 /**
@@ -58,6 +81,7 @@ export interface SessionChannelsOptions {
 export type ChannelRecord =
   | ({ readonly type: 'call' } & RecordPlace & CallRecord)
   | ({ readonly type: 'refused' } & RecordPlace & ChannelRefusal)
+  | ({ readonly type: 'loop' } & RecordPlace & ChannelLoopCall)
   | ({ readonly type: 'settled' } & RecordPlace & ChannelSettlement);
 
 /** Where a record came from. */
@@ -73,7 +97,14 @@ interface RecordPlace {
 /** The sessions as the channel reads them. */
 export type ChannelSessions = Pick<
   Sessions,
-  'connectionOf' | 'requestOpened' | 'requestSettled' | 'keyOfConnection' | 'channelLaunchOf'
+  | 'connectionOf'
+  | 'requestOpened'
+  | 'requestSettled'
+  | 'workAwaited'
+  | 'workNoLongerAwaited'
+  | 'callTaskOf'
+  | 'keyOfConnection'
+  | 'channelLaunchOf'
 >;
 
 /** The core's channel: the runtime, the members `cockpit.channel` gives, the wire's follower, the records. */
@@ -88,6 +119,16 @@ export interface SessionChannels extends SessionsChannel, FollowedChannel {
   ): () => void;
   /** `cockpit.channel.respond`: see `ChannelMembers`. */
   respond(id: string, output: unknown): Promise<void>;
+  /** `cockpit.channel.assign`: see `ServerChannelMembers`. */
+  assign(target: ChannelTarget, message: string, input: unknown): Promise<ChannelAssignment>;
+  /** `cockpit.channel.cancel`: see `ChannelMembers`. */
+  cancel(id: string): Promise<CancelResult>;
+  /** `cockpit.channel.presence`: see `ServerChannelMembers`. */
+  presence(target: ChannelTarget): ChannelPresence;
+  /** `cockpit.channel.followAssignments`: see `ChannelMembers`. */
+  followAssignments(message: string, handler: (assignment: ChannelAssignment) => void): () => void;
+  /** `cockpit.channel.followPresence`: see `ChannelMembers`. */
+  followPresence(handler: (presence: ChannelPresence) => void): () => void;
   /** Serves one HTTP request of an agent's MCP client: the listener hands it the channel's path. */
   handle(request: IncomingMessage, response: ServerResponse): void;
   /** The sinks the runtime tells: each record made the session's state, the events and a record. */
@@ -140,11 +181,10 @@ class CoreChannel implements SessionChannels {
   readonly #settled: ChannelSettled[] = [];
   readonly #handlers = new Map<string, Set<(call: ChannelCall) => void>>();
   readonly #followers = new Set<Follower>();
-  readonly #watchers = new Set<{
-    readonly onCall: (call: ChannelCall) => void;
-    readonly onSettled: (settled: ChannelSettled) => void;
-  }>();
+  readonly #watchers = new Set<Pick<ChannelWatcher, 'call' | 'settled'>>();
+  readonly #following: AssignmentFollowing;
   readonly #recordListeners = new Set<(record: ChannelRecord) => void>();
+  readonly #now: () => Date;
 
   constructor(options: SessionChannelsOptions) {
     this.#declaration = options.declaration;
@@ -152,18 +192,27 @@ class CoreChannel implements SessionChannels {
     this.launch = {
       server: options.serverInfo.name,
       url: options.url,
-      messages: Object.keys(options.declaration),
+      messages: toolNamesOf(options.declaration),
     };
+    this.#following = createAssignmentFollowing({
+      sessionOf: (connection) => {
+        const key = this.#sessions?.keyOfConnection(connection);
+        return key === undefined ? undefined : { key };
+      },
+      open: () => this.#runtime.assignments(),
+      ...(options.clock === undefined ? {} : { clock: options.clock }),
+    });
+    this.#now = options.clock ?? (() => new Date());
     this.sinks = {
       notice: (call) => this.#noticed(call),
       requestOpened: (call) => this.#opened(call),
       requestSettled: (settlement) => this.#settledBy(settlement),
       callRefused: (refusal) => this.#refused(refusal),
-      // The assignment loop reaches no session yet: nothing follows these.
-      assignmentQueued: () => {},
-      assignmentTaken: () => {},
-      assignmentSettled: () => {},
-      presenceChanged: () => {},
+      loopCalled: (call) => this.#loopCalled(call),
+      assignmentQueued: this.#following.sinks.assignmentQueued,
+      assignmentTaken: this.#following.sinks.assignmentTaken,
+      assignmentSettled: this.#following.sinks.assignmentSettled,
+      presenceChanged: (presence) => this.#presenceChanged(presence),
     };
     this.#runtime = createChannelServer({
       declaration: options.declaration,
@@ -176,6 +225,7 @@ class CoreChannel implements SessionChannels {
         ? {}
         : { progressIntervalMs: options.progressIntervalMs }),
       idOf: (call) => this.#idOf(call),
+      ...(options.assignments === undefined ? {} : { assignments: options.assignments }),
     });
   }
 
@@ -205,7 +255,7 @@ class CoreChannel implements SessionChannels {
     checkMessageName(this.#declaration, message, true);
     const follower: Follower = { message, handler, settled };
     for (const request of this.snapshot().pending) {
-      if (request.message === message) tell(handler, request);
+      if (request.message === message) tellHandler(handler, request);
     }
     this.#followers.add(follower);
     return () => void this.#followers.delete(follower);
@@ -213,6 +263,70 @@ class CoreChannel implements SessionChannels {
 
   respond(id: string, output: unknown): Promise<void> {
     return this.#runtime.respond(id, output);
+  }
+
+  async assign(target: ChannelTarget, message: string, input: unknown): Promise<ChannelAssignment> {
+    checkTarget(target);
+    checkAssignmentName(this.#declaration, message);
+    const { key } = target;
+    // A key with no session has no connection: its input is still checked first, as any other's.
+    const connection = this.#sessions?.channelLaunchOf(key)?.connection ?? NO_CONNECTION;
+    const outcome = await this.#runtime.assign(connection, message, input);
+    if ('assignment' in outcome) return this.#following.publicAssignment(outcome.assignment);
+    const quoted = JSON.stringify(key);
+    switch (outcome.refused) {
+      case 'invalid-input':
+        throw new CockpitError(
+          'invalid-input',
+          `The input does not fit the assignment ${JSON.stringify(message)}.`,
+          { issues: outcome.issues },
+        );
+      case 'no-agent':
+        throw new CockpitError(
+          'agent-absent',
+          `No agent is in the assignment loop for the key ${quoted}.`,
+          { target: { key } },
+        );
+      case 'line-full':
+        throw new CockpitError(
+          'line-full',
+          `The line of the key ${quoted} holds ${outcome.limit} assignments already.`,
+          { target: { key }, limit: outcome.limit },
+        );
+      case 'unknown-kind':
+        // The name was checked against the same declaration: the runtime cannot disagree.
+        throw new Error(`The runtime knows no assignment ${JSON.stringify(message)}.`);
+    }
+  }
+
+  async cancel(id: string): Promise<CancelResult> {
+    const outcome = this.#runtime.cancel(id);
+    if ('cancelled' in outcome) return { action: 'cancelled', state: 'cancelled' };
+    if (outcome.refused === 'already-settled') {
+      return { action: 'nothing-to-cancel', state: outcome.state };
+    }
+    throw unknownAssignment(id);
+  }
+
+  presence(target: ChannelTarget): ChannelPresence {
+    checkTarget(target);
+    const { key } = target;
+    const connection = this.#sessions?.channelLaunchOf(key)?.connection;
+    if (connection === undefined) return absentOf(key, this.#now());
+    return this.#following.publicPresence(this.#runtime.presence(connection));
+  }
+
+  followAssignments(message: string, handler: (assignment: ChannelAssignment) => void): () => void {
+    checkAssignmentName(this.#declaration, message);
+    return this.#following.followAssignments(message, handler);
+  }
+
+  followPresence(handler: (presence: ChannelPresence) => void): () => void {
+    return this.#following.followPresence(handler);
+  }
+
+  isLoopTool(tool: string): boolean {
+    return loopToolOf(this.#declaration, tool) !== undefined;
   }
 
   lostAtStart(key: string, id: string, message: string, at: string): boolean {
@@ -236,16 +350,17 @@ class CoreChannel implements SessionChannels {
       .pending()
       // Read live: in the step a request opens, its session lists it before it is told.
       .map((call) => this.#requests.get(call.id) ?? (this.#publicCall(call) as ChannelRequest));
-    return { pending, settled: [...this.#settled] };
+    return { pending, settled: [...this.#settled], ...this.#following.snapshot() };
   }
 
-  watch(
-    onCall: (call: ChannelCall) => void,
-    onSettled: (settled: ChannelSettled) => void,
-  ): () => void {
-    const watcher = { onCall, onSettled };
+  watch({ call, settled, assignment, presence }: ChannelWatcher): () => void {
+    const watcher = { call, settled };
     this.#watchers.add(watcher);
-    return () => void this.#watchers.delete(watcher);
+    const stopLoop = this.#following.watch(assignment, presence);
+    return () => {
+      this.#watchers.delete(watcher);
+      stopLoop();
+    };
   }
 
   records(listener: (record: ChannelRecord) => void): () => void {
@@ -286,7 +401,7 @@ class CoreChannel implements SessionChannels {
     this.#tellCall(told);
     for (const follower of followers) {
       if (follower.message === call.message && this.#followers.has(follower)) {
-        tell(follower.handler, told);
+        tellHandler(follower.handler, told);
       }
     }
   }
@@ -316,9 +431,9 @@ class CoreChannel implements SessionChannels {
     this.#record({ type: 'settled', ...place, ...settlement });
     for (const follower of [...this.#followers]) {
       if (follower.message === message && follower.settled !== undefined)
-        tell(follower.settled, told);
+        tellHandler(follower.settled, told);
     }
-    for (const watcher of [...this.#watchers]) tell(watcher.onSettled, told);
+    for (const watcher of [...this.#watchers]) tellHandler(watcher.settled, told);
   }
 
   /**
@@ -357,13 +472,47 @@ class CoreChannel implements SessionChannels {
     });
   }
 
+  /** A call of a tool of the assignment loop, whatever came of it: a record only. */
+  #loopCalled(call: ChannelLoopCall): void {
+    const key = this.#sessions?.keyOfConnection(call.connection);
+    const ref = this.#callRefOf(call.meta);
+    const task = ref === undefined ? undefined : this.#sessions?.callTaskOf(call.connection, ref);
+    this.#record({
+      type: 'loop',
+      ...(key === undefined ? {} : { key }),
+      ...(task === undefined ? {} : { task }),
+      ...(ref === undefined ? {} : { ref }),
+      ...call,
+    });
+  }
+
+  /**
+   * A connection's place in the loop changed: its session lists the wait
+   * for an assignment, or drops it, before anyone is told, so that a
+   * follower of the presence reads the session as the presence says. A
+   * waiting call of a session that takes no call any more (its launch left
+   * `launching` or `live`) is told, then its connection is closed, which
+   * lets the call go.
+   */
+  #presenceChanged(presence: RuntimePresence): void {
+    const { connection } = presence;
+    if (presence.state !== 'waiting') {
+      this.#sessions?.workNoLongerAwaited(connection);
+      this.#following.sinks.presenceChanged(presence);
+      return;
+    }
+    const place = this.#sessions?.workAwaited(connection, this.#callRefOf(presence.meta ?? {}));
+    this.#following.sinks.presenceChanged(presence);
+    if (place === undefined) this.closeConnection(connection);
+  }
+
   /** A call as the public events carry it: its session by its connection now, unless given. */
   #publicCall(
     call: CallRecord,
     key = this.#sessions?.keyOfConnection(call.connection),
     task?: AskingTask,
   ): ChannelCall {
-    const { id, message, kind, input, since, connection } = call;
+    const { id, message, kind, input, since, connection, assignment } = call;
     return deepFrozen({
       id,
       message,
@@ -373,12 +522,13 @@ class CoreChannel implements SessionChannels {
       connection,
       ...(key === undefined ? {} : { session: { key } }),
       ...(task === undefined ? {} : { task }),
+      ...(assignment === undefined ? {} : { assignment }),
     });
   }
 
   #tellCall(told: ChannelCall): void {
-    for (const handler of [...(this.#handlers.get(told.message) ?? [])]) tell(handler, told);
-    for (const watcher of [...this.#watchers]) tell(watcher.onCall, told);
+    for (const handler of [...(this.#handlers.get(told.message) ?? [])]) tellHandler(handler, told);
+    for (const watcher of [...this.#watchers]) tellHandler(watcher.call, told);
   }
 
   #remember(told: ChannelSettled): void {
@@ -388,7 +538,7 @@ class CoreChannel implements SessionChannels {
 
   #record(record: ChannelRecord): void {
     const frozen = deepFrozen(record);
-    for (const listener of [...this.#recordListeners]) tell(listener, frozen);
+    for (const listener of [...this.#recordListeners]) tellHandler(listener, frozen);
   }
 }
 
@@ -401,18 +551,28 @@ function placeOf(told: ChannelCall, ref: string | undefined): RecordPlace {
   };
 }
 
-/** Calls a handler; what it throws goes to `console.error`, and the others are still told. */
-function tell<T>(handler: (value: T) => void, value: T): void {
-  try {
-    handler(value);
-  } catch (thrown) {
-    console.error(thrown);
-  }
+/** A connection no agent has: what a key with no session is handed to, which finds nobody. */
+const NO_CONNECTION = '';
+
+/** Refuses a target that is no object with a string `key`. */
+function checkTarget(target: unknown): asserts target is ChannelTarget {
+  const key = typeof target === 'object' && target !== null ? (target as { key?: unknown }).key : 0;
+  if (typeof key !== 'string') throw new TypeError('The target of an assignment is { key }.');
+}
+
+/** The presence of a key with no session: absent since now, no connection. */
+function absentOf(key: string, now: Date): ChannelPresence {
+  return deepFrozen({ state: 'absent', since: now.toISOString(), session: { key } });
+}
+
+function unknownAssignment(id: string): CockpitError<'unknown-id'> {
+  return new CockpitError('unknown-id', `No assignment has the id ${JSON.stringify(id)}.`, { id });
 }
 
 /**
  * The channel's members of a cockpit with no channel: every message name
- * refused `TypeError`, every answer `unknown-id`, since no request opens.
+ * refused `TypeError`, every answer and every cancel `unknown-id`, since no
+ * request opens and no assignment is handed, every target absent.
  *
  * @returns The members.
  */
@@ -431,8 +591,35 @@ export function noChannel(): UntypedChannelMembers {
         id,
       });
     },
+    assign: async (target: ChannelTarget, message: string) => {
+      checkTarget(target);
+      // No declaration: every name is refused.
+      return checkAssignmentName(undefined, message) as never;
+    },
+    cancel: async (id: string) => {
+      throw unknownAssignment(id);
+    },
+    presence: (target: ChannelTarget) => {
+      checkTarget(target);
+      return absentOf(target.key, new Date());
+    },
+    followAssignments: (message: string) => {
+      checkAssignmentName(undefined, message);
+      return () => {};
+    },
+    followPresence: () => () => {},
   };
 }
 
 /** The channel's members as the core holds them, by name and value: the public types are the cockpit's. */
-export type UntypedChannelMembers = Pick<SessionChannels, 'on' | 'follow' | 'respond'>;
+export type UntypedChannelMembers = Pick<
+  SessionChannels,
+  | 'on'
+  | 'follow'
+  | 'respond'
+  | 'assign'
+  | 'cancel'
+  | 'presence'
+  | 'followAssignments'
+  | 'followPresence'
+>;

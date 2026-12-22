@@ -170,7 +170,7 @@ export interface CockpitErrorFields {
     /** What the driver could tell of the reason, in its own words: what is missing, and how to get it. */
     cause: string;
   };
-  /** No ask or channel request has that id. */
+  /** No ask, channel request or assignment has that id. */
   'unknown-id': {
     /** The id asked for. */
     id: string;
@@ -192,6 +192,27 @@ export interface CockpitErrorFields {
     /** The id of the ask or the channel request. */
     id: string;
     /** Each way the answer does not fit. */
+    issues: readonly Issue[];
+  };
+  /**
+   * An assignment was not handed: no agent of its target is in the
+   * assignment loop (no session of the key, one that takes no call, or one
+   * whose agent neither waits for an assignment nor works on one).
+   */
+  'agent-absent': {
+    /** Whom the assignment was for. */
+    target: { readonly key: string };
+  };
+  /** An assignment was not handed: its target's agent works, and the line behind it is full. */
+  'line-full': {
+    /** Whom the assignment was for. */
+    target: { readonly key: string };
+    /** How many assignments the line holds at most. */
+    limit: number;
+  };
+  /** The input does not fit the assignment's input schema, or JSON cannot write it. */
+  'invalid-input': {
+    /** Each way the input does not fit. */
     issues: readonly Issue[];
   };
   /** The agent is not logged in. */

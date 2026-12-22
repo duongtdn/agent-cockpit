@@ -11,10 +11,23 @@ import { FAIL_ASSIGNMENT, NEXT_ASSIGNMENT, resultToolOf } from '../shared/channe
  */
 
 /**
+ * The calls of one reply arrive in any order, and the waiting call is
+ * refused while an assignment is held: a model that sends a result and the
+ * next waiting call together may lose the second.
+ *
+ * @param result - What to wait for, as the sentence names it.
+ */
+function waitForResultOf(result: string): string {
+  return `Wait for ${result} before you call ${NEXT_ASSIGNMENT}: never send the two calls together, since ${NEXT_ASSIGNMENT} is refused while you hold an assignment.`;
+}
+
+const WAIT_FOR_THIS_RESULT = waitForResultOf("this call's result");
+
+/**
  * The server's instructions, which an agent's model has before it loads any
  * tool: a tool's description is read only once the tool is loaded.
  */
-export const LOOP_INSTRUCTIONS = `This server hands you work as assignments. Call ${NEXT_ASSIGNMENT} and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with ${resultToolOf('<kind>')}, or call ${FAIL_ASSIGNMENT} with a reason if it cannot be done, each time giving the assignment's id. Then call ${NEXT_ASSIGNMENT} again, every time, until the person tells you to stop. You hold one assignment at a time.`;
+export const LOOP_INSTRUCTIONS = `This server hands you work as assignments. Call ${NEXT_ASSIGNMENT} and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with ${resultToolOf('<kind>')}, or call ${FAIL_ASSIGNMENT} with a reason if it cannot be done, each time giving the assignment's id. Then call ${NEXT_ASSIGNMENT} again, every time, until the person tells you to stop. ${waitForResultOf(`the result of ${resultToolOf('<kind>')} or ${FAIL_ASSIGNMENT}`)} You hold one assignment at a time.`;
 
 /**
  * The description of the tool an agent waits on.
@@ -22,7 +35,7 @@ export const LOOP_INSTRUCTIONS = `This server hands you work as assignments. Cal
  * @param kinds - The declaration's assignments' names, in its order.
  */
 export function waitingToolDescription(kinds: readonly string[]): string {
-  return `Wait for the next assignment from the app. The call stays open until the app hands you one, however long that takes; its result is JSON: { id, kind, input }. Do what that kind of assignment asks, then return the result with ${resultToolOf('<kind>')} (kinds: ${kinds.join(', ')}), or call ${FAIL_ASSIGNMENT} with a reason if you cannot do it; both take the id. Then call ${NEXT_ASSIGNMENT} again: keep the loop going until the person tells you to stop. You hold one assignment at a time: this call is refused while you hold one.`;
+  return `Wait for the next assignment from the app. The call stays open until the app hands you one, however long that takes; its result is JSON: { id, kind, input }. Do what that kind of assignment asks, then return the result with ${resultToolOf('<kind>')} (kinds: ${kinds.join(', ')}), or call ${FAIL_ASSIGNMENT} with a reason if you cannot do it; both take the id. Then call ${NEXT_ASSIGNMENT} again: keep the loop going until the person tells you to stop. ${waitForResultOf(`the result of ${resultToolOf('<kind>')} or ${FAIL_ASSIGNMENT}`)} You hold one assignment at a time: this call is refused while you hold one.`;
 }
 
 /**
@@ -32,11 +45,11 @@ export function waitingToolDescription(kinds: readonly string[]): string {
  * @param description - The assignment's own description, as the app declared it.
  */
 export function resultToolDescription(kind: string, description: string): string {
-  return `Return the result of the assignment you hold, of kind "${kind}": ${description} Give its id as \`assignment\` and the result as \`result\`. If the result does not fit, you are told how and can call again. Then call ${NEXT_ASSIGNMENT} again.`;
+  return `Return the result of the assignment you hold, of kind "${kind}": ${description} Give its id as \`assignment\` and the result as \`result\`. If the result does not fit, you are told how and can call again. Then call ${NEXT_ASSIGNMENT} again. ${WAIT_FOR_THIS_RESULT}`;
 }
 
 /** The description of the tool that says an assignment cannot be done. */
-export const FAILING_TOOL_DESCRIPTION = `Say that the assignment you hold cannot be done: give its id as \`assignment\` and the reason, in words the person who asked can read. Use it instead of inventing a result. Then call ${NEXT_ASSIGNMENT} again.`;
+export const FAILING_TOOL_DESCRIPTION = `Say that the assignment you hold cannot be done: give its id as \`assignment\` and the reason, in words the person who asked can read. Use it instead of inventing a result. It is for work whose result cannot be given in the shape its kind asks for: an answer that says no, where that shape can say it, is a result, returned with ${resultToolOf('<kind>')}. Then call ${NEXT_ASSIGNMENT} again. ${WAIT_FOR_THIS_RESULT}`;
 
 /** The assignment a connection holds, as a text names it. */
 export interface HeldNamed {

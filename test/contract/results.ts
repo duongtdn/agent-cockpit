@@ -36,6 +36,8 @@ declare module 'vitest' {
     lostEnters?: LostEnters[];
     /** What a sandboxed command reached, for a test that measures a mode's network. */
     networkReach?: NetworkReach;
+    /** What a live check found beside its verdict, for a person to read in the run's results. */
+    findings?: unknown;
   }
 }
 
@@ -108,6 +110,8 @@ export interface FinishedTest {
   readonly lostEnters?: readonly LostEnters[];
   /** What it measured of a mode's network, as the test noted it. */
   readonly networkReach?: NetworkReach;
+  /** What a live check found beside its verdict, as the test noted it. */
+  readonly findings?: unknown;
 }
 
 /** A behavior's test is titled with its number, a dash, and the behavior. */
@@ -171,6 +175,8 @@ export interface LiveCheckResult {
   /** The check, as its test states it. */
   readonly title: string;
   readonly result: BehaviorOutcome;
+  /** What the check noted beside its verdict (what a model did, round by round); absent when it noted nothing. */
+  readonly findings?: unknown;
 }
 
 /** What a run of the live suite found, for one version of the agent. */
@@ -198,7 +204,9 @@ export function liveResults(tests: readonly FinishedTest[]): LiveCheckResult[] {
       const [, id, title] = LIVE_TITLE.exec(test.name) ?? [];
       const result = OUTCOMES[test.state];
       if (id === undefined || title === undefined || result === undefined) return [];
-      return [{ id, title, result }];
+      return [
+        { id, title, result, ...(test.findings === undefined ? {} : { findings: test.findings }) },
+      ];
     })
     .sort((one, other) => Number(one.id.slice(1)) - Number(other.id.slice(1)));
 }

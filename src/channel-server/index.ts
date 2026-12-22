@@ -20,6 +20,7 @@ export type {
   CancelOutcome,
   ChannelAssignment,
   ChannelCall,
+  ChannelLoopCall,
   ChannelPresence,
   ChannelRefusal,
   ChannelSettlement,

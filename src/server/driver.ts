@@ -172,7 +172,7 @@ export interface LaunchChannel {
   readonly server: string;
   /** Where the agent's MCP client calls it: the listener's URL and {@link CHANNEL_PATH}. */
   readonly url: string;
-  /** The declaration's message names: each a tool. */
+  /** The names of the channel's tools: each message of the declaration, and the tools of the assignment loop when it declares an assignment. */
   readonly messages: readonly string[];
 }
 
@@ -332,7 +332,8 @@ export interface RecordReadOptions {
   readonly task?: string;
   /**
    * The app's channel as the cockpit declares it to the agent: its MCP
-   * server's name and its messages. A call of one is told `channel-called`.
+   * server's name and the names of its tools. A call of one is told
+   * `channel-called`.
    */
   readonly channel?: { readonly server: string; readonly messages: readonly string[] };
 }
@@ -345,7 +346,7 @@ export interface StandingReadOptions {
    * reads the whole record.
    */
   readonly since?: string;
-  /** The app's channel as the cockpit declares it: a call of one is told with its message. */
+  /** The app's channel as the cockpit declares it: a call of one of its tools is told with the tool's name. */
   readonly channel?: { readonly server: string; readonly messages: readonly string[] };
 }
 
@@ -1298,7 +1299,7 @@ export interface Driver {
    * name are the agent's.
    *
    * @param server - The channel's server name: the app's.
-   * @param messages - The message names of a declaration that fits.
+   * @param messages - The names of the channel's tools, of a declaration that fits.
    * @returns Each issue: on `['name']` for the name, on `['channel', <message>]`
    * for a message whose full name is too long; none when they fit.
    */

@@ -129,8 +129,20 @@ async function serve(
       options: async () => [],
       answer: async () => {},
       respond: async () => {},
+      cancel: async () => ({ action: 'cancelled', state: 'cancelled' }),
     },
-    channel: { snapshot: () => ({ pending: [], settled: [] }), watch: () => () => {} },
+    channel: {
+      snapshot: () => ({
+        pending: [],
+        settled: [],
+        epoch: '0123456789ab',
+        at: '2026-11-29T10:00:00.000Z',
+        assignments: [],
+        assignmentsSettled: [],
+        presence: [],
+      }),
+      watch: () => () => {},
+    },
     sessions: {
       list: () => [idle],
       follow(listener) {
@@ -234,6 +246,11 @@ const SURFACES = {
     served: 204,
     ask: async (base: string, options: CallOptions) =>
       outcomeOf(await post(`${base}/channel/respond`, { id: 'r-1', output: {} }, options)),
+  },
+  'control: POST an assignment’s cancel': {
+    served: 200,
+    ask: async (base: string, options: CallOptions) =>
+      outcomeOf(await post(`${base}/channel/cancel`, { id: 'a-1' }, options)),
   },
   'observation: the channel’s WebSocket': {
     served: 101,

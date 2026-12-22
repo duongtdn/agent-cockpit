@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { z } from 'zod';
@@ -8,8 +9,8 @@ import type {
   LiveActivityEvent,
 } from '../shared/activity.js';
 import type { Ask, AskAnswer, AskSettled } from '../shared/ask.js';
-import type { ChannelMembers, ChannelMembersOf } from '../shared/channel.js';
-import { type ChannelShape, messageKind } from '../shared/channel-shape.js';
+import type { ServerChannelMembers, ServerChannelMembersOf } from '../shared/channel.js';
+import { type ChannelShape, callKindOf, toolNamesOf } from '../shared/channel-shape.js';
 import { CockpitError } from '../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../shared/job.js';
 import type {
@@ -435,8 +436,19 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
    * `console.error`, and the others are still told. With no channel, every
    * message name is refused `TypeError`, and every answer `unknown-id`.
    * After `close()`, `respond` rejects with an error with no code.
+   *
+   * A declaration with assignments adds the loop: `assign` hands work to
+   * the agent of a key's session, which takes it at its `next_assignment`
+   * call (the session `waiting`, listed `{ kind: 'next-assignment' }`
+   * while that call is open) and returns its result; `followAssignments`
+   * tells each change (`queued`, `taken`, then `done`, `failed`,
+   * `cancelled` or `lost`), `cancel` cancels one, `presence` and
+   * `followPresence` tell whether an agent is in the loop. An assignment
+   * is kept in memory: a session that ends, and a restart of the app's
+   * server, settle the open ones `lost`. After `close()`, `assign` and
+   * `cancel` reject with an error with no code.
    */
-  readonly channel: ChannelMembersOf<C>;
+  readonly channel: ServerChannelMembersOf<C>;
   /**
    * Gives the link the person opens: the page's URL with the app's token in
    * its fragment (`#cockpit=…`), which is never sent to a server.
@@ -678,6 +690,7 @@ async function openCockpit(
             url: `${listener.url}${CHANNEL_PATH}`,
             callRefOf: (meta) => checked.driver.callRefOf(meta),
             reportFailure: (cause) => failures.report('agent-listener', cause),
+            assignments: checked.assignmentLimits,
           });
     if (channels !== undefined) receiver.channels = channels;
     const appPorts = createAppPorts(checked.ports);
@@ -764,14 +777,10 @@ async function openCockpit(
             ...(task === undefined ? {} : { task }),
             ...(declared === undefined
               ? {}
-              : { channel: { server: checked.name, messages: Object.keys(declared) } }),
+              : { channel: { server: checked.name, messages: toolNamesOf(declared) } }),
           },
         ),
-      channelKind: (message) => {
-        const kind = messageKind(declared, message);
-        // An assignment's name is no tool the agent calls: a call so named is none of the channel's.
-        return kind === 'assignment' ? undefined : kind;
-      },
+      channelKind: (tool) => callKindOf(declared, tool),
     });
     const descriptions = checked.jobs.map(describeJob);
     const operations = {
@@ -796,11 +805,12 @@ async function openCockpit(
         ...operations,
         answer: (id, answer) => asks.answer(id, answer),
         respond: (id, output) => channel.respond(id, output),
+        cancel: (id) => channel.cancel(id),
         history,
       },
       sessions: units,
       asks,
-      channel: channels ?? NO_FOLLOWED_CHANNEL,
+      channel: channels ?? noFollowedChannel(),
       activity,
       terminals: {
         attach: (key, size) => sessions.attach(key, size),
@@ -843,7 +853,7 @@ async function openCockpit(
         history,
       },
       // Typed by the declaration only here: the core holds them by name and value.
-      channel: channel as unknown as ChannelMembers<ChannelShape>,
+      channel: channel as unknown as ServerChannelMembers<ChannelShape>,
       link: (pageUrl) => linkTo(pageUrl, appToken.value),
       verify: (request) => carriesAppToken(request, appToken.matches),
       on: eventsOf(failures, agentStatus),
@@ -924,11 +934,22 @@ async function readAgentVersion(
   }
 }
 
-/** The wire's follower of a cockpit with no channel: nothing pending, nothing ever told. */
-const NO_FOLLOWED_CHANNEL: FollowedChannel = {
-  snapshot: () => ({ pending: [], settled: [] }),
-  watch: () => () => {},
-};
+/** The wire's follower of a cockpit with no channel: nothing pending, nobody in the loop, nothing ever told. */
+function noFollowedChannel(): FollowedChannel {
+  const epoch = randomBytes(6).toString('hex');
+  return {
+    snapshot: () => ({
+      pending: [],
+      settled: [],
+      epoch,
+      at: new Date().toISOString(),
+      assignments: [],
+      assignmentsSettled: [],
+      presence: [],
+    }),
+    watch: () => () => {},
+  };
+}
 
 /** The cockpit's `on`: each event's handlers to the part that tells it. */
 function eventsOf(failures: FailureReport, agentStatus: AgentStatus): Cockpit['on'] {

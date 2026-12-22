@@ -254,6 +254,30 @@ export async function queueCheck(
   return assignment;
 }
 
+/**
+ * A queued assignment's record without its place: what its later records
+ * (taken, or settled from the line) are built on, since only a queued one
+ * says where it stands.
+ */
+export function unplaced(queued: ChannelAssignment): Omit<ChannelAssignment, 'place'> {
+  const { place: _place, ...rest } = queued as ChannelAssignment & { place?: number };
+  return rest;
+}
+
+/**
+ * What was told, the calls of the loop's tools left out: every such call is
+ * told to a sink of its own (`loopCalled`), which its own tests hold; a
+ * test of what a call changed reads the list without them.
+ */
+export function besidesLoopCalls(told: readonly Told[]): Told[] {
+  return told.filter(([sink]) => sink !== 'loopCalled');
+}
+
+/** The sinks told from a point on, by name, in order. */
+export function sinksTold(told: readonly Told[], from = 0): string[] {
+  return told.slice(from).map(([sink]) => sink);
+}
+
 /** A result that fits `check`, naming an assignment. */
 export function checkResult(assignment: unknown, passed: unknown = true) {
   return { assignment, result: { passed } };

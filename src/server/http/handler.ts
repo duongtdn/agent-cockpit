@@ -4,7 +4,13 @@ import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import type { ActivityHistoryOptions, ActivityPage } from '../../shared/activity.js';
 import type { Ask, AskSettled } from '../../shared/ask.js';
-import type { ChannelCall, ChannelRequest, ChannelSettled } from '../../shared/channel.js';
+import type {
+  CancelResult,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelSettled,
+} from '../../shared/channel.js';
 import { CockpitError, isCockpitError, issuesOf } from '../../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../../shared/job.js';
 import type {
@@ -21,6 +27,8 @@ import type {
 import {
   type ActivityServerMessage,
   type AsksServerMessage,
+  type ChannelCancelRequest,
+  type ChannelMessage,
   type ChannelServerMessage,
   EVERY_SESSION,
   freshOf,
@@ -94,6 +102,8 @@ export interface Operations {
   answer(id: string, answer: unknown): Promise<void>;
   /** Answers a channel request, as `cockpit.channel.respond` does, checking the answer as it checks it. */
   respond(id: string, output: unknown): Promise<void>;
+  /** Cancels an assignment, as `cockpit.channel.cancel` does. */
+  cancel(id: string): Promise<CancelResult>;
   /** Reads a page of a key's history, as `cockpit.activity.history` does. */
   history(key: string, options: ActivityHistoryOptions): Promise<ActivityPage>;
 }
@@ -117,26 +127,37 @@ export interface FollowedAsks {
   settled(scope: string): readonly AskSettled[];
 }
 
+/** What a followed channel tells as it happens, each to a handler of its own. */
+export interface ChannelWatcher {
+  /** A call accepted, notice or request. */
+  call(call: ChannelCall): void;
+  /** A request settled. */
+  settled(settled: ChannelSettled): void;
+  /** An assignment as it stands after a change: of its state, or of a queued one's place. */
+  assignment(assignment: ChannelAssignment): void;
+  /** An agent's presence in the assignment loop, changed. */
+  presence(presence: ChannelPresence): void;
+}
+
 /**
  * The app's channel as the handler follows it for a browser: where it
- * stands, which a browser that reconnects is sent, then each call and
- * settlement.
+ * stands, which a browser that reconnects is sent, then each call,
+ * settlement, assignment and presence, in the order they happen.
  */
 export interface FollowedChannel {
-  /** The requests pending, in the order they opened, and the settlements remembered (the 1,000 most recent), oldest first. */
-  snapshot(): {
-    readonly pending: readonly ChannelRequest[];
-    readonly settled: readonly ChannelSettled[];
-  };
   /**
-   * Tells each call accepted, notice or request, and each settlement.
-   *
-   * @returns A function that stops telling them.
+   * Where the channel stands: the requests pending, in the order they
+   * opened, and the settlements remembered (the 1,000 most recent), oldest
+   * first; the open assignments, the settled ones remembered, each agent in
+   * the assignment loop, and this process's epoch.
    */
-  watch(
-    onCall: (call: ChannelCall) => void,
-    onSettled: (settled: ChannelSettled) => void,
-  ): () => void;
+  snapshot(): Omit<ChannelMessage, 'type'>;
+  /**
+   * Tells what happens on the channel, as it happens.
+   *
+   * @returns A function that stops telling it.
+   */
+  watch(watcher: ChannelWatcher): () => void;
 }
 
 /** The activity as the wire follows it. */
@@ -456,6 +477,8 @@ async function serve(
       return await answeredWithNothing(request, ANSWER_BODY, ({ id, answer }) =>
         operations.answer(id, answer),
       );
+    case 'cancel':
+      return await answered(request, CANCEL_BODY, ({ id }) => operations.cancel(id));
     case 'jobs': {
       const answer: JobsResponse = { jobs: operations.jobs() };
       return json(answer);
@@ -517,6 +540,9 @@ const ANSWER_BODY = z.object({ id: z.string(), answer: z.unknown().optional() })
 
 /** The body of an answer to a channel request: its output of any shape, which the channel checks. */
 const RESPOND_BODY = z.object({ id: z.string(), output: z.unknown().optional() });
+
+/** The body of an assignment's cancel: its id alone. */
+const CANCEL_BODY: z.ZodType<ChannelCancelRequest> = z.object({ id: z.string() });
 
 /**
  * Reads a request's body as its route takes it, then answers with what the
@@ -630,17 +656,18 @@ function followActivity(
 }
 
 /**
- * Sends where the channel stands — the requests pending, then the
- * settlements remembered — then each call accepted and each settlement,
+ * Sends where the channel stands, then each call accepted, each settlement,
+ * each change of an assignment and of a presence, in the order they happen,
  * until the socket closes.
  */
 function followChannel(socket: WebSocket, channel: FollowedChannel): void {
   const send = (message: ChannelServerMessage): void => socket.send(JSON.stringify(message));
-  const { pending, settled } = channel.snapshot();
-  send({ type: 'channel', pending, settled });
-  const stop = channel.watch(
-    (call) => send({ type: 'channel-call', call }),
-    (each) => send({ type: 'channel-settled', ...each }),
-  );
+  send({ type: 'channel', ...channel.snapshot() });
+  const stop = channel.watch({
+    call: (call) => send({ type: 'channel-call', call }),
+    settled: (each) => send({ type: 'channel-settled', ...each }),
+    assignment: (assignment) => send({ type: 'channel-assignment', assignment }),
+    presence: (presence) => send({ type: 'channel-presence', presence }),
+  });
   socket.once('close', stop);
 }

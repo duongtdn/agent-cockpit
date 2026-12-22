@@ -78,7 +78,7 @@ import { typingFailure, wrongState } from './refusals.js';
 import { requestIdOf } from './request-ids.js';
 import { SessionLifecycle } from './session-lifecycle.js';
 import {
-  type AskPending,
+  type AgentPending,
   asksSettledBy,
   courseAfter,
   courseAsked,
@@ -86,7 +86,9 @@ import {
   courseSettled,
   courseTaskAsked,
   courseWithdrawn,
+  courseWorkNoLongerAwaited,
   isOfTheActivityOnly,
+  isWorkAwaited,
   ownTurnOf,
   type SessionCourse,
   tasksKnown,
@@ -213,6 +215,13 @@ export interface SessionsChannel {
    * request having reached it.
    */
   lostAtStart(key: string, id: string, message: string, at: string): boolean;
+  /**
+   * Tells a tool of the assignment loop from a message's.
+   *
+   * @param tool - A tool of the channel's server, by its bare name.
+   * @returns Whether it is the waiting tool, a result tool or the failure tool.
+   */
+  isLoopTool(tool: string): boolean;
 }
 
 /** A session's launch as the channel reads it. */
@@ -658,6 +667,35 @@ export interface Sessions {
    */
   requestSettled(connection: string, id: string): void;
   /**
+   * Lists that the agent of a launch waits for its next assignment: the
+   * session waits on it, its own or a background task's, as the agent's
+   * own id of the waiting call tells. One synchronous step, as a request
+   * opens.
+   *
+   * @param connection - The launch's connection.
+   * @param ref - The agent's own id of the call; none when the call carries none.
+   * @returns Where it is listed; `undefined` when the connection's session
+   * takes no call (its launch left `launching` or `live`): nothing listed.
+   */
+  workAwaited(connection: string, ref: string | undefined): RequestPlace | undefined;
+  /**
+   * Drops the wait for an assignment from its session's list: the agent
+   * was handed one, or let its call go. A session waiting on nothing more
+   * goes on by its own turn. One that lists none changes nothing.
+   *
+   * @param connection - The launch's connection.
+   */
+  workNoLongerAwaited(connection: string): void;
+  /**
+   * Reads the background task a call of the channel was started by, and
+   * forgets nothing.
+   *
+   * @param connection - The launch's connection.
+   * @param ref - The agent's own id of the call.
+   * @returns The task; `undefined` for the session's own call, or a connection no session has.
+   */
+  callTaskOf(connection: string, ref: string): AskingTask | undefined;
+  /**
    * The key of the session whose current launch has a connection.
    *
    * @param connection - The connection.
@@ -823,6 +861,8 @@ interface Entry {
   readonly connection: string;
   /** Its channel requests pending, by id: the background task of each, none for its own. */
   readonly requests: Map<string, { readonly task?: AskingTask }>;
+  /** The wait for an assignment it lists: the background task whose call it is, none for its own. */
+  workAwaited?: { readonly task?: AskingTask };
   /** The background tasks' calls started and not yet a request, by the agent's own id of the call. */
   readonly callTasks: Map<string, AskingTask>;
   /**
@@ -868,11 +908,13 @@ interface NewEntry
 
 /**
  * What a session being taken back heard: a hook, read, its request held
- * when its ask would be; or a channel request opened.
+ * when its ask would be; a channel request opened; or its agent's wait for
+ * an assignment begun.
  */
 type HeardWhileAdopting =
   | HeardHook
-  | { readonly kind: 'request'; readonly id: string; readonly task?: AskingTask };
+  | { readonly kind: 'request'; readonly id: string; readonly task?: AskingTask }
+  | { readonly kind: 'work-awaited'; readonly task?: AskingTask };
 
 /** An ask or a channel request a session found live had pending, taken back: see `Entry.takenBack`. */
 interface TakenBack {
@@ -1770,11 +1812,11 @@ class SessionRegistry implements Sessions {
   }
 
   /**
-   * Makes the session wait on what its agent asked, an ask or a channel
-   * request, its own or the background task's given: the agent is past its
-   * start-up dialogs, and observed.
+   * Makes the session wait on what its agent waits on, an ask, a channel
+   * request or its next assignment, its own or the background task's given:
+   * the agent is past its start-up dialogs, and observed.
    */
-  #waitOn(entry: Entry, pending: AskPending, task: AskingTask | undefined): void {
+  #waitOn(entry: Entry, pending: AgentPending, task: AskingTask | undefined): void {
     const course = courseOf(entry);
     const session = this.#sessionPastStartUp(entry, course.session);
     this.#hear(entry);
@@ -1829,12 +1871,14 @@ class SessionRegistry implements Sessions {
     this.#watchWhileHeld(entry);
   }
 
-  /** The session as its own turn has it: its background tasks' asks set aside. */
+  /** The session as its own turn has it: what its background tasks wait on set aside. */
   #ownTurn(entry: Entry): Session {
-    return ownTurnOf(
-      courseOf(entry),
-      (id) => entry.asks.get(id)?.task !== undefined || entry.requests.get(id)?.task !== undefined,
-    );
+    return ownTurnOf(courseOf(entry), (pending) => {
+      if (isWorkAwaited(pending)) return entry.workAwaited?.task !== undefined;
+      const { id } = pending;
+      if (id === undefined) return false;
+      return entry.asks.get(id)?.task !== undefined || entry.requests.get(id)?.task !== undefined;
+    });
   }
 
   /** Watches the session's terminals while it holds a background task's ask for the app, and only then. */
@@ -1939,16 +1983,19 @@ class SessionRegistry implements Sessions {
 
   /**
    * The background task whose call the agent's id names, forgotten as its
-   * call is now a request; for a session being taken back, as the hooks it
-   * sent meanwhile tell it.
+   * call is now listed (a request, a wait for an assignment); for a session
+   * being taken back, as the hooks it sent meanwhile tell it.
    */
   #taskOfCall(entry: Entry, ref: string): AskingTask | undefined {
+    const task = this.#readTaskOfCall(entry, ref);
+    if (entry.heardWhileAdopting === undefined) entry.callTasks.delete(ref);
+    return task;
+  }
+
+  /** The background task whose call the agent's id names, nothing forgotten. */
+  #readTaskOfCall(entry: Entry, ref: string): AskingTask | undefined {
     const kept = entry.heardWhileAdopting;
-    if (kept === undefined) {
-      const task = entry.callTasks.get(ref);
-      entry.callTasks.delete(ref);
-      return task;
-    }
+    if (kept === undefined) return entry.callTasks.get(ref);
     const started = kept
       .flatMap((heard) => (heard.kind === 'hook' ? heard.events : []))
       .find((event) => event.type === 'call-started' && event.ref === ref);
@@ -1973,6 +2020,43 @@ class SessionRegistry implements Sessions {
     }
     if (entry === undefined || !entry.requests.delete(id)) return;
     this.#take(entry, courseSettled(courseOf(entry), [id], now()));
+  }
+
+  workAwaited(connection: string, ref: string | undefined): RequestPlace | undefined {
+    const entry = this.#byConnection(connection);
+    if (entry === undefined || !this.#takesRequests(entry)) return undefined;
+    const kept = entry.heardWhileAdopting;
+    const task = ref === undefined ? undefined : this.#taskOfCall(entry, ref);
+    if (kept !== undefined) {
+      kept.push({ kind: 'work-awaited', ...(task === undefined ? {} : { task }) });
+    } else this.#awaitWork(entry, task);
+    return task === undefined ? { key: entry.key } : { key: entry.key, task };
+  }
+
+  /** Lists the agent's wait for its next assignment: the session waits on it. */
+  #awaitWork(entry: Entry, task: AskingTask | undefined): void {
+    entry.workAwaited = task === undefined ? {} : { task };
+    // A first prompt waiting for the input box is never typed over the waiting call.
+    entry.firstPrompt.agentAsked();
+    this.#waitOn(entry, { kind: 'next-assignment' }, task);
+  }
+
+  workNoLongerAwaited(connection: string): void {
+    const entry = this.#byConnection(connection);
+    const kept = entry?.heardWhileAdopting;
+    if (kept !== undefined) {
+      const at = kept.findIndex((heard) => heard.kind === 'work-awaited');
+      if (at >= 0) kept.splice(at, 1);
+      return;
+    }
+    if (entry?.workAwaited === undefined) return;
+    delete entry.workAwaited;
+    this.#take(entry, courseWorkNoLongerAwaited(courseOf(entry), now()));
+  }
+
+  callTaskOf(connection: string, ref: string): AskingTask | undefined {
+    const entry = this.#byConnection(connection);
+    return entry === undefined ? undefined : this.#readTaskOfCall(entry, ref);
   }
 
   keyOfConnection(connection: string): string | undefined {
@@ -2067,7 +2151,9 @@ class SessionRegistry implements Sessions {
       if (seen.seen !== 'unreadable') screen = seen;
     }
     if (!this.#isAdopting(entry)) return;
-    this.#goLive(entry, rebuiltCourse(entry.key, read, screen, launch, startedAt), read?.offset);
+    const isLoopTool = (tool: string): boolean => this.#options.channel?.isLoopTool(tool) === true;
+    const rebuilt = rebuiltCourse(entry.key, read, screen, launch, { startedAt, isLoopTool });
+    this.#goLive(entry, rebuilt, read?.offset);
   }
 
   /** Reads where the agent of a session being taken back stands, since its launch, with the app's channel. */
@@ -2172,7 +2258,7 @@ class SessionRegistry implements Sessions {
     }
     // Nothing left to wait on, nothing heard meanwhile to list: the calls'
     // requests reached this process and were settled, the turn goes on.
-    if (pending.length === 0 && !askHeard && !kept.some((heard) => heard.kind === 'request')) {
+    if (pending.length === 0 && !askHeard && !kept.some((heard) => heard.kind !== 'hook')) {
       const { key } = session;
       return {
         ...course,
@@ -2227,6 +2313,10 @@ class SessionRegistry implements Sessions {
   #takeHeard(entry: Entry, heard: HeardWhileAdopting): void {
     if (heard.kind === 'request') {
       if (this.#opensAsks(entry)) this.#openRequest(entry, heard.id, heard.task);
+      return;
+    }
+    if (heard.kind === 'work-awaited') {
+      if (this.#opensAsks(entry)) this.#awaitWork(entry, heard.task);
       return;
     }
     this.#told(entry, heard.events);
@@ -2329,6 +2419,7 @@ class SessionRegistry implements Sessions {
       // Settled by nobody, told to nobody: the listener drops their connections.
       entry.asks.clear();
       entry.requests.clear();
+      delete entry.workAwaited;
       entry.hooksLeftOpen.clear();
       entry.heardWhileAdopting?.splice(0);
       entry.typing?.close();
@@ -2565,17 +2656,20 @@ class SessionRegistry implements Sessions {
   #waitInTerminal(entry: Entry, { dialog }: DialogShown): void {
     const { session } = entry;
     if (waitsOnAnAsk(session)) return;
-    const requests = session.state === 'waiting' ? session.pending.filter(isRequest) : [];
+    const unseen = session.state === 'waiting' ? session.pending.filter(showsNothingOnScreen) : [];
     const waited =
-      session.state === 'waiting' ? session.pending.find((each) => !isRequest(each)) : undefined;
+      session.state === 'waiting'
+        ? session.pending.find((each) => !showsNothingOnScreen(each))
+        : undefined;
     if (waited !== undefined && waited.dialog === dialog) return;
     this.#update(entry, {
       key: entry.key,
       state: 'waiting',
       since: session.state === 'waiting' ? session.since : now(),
-      // A channel request shows nothing on screen: it stays listed beside the dialog.
+      // A channel request and a wait for an assignment show nothing on screen: they stay
+      // listed beside the dialog.
       pending: [
-        ...requests,
+        ...unseen,
         dialog === undefined ? { kind: 'terminal' } : { kind: 'terminal', dialog },
       ],
     });
@@ -2980,9 +3074,9 @@ function withDenials(entry: Entry, session: Session): Session {
   return { ...session, channelDenied: entry.channelDenied };
 }
 
-/** Whether a pending entry is a channel request. */
-function isRequest(pending: Pending): boolean {
-  return pending.kind === 'request';
+/** Whether a pending entry shows nothing on screen: a channel request, or the wait for an assignment. */
+function showsNothingOnScreen(pending: Pending): boolean {
+  return pending.kind === 'request' || isWorkAwaited(pending);
 }
 
 function courseOf({ session, told }: Entry): SessionCourse {

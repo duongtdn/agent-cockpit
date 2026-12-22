@@ -28,17 +28,44 @@ export interface ChannelCall {
   readonly assignment?: string;
 }
 
-/** A call of a declared message whose input does not fit: answered as a tool error. */
+/**
+ * A call of a declared message answered as a tool error, nothing delivered
+ * and no request opened: its input does not fit, or the assignment its
+ * connection held ended without it and this call is the one that tells the
+ * agent.
+ */
 export interface ChannelRefusal {
   readonly connection: string;
   readonly message: string;
   readonly kind: 'notice' | 'request';
   /** The arguments as received, frozen. */
   readonly arguments: unknown;
-  /** Each way they do not fit. */
+  /** Each way they do not fit; none when `ended` is there: the input was never judged. */
   readonly issues: readonly Issue[];
+  /**
+   * The assignment the connection held, cancelled or lost meanwhile: the
+   * call was answered with that news in place of anything it asked for.
+   */
+  readonly ended?: { readonly assignment: string; readonly state: 'cancelled' | 'lost' };
   /** When it was refused, ISO 8601. */
   readonly at: string;
+  readonly meta: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * A call of a tool of the assignment loop (the waiting tool, a result tool,
+ * the failure tool) that reached its step, whatever came of it. Frozen to
+ * its deepest field.
+ */
+export interface ChannelLoopCall {
+  readonly connection: string;
+  /** The tool, as called. */
+  readonly tool: string;
+  /** The arguments as received: what the agent's own record of the call holds. */
+  readonly arguments: unknown;
+  /** When it reached its step, ISO 8601. */
+  readonly at: string;
+  /** The call's `_meta` as received; `{}` when none. */
   readonly meta: Readonly<Record<string, unknown>>;
 }
 
@@ -82,6 +109,8 @@ export interface ChannelAssignment {
   readonly state: 'queued' | 'taken' | 'done' | 'failed' | 'cancelled' | 'lost';
   /** When it was handed, ISO 8601. */
   readonly since: string;
+  /** While `queued`: its place in its connection's line, 1 the next to be taken. */
+  readonly place?: number;
   /** When the agent took it; none for one that never was. */
   readonly takenAt?: string;
   /** When it was settled. */
@@ -138,9 +167,17 @@ export interface ChannelSinks {
   requestOpened(call: ChannelCall): void;
   /** A request settled; always after its `requestOpened`. */
   requestSettled(settlement: ChannelSettlement): void;
-  /** A call refused for an input that does not fit. */
+  /**
+   * A call of a declared message refused: for an input that does not fit,
+   * or answered with the news that the assignment its connection held has
+   * ended (`ended`).
+   */
   callRefused(refusal: ChannelRefusal): void;
-  /** An assignment handed while its connection is on other work: in line. */
+  /**
+   * An assignment in line: told when it joins the line, handed while its
+   * connection is on other work, and again at each change of its place,
+   * after what moved it was told.
+   */
   assignmentQueued(assignment: ChannelAssignment): void;
   /** An assignment taken by the agent: written as its waiting call's result. */
   assignmentTaken(assignment: ChannelAssignment): void;
@@ -152,4 +189,11 @@ export interface ChannelSinks {
    * that changed it.
    */
   presenceChanged(presence: ChannelPresence): void;
+  /**
+   * A call of a tool of the loop that reached its step, whatever came of
+   * it: told first in that step, before the assignment and the presence the
+   * call changes. Not for a call dropped before its step, nor one whose
+   * check threw.
+   */
+  loopCalled(call: ChannelLoopCall): void;
 }

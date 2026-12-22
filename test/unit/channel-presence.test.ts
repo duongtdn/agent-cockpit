@@ -11,6 +11,7 @@ import {
 } from '../support/channel-client.ts';
 import {
   at,
+  besidesLoopCalls,
   callTool,
   checkResult,
   fakeTimeouts,
@@ -22,6 +23,7 @@ import {
   queueCheck,
   serveLoop,
   settledTold,
+  unplaced,
   waitForWork,
 } from '../support/channel-loop.ts';
 
@@ -45,6 +47,9 @@ const SILENCE_LIMIT_MS = 3_600_000;
 /** A short grace and limit, given as options: how the options are shown to be honored. */
 const SHORT = { graceMs: 1000, silenceLimitMs: 5000 };
 const ABSENT = { connection: 'launch-1', state: 'absent' };
+
+/** The place a queued assignment was told at. */
+const placeOf = (queued: unknown) => (queued as { place?: number }).place;
 
 const working = (since: number, silentSince?: number) => ({
   connection: 'launch-1',
@@ -76,7 +81,7 @@ describe('the presence of a connection', () => {
 
     const waiting = { connection: 'launch-1', state: 'waiting', since: at(1000), meta };
     expect(served.server.presence('launch-1')).toEqual(waiting);
-    expect(served.told).toEqual([['presenceChanged', waiting]]);
+    expect(besidesLoopCalls(served.told)).toEqual([['presenceChanged', waiting]]);
     expect(isDeeplyFrozen(presencesTold(served.told)[0])).toBe(true);
   });
 
@@ -265,7 +270,7 @@ describe('the grace after an assignment ended', () => {
     expect(settledTold(served.told).map(({ id }) => id)).toEqual([a.id]);
   });
 
-  it('run out empties the line: each queued assignment lost, in order, then absent told', async () => {
+  it('run out empties the line: each queued assignment lost with no place, in order, none told its place again, then absent told', async () => {
     const served = await serveLoop({ assignments: { graceMs: SHORT.graceMs } });
     const a = await holdAssignment(served, 1);
     await callTool(served, 2, 'return_check', checkResult(a.id));
@@ -277,10 +282,12 @@ describe('the grace after an assignment ended', () => {
 
     const lostAt = at(SHORT.graceMs);
     expect(served.told.slice(toldBefore)).toEqual([
-      ['assignmentSettled', { ...b, state: 'lost', settledAt: lostAt }],
-      ['assignmentSettled', { ...c, state: 'lost', settledAt: lostAt }],
+      ['assignmentSettled', { ...unplaced(b), state: 'lost', settledAt: lostAt }],
+      ['assignmentSettled', { ...unplaced(c), state: 'lost', settledAt: lostAt }],
       ['presenceChanged', { ...ABSENT, since: lostAt }],
     ]);
+    expect([b, c].map(placeOf)).toEqual([1, 2]);
+    for (const lost of settledTold(served.told).slice(-2)) expect(lost).not.toHaveProperty('place');
     expect(served.server.assignments()).toEqual([]);
   });
 
@@ -309,11 +316,12 @@ describe('the grace after an assignment ended', () => {
     served.pass(SHORT.graceMs);
 
     const lostAt = at(SHORT.graceMs);
-    const cCancelled = { ...c, state: 'cancelled', settledAt: lostAt };
+    const cCancelled = { ...unplaced(c), state: 'cancelled', settledAt: lostAt };
+    expect([b, c].map(placeOf)).toEqual([1, 2]);
     expect(served.failures).toEqual([]);
     expect(cancelled).toEqual({ cancelled: cCancelled });
     expect(told.slice(toldBefore)).toEqual([
-      ['assignmentSettled', { ...b, state: 'lost', settledAt: lostAt }],
+      ['assignmentSettled', { ...unplaced(b), state: 'lost', settledAt: lostAt }],
       ['assignmentSettled', cCancelled],
       ['presenceChanged', { ...ABSENT, since: lostAt }],
     ]);
@@ -336,22 +344,35 @@ describe('the silence limit', () => {
     expect(toldJustBefore).toEqual(toldBefore);
     expect(served.told.slice(toldBefore.length)).toEqual([
       ['assignmentSettled', { ...assignment, state: 'lost', settledAt: lostAt }],
-      ['assignmentSettled', { ...queued, state: 'lost', settledAt: lostAt }],
+      ['assignmentSettled', { ...unplaced(queued), state: 'lost', settledAt: lostAt }],
       ['presenceChanged', { ...ABSENT, since: lostAt }],
     ]);
+    expect(placeOf(queued)).toBe(1);
+    expect(settledTold(served.told).at(-1)).not.toHaveProperty('place');
     expect(await served.server.assign('launch-1', 'check', { code: 'x' })).toEqual({
       refused: 'no-agent',
     });
     expect(served.server.cancel(id)).toEqual({ refused: 'already-settled', state: 'lost' });
   });
 
-  it.each<{ title: string; tool: string; args: (id: string) => unknown }>([
-    { title: 'a notice', tool: 'say', args: () => ({ text: 'hello' }) },
-    { title: 'the result', tool: 'return_check', args: (id) => checkResult(id) },
-    { title: 'the waiting call', tool: 'next_assignment', args: () => ({}) },
+  it.each<{
+    title: string;
+    tool: string;
+    args: (id: string) => unknown;
+    /** What the call is told as, beside the presence: a message's as a refusal that says what ended. */
+    told: 'callRefused' | 'loopCalled';
+  }>([
+    { title: 'a notice', tool: 'say', args: () => ({ text: 'hello' }), told: 'callRefused' },
+    {
+      title: 'the result',
+      tool: 'return_check',
+      args: (id) => checkResult(id),
+      told: 'loopCalled',
+    },
+    { title: 'the waiting call', tool: 'next_assignment', args: () => ({}), told: 'loopCalled' },
   ])(
     'passed is told to the agent at its next call: $title; then the grace, and the next waiting call is held',
-    async ({ tool, args }) => {
+    async ({ tool, args, told }) => {
       const served = await serveLoop({ assignments: SHORT });
       const { id } = await holdAssignment(served, 1);
       served.pass(SHORT.silenceLimitMs);
@@ -360,8 +381,25 @@ describe('the silence limit', () => {
       const answer = await callTool(served, 2, tool, args(id));
 
       expect(answer).toEqual(toolError(LOOP_TEXT.lost(id)));
-      // Not delivered, not held, nothing settled again: only the presence moved, to the grace.
-      expect(served.told.slice(sinksBefore).map(([sink]) => sink)).toEqual(['presenceChanged']);
+      // Not delivered, not held, nothing settled again: the call told, then the presence, moved to the grace.
+      expect(served.told.slice(sinksBefore)).toEqual([
+        told === 'loopCalled'
+          ? ['loopCalled', expect.objectContaining({ tool })]
+          : [
+              'callRefused',
+              {
+                connection: 'launch-1',
+                message: 'say',
+                kind: 'notice',
+                arguments: { text: 'hello' },
+                issues: [],
+                ended: { assignment: id, state: 'lost' },
+                at: at(SHORT.silenceLimitMs),
+                meta: {},
+              },
+            ],
+        ['presenceChanged', expect.objectContaining({ state: 'working' })],
+      ]);
       expect(settledTold(served.told)).toEqual([expect.objectContaining({ id, state: 'lost' })]);
       expect(served.server.presence('launch-1').state).toBe('working');
       await waitForWork(served, 3);
@@ -418,9 +456,11 @@ describe('the silence limit', () => {
 
     const lostAt = at(SHORT.silenceLimitMs);
     expect(served.told.slice(toldBefore)).toEqual([
-      ['assignmentSettled', { ...queued, state: 'lost', settledAt: lostAt }],
+      ['assignmentSettled', { ...unplaced(queued), state: 'lost', settledAt: lostAt }],
       ['presenceChanged', { ...ABSENT, since: lostAt }],
     ]);
+    expect(placeOf(queued)).toBe(1);
+    expect(settledTold(served.told).at(-1)).not.toHaveProperty('place');
     expect(settledTold(served.told).filter((settled) => settled.id === id)).toEqual([
       expect.objectContaining({ state: 'cancelled' }),
     ]);

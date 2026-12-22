@@ -20,7 +20,14 @@ import type {
   LiveActivityEvent,
 } from './activity.js';
 import type { Ask, AskAnswer, AskSettled } from './ask.js';
-import type { ChannelCall, ChannelRequest, ChannelSettled } from './channel.js';
+import type {
+  CancelResult,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelRequest,
+  ChannelSettled,
+} from './channel.js';
 import type { CockpitErrorCode, CockpitErrorFields } from './cockpit-error.js';
 import type { Choice, JobDescription } from './job.js';
 import {
@@ -167,10 +174,19 @@ export const FOLLOW_ASKS_PATH = '/follow/asks';
 export const CHANNEL_RESPOND_PATH = '/channel/respond';
 
 /**
+ * `POST`: cancels an assignment. The body is a {@link ChannelCancelRequest};
+ * the answer `200` with a {@link ChannelCancelResponse}. No path hands an
+ * assignment: only the app's server does.
+ */
+export const CHANNEL_CANCEL_PATH = '/channel/cancel';
+
+/**
  * A WebSocket: follows the channel. The server sends a {@link ChannelMessage}
  * at each connection, then a {@link ChannelCallMessage} for each call the
- * agent makes (notices and requests) and a {@link ChannelSettledMessage}
- * for each settlement; the browser sends nothing.
+ * agent makes (notices and requests), a {@link ChannelSettledMessage} for
+ * each settlement, a {@link ChannelAssignmentMessage} for each change of an
+ * assignment and a {@link ChannelPresenceMessage} for each change of an
+ * agent's presence, in the order they happen; the browser sends nothing.
  */
 export const FOLLOW_CHANNEL_PATH = '/follow/channel';
 
@@ -365,6 +381,15 @@ export interface ChannelRespondRequest {
   readonly output: unknown;
 }
 
+/** The body of a {@link CHANNEL_CANCEL_PATH} request. */
+export interface ChannelCancelRequest {
+  /** The assignment's id. */
+  readonly id: string;
+}
+
+/** The answer to a {@link CHANNEL_CANCEL_PATH} request that succeeded: what the cancel did. */
+export type ChannelCancelResponse = CancelResult;
+
 /** The answer to an {@link INTERRUPT_PATH} request that succeeded: what the interrupt did. */
 export type InterruptResponse = InterruptResult;
 
@@ -518,12 +543,30 @@ export type AsksServerMessage = AsksMessage | AskMessage | AskSettledMessage;
 /**
  * The first message on {@link FOLLOW_CHANNEL_PATH}, at each connection:
  * the requests pending, then the settlements the cockpit remembers (its
- * 1,000 most recent), oldest first. No notice: the cockpit stores none.
+ * 1,000 most recent), oldest first; the open assignments and the agents in
+ * the assignment loop. No notice: the cockpit stores none.
  */
 export interface ChannelMessage {
   readonly type: 'channel';
   readonly pending: readonly ChannelRequest[];
   readonly settled: readonly ChannelSettled[];
+  /**
+   * This process's channel: another after a restart of the app's server,
+   * which keeps no assignment. A client that held an open assignment under
+   * another epoch tells it `lost`.
+   */
+  readonly epoch: string;
+  /** When the message was taken, ISO 8601. */
+  readonly at: string;
+  /** The open assignments, in line order: each agent's taken one, then those queued. */
+  readonly assignments: readonly ChannelAssignment[];
+  /**
+   * The settled assignments the cockpit remembers, oldest first: its 1,000
+   * most recent, as far as they fit in 1 MiB together.
+   */
+  readonly assignmentsSettled: readonly ChannelAssignment[];
+  /** The presence of each agent in the assignment loop, waiting or working. */
+  readonly presence: readonly ChannelPresence[];
 }
 
 /** A call the agent made, notice or request, as it was accepted. */
@@ -537,8 +580,25 @@ export interface ChannelSettledMessage extends ChannelSettled {
   readonly type: 'channel-settled';
 }
 
+/** An assignment as it stands after a change: of its state, or of a queued one's place. */
+export interface ChannelAssignmentMessage {
+  readonly type: 'channel-assignment';
+  readonly assignment: ChannelAssignment;
+}
+
+/** An agent's presence in the assignment loop, changed. */
+export interface ChannelPresenceMessage {
+  readonly type: 'channel-presence';
+  readonly presence: ChannelPresence;
+}
+
 /** What the server sends on {@link FOLLOW_CHANNEL_PATH}. */
-export type ChannelServerMessage = ChannelMessage | ChannelCallMessage | ChannelSettledMessage;
+export type ChannelServerMessage =
+  | ChannelMessage
+  | ChannelCallMessage
+  | ChannelSettledMessage
+  | ChannelAssignmentMessage
+  | ChannelPresenceMessage;
 
 /**
  * The first message on {@link FOLLOW_ACTIVITY_PATH}, at each connection:

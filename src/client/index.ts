@@ -36,8 +36,11 @@ export type {
   QuestionOption,
 } from '../shared/ask.js';
 export type {
+  CancelResult,
+  ChannelAssignment,
   ChannelCall,
   ChannelDenial,
+  ChannelPresence,
   ChannelRequest,
   ChannelSettled,
 } from '../shared/channel.js';

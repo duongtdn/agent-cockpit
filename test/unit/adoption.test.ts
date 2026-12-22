@@ -8,7 +8,9 @@ import {
   screenNeeded,
 } from '../../src/server/sessions/adoption.ts';
 import { courseAfter, type SessionCourse } from '../../src/server/sessions/session-states.ts';
+import { loopToolOf } from '../../src/shared/channel-shape.ts';
 import type { BackgroundTask } from '../../src/shared/session.ts';
+import { QUEST } from '../support/channel-client.ts';
 
 /**
  * The state a live session found as the cockpit starts is rebuilt into,
@@ -41,8 +43,29 @@ function rebuiltCourse(
   screen: ScreenSeen,
   launch: LaunchFacts,
   startedAt = STARTED_AT,
+  isLoopTool: (tool: string) => boolean = () => false,
 ) {
-  return rebuiltCourseAt(key, read, screen, launch, startedAt);
+  return rebuiltCourseAt(key, read, screen, launch, { startedAt, isLoopTool });
+}
+
+/** Whether a channel's call is of a tool of the assignment loop, as a core given {@link QUEST} tells it. */
+const isLoopToolOfQuest = (tool: string): boolean => loopToolOf(QUEST, tool) !== undefined;
+
+/** A session found with calls open, rebuilt by a core whose channel declares assignments. */
+function rebuiltInTheLoop(calls: readonly OpenCall[], screen: ScreenSeen, withdrawable?: string) {
+  return rebuiltCourse(
+    KEY,
+    standing(inTurn(calls, withdrawable)),
+    screen,
+    COMMAND_LINE,
+    STARTED_AT,
+    isLoopToolOfQuest,
+  );
+}
+
+/** An open call of a tool of the channel's server, recorded as the agent names it. */
+function channelCallOf(ref: string, at: string, tool: string): OpenCall {
+  return call(ref, at, tool, `mcp__house__${tool}`);
 }
 
 function read(
@@ -445,6 +468,75 @@ describe("a session in a turn with the app channel's call open", () => {
     });
     expect(rebuilt.lostRequests).toBeUndefined();
     expect(rebuilt.reopen).toBeUndefined();
+  });
+});
+
+describe("a session in a turn with a call of the assignment loop's open", () => {
+  const waitingCall = channelCallOf('toolu_w', T2, 'next_assignment');
+
+  it.each([read('input-box'), read('nothing')])(
+    'is busy since its prompt when the call that waits for work is all that is open (%o): no request lost, nothing pending, its prompt not withdrawable',
+    (screen) => {
+      const rebuilt = rebuiltInTheLoop([waitingCall], screen, 'Work for this app.');
+
+      expect(rebuilt).toEqual({
+        course: { session: { key: KEY, state: 'busy', since: T1 }, promptTakenAt: T1 },
+        heard: true,
+        watch: 'none',
+      });
+      expect(rebuilt.lostRequests).toBeUndefined();
+      expect(rebuilt.course.session).not.toHaveProperty('pending');
+    },
+  );
+
+  it.each(['next_assignment', 'return_check', 'fail_assignment'])(
+    'takes an open call of %s for neither a request lost nor a call of its own',
+    (tool) => {
+      const loopCall = channelCallOf('toolu_w', T2, tool);
+
+      expect(rebuiltInTheLoop([loopCall], read('nothing')).lostRequests).toBeUndefined();
+
+      // Behind a dialog a call of the session's own would be handed on, to be taken back.
+      const atADialog = rebuiltInTheLoop([loopCall], read('unknown'));
+      expect(atADialog.reopen).toBeUndefined();
+      expect(atADialog.lostRequests).toBeUndefined();
+      expect(atADialog.course.session).toEqual({
+        key: KEY,
+        state: 'waiting',
+        since: T1,
+        pending: [{ kind: 'terminal' }],
+      });
+    },
+  );
+
+  it("waits on a request alone when its call is open beside the loop's: that request lost, the loop's call not", () => {
+    const rebuilt = rebuiltInTheLoop(
+      [waitingCall, channelCallOf('toolu_r', T3, 'ask')],
+      read('nothing'),
+    );
+
+    expect(rebuilt.lostRequests).toEqual([{ ref: 'toolu_r', at: T3, message: 'ask' }]);
+    expect(rebuilt.reopen).toBeUndefined();
+    expect(rebuilt.course.session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: T3,
+      pending: [],
+    });
+  });
+
+  it("hands on the one call of its own behind a dialog, the loop's call beside it not counted among its own", () => {
+    const own = call('toolu_1', T3);
+    const rebuilt = rebuiltInTheLoop([waitingCall, own], read('dialog'));
+
+    expect(rebuilt.reopen).toEqual(own);
+    expect(rebuilt.lostRequests).toBeUndefined();
+    expect(rebuilt.course.session).toEqual({
+      key: KEY,
+      state: 'waiting',
+      since: T3,
+      pending: [{ kind: 'terminal' }],
+    });
   });
 });
 
