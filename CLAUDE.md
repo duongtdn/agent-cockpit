@@ -179,7 +179,9 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   ends and at the end, whatever failed), `hosted-loop-judges.ts` the six
   judgements, pure functions of the record: `pass`, `fail`, or `unclear` for
   what was not reached or not watched whole; `hosted-loop-record.ts` reads
-  that record, `hosted-loop-dialogs.ts` answers the agent's dialogs. Its
+  that record, a moment counted only once all that makes it was seen (a call
+  that moved, a delivery that was cut and then given with its note);
+  `hosted-loop-dialogs.ts` answers the agent's dialogs. Its
   agent's settings are `confinedSettings()`, the lines of a session of the
   cockpit's, read back before the start. Nothing it writes holds a screen,
   which may name the person's account: none is in a failed test's timeline, a
