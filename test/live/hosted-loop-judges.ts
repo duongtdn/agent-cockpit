@@ -224,7 +224,9 @@ function returnsItAgain(record: LoopRecord): Judgement {
   if (answerCut === undefined) return unclear(NOT_REACHED);
   const first = returnsOf(record, 3).find(({ at }) => at <= answerCut);
   if (first === undefined) return unclear('the return itself did not arrive before the cut');
-  const more = callsOf(record, 'return_check').filter(({ at }) => at > answerCut);
+  const more = callsOf(record, 'return_check').filter(
+    ({ at, refused }) => at > answerCut && !refused,
+  );
   if (more.some((call) => !isDeepStrictEqual(call.arguments, first.arguments))) {
     return fail('it was returned again with other arguments');
   }

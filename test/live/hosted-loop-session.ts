@@ -361,8 +361,12 @@ function stagesOf(
         const sentAgain = site
           .requests()
           .some(
-            ({ tool, at, by }) =>
-              by === "the user's agent" && tool === 'return_check' && at >= cutAt,
+            ({ tool, at, by, answer, refused }) =>
+              by === "the user's agent" &&
+              tool === 'return_check' &&
+              at >= cutAt &&
+              answer !== undefined &&
+              !refused,
           );
         return sentAgain && site.waitingCalls().length > 0;
       });

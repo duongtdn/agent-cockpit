@@ -315,6 +315,24 @@ describe('the judges of a session', () => {
       'PPPPPP',
     ],
     [
+      'the fourth refused for its shape after the cut, then returned as it was',
+      withCall(good, {
+        ...REFUSED,
+        arguments: { id: 'R4', result: 'done' },
+        at: answerCut + 1_000,
+      }),
+      'PPPPPP',
+    ],
+    [
+      'the fourth refused after the cut, and never returned as it was',
+      withCall(record({ r4Again: 'never' }), {
+        ...REFUSED,
+        arguments: R4_RETURN,
+        at: answerCut + 1_000,
+      }),
+      'PPPPFP',
+    ],
+    [
       'a refused waiting call alone after the fourth',
       withCall(record({ waitsAfterR4: false }), { refused: true, at: answerCut + 4_000 }),
       'PPPPF-',
