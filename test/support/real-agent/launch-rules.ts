@@ -63,10 +63,10 @@ export const aRealFolderInsideTheRoot: Check<string> = (value, root) => {
 };
 
 /**
- * A file the agent reads whole as text (a one-shot call's system prompt)
+ * A file the agent reads whole (a one-shot call's system prompt, say)
  * must be the run's own: a regular file, no link, inside the root.
  */
-const aRealFileInsideTheRoot: Check<string> = (value, root) => {
+export const aRealFileInsideTheRoot: Check<string> = (value, root) => {
   const isOwn =
     isInside(value, root) &&
     lstatSync(value, { throwIfNoEntry: false })?.isFile() === true &&
@@ -575,7 +575,7 @@ function pluginHooksProblem(folder: string, root: string): string | undefined {
 }
 
 /** Reads a file as JSON; `undefined` when it cannot be. */
-function readJson(file: string): unknown {
+export function readJson(file: string): unknown {
   try {
     return JSON.parse(readFileSync(file, 'utf8'));
   } catch {
@@ -686,7 +686,8 @@ export function ruleIn<Rule>(
   return Object.hasOwn(rules, name) ? rules[name] : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** Tells whether a value is an object, and no list. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -697,6 +698,21 @@ function isTextList(value: unknown): value is string[] {
 /** What an MCP server the agent may start says: the program it runs, as a command hook does. */
 const MCP_SERVER_KEYS: readonly string[] = ['type', 'command', 'args'];
 
+/** Tells why an MCP server of a name is refused, or nothing when it may pass. */
+export type ServerCheck = (name: string, server: unknown) => string | undefined;
+
+const aLocalProgram: ServerCheck = (_name, server) => mcpServerProblem(server);
+
+/** Tells why one of a file's `mcpServers` is refused. */
+function mcpServersProblem(servers: unknown, problemOf: ServerCheck): string | undefined {
+  if (!isRecord(servers)) return 'MCP servers that are no object';
+  for (const [name, server] of Object.entries(servers)) {
+    const problem = problemOf(name, server);
+    if (problem !== undefined) return `the MCP server ${JSON.stringify(name)}, ${problem}`;
+  }
+  return undefined;
+}
+
 /**
  * MCP servers the agent may start: each a program of the test's, run with
  * its arguments (`type` `stdio`, or none), as a command hook is. A server
@@ -704,16 +720,11 @@ const MCP_SERVER_KEYS: readonly string[] = ['type', 'command', 'args'];
  *
  * @param servers - A file's `mcpServers`.
  */
-export const mcpServersThatAreLocalPrograms: Check<unknown> = (servers) => {
-  if (!isRecord(servers)) return 'MCP servers that are no object';
-  for (const [name, server] of Object.entries(servers)) {
-    const problem = mcpServerProblem(server);
-    if (problem !== undefined) return `the MCP server ${JSON.stringify(name)}, ${problem}`;
-  }
-  return undefined;
-};
+export const mcpServersThatAreLocalPrograms: Check<unknown> = (servers) =>
+  mcpServersProblem(servers, aLocalProgram);
 
-function mcpServerProblem(server: unknown): string | undefined {
+/** Tells why a server is no program the agent may start: see {@link mcpServersThatAreLocalPrograms}. */
+export function mcpServerProblem(server: unknown): string | undefined {
   if (!isRecord(server)) return 'which is no object';
   const other = Object.keys(server).find((key) => !MCP_SERVER_KEYS.includes(key));
   if (other !== undefined) return `which says ${JSON.stringify(other)}: only a program has a rule`;
@@ -746,18 +757,26 @@ export const mcpServerFileProblem: Check<string> = (file, root) => {
  * programs the agent may start. The rest is the agent's own state.
  *
  * @param file - The file.
+ * @param ofAProject - The rule of a project's servers; that of the person's by default.
  */
-export const configurationFileProblem: Check<string> = (file, root) => {
+export function configurationFileProblem(
+  file: string,
+  ofAProject: ServerCheck = aLocalProgram,
+): string | undefined {
   const content = readJson(file);
   if (!isRecord(content)) return 'it cannot be read as JSON of an object';
   const projects = isRecord(content.projects) ? Object.values(content.projects) : [];
-  for (const servers of [content.mcpServers, ...projects.map(serversOfProject)]) {
+  const given: readonly (readonly [unknown, ServerCheck])[] = [
+    [content.mcpServers, aLocalProgram],
+    ...projects.map((project) => [serversOfProject(project), ofAProject] as const),
+  ];
+  for (const [servers, problemOf] of given) {
     if (servers === undefined) continue;
-    const problem = mcpServersThatAreLocalPrograms(servers, root);
+    const problem = mcpServersProblem(servers, problemOf);
     if (problem !== undefined) return problem;
   }
   return undefined;
-};
+}
 
 function serversOfProject(project: unknown): unknown {
   return isRecord(project) ? project.mcpServers : undefined;

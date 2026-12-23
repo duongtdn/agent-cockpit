@@ -104,6 +104,11 @@ export const PATIENCE = {
    * held reply outlives it: room for a request sent at once to arrive whole.
    */
   serverTimeout: scaled(100),
+  /**
+   * When the terminal of an agent a user starts ends itself, given short by a
+   * test that shows it does: time for the agent to be seen running before.
+   */
+  terminalsOwnEnd: scaled(1_000),
   /** A test of real tmux, processes or sockets, whole. */
   integrationTest: scaled(15_000),
   /** A generated test but for its sequences: its start-up, and the shrinking of a failure. */

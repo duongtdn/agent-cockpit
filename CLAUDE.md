@@ -310,6 +310,31 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   whatever the API's address); a test whose agent fetches sets it in
   `personsSettings`, as row 54 (WebFetch forces HTTPS and sends no header
   of the caller's) does.
+- **An agent started as a user of a hosted cockpit starts one** is made by
+  `usersAgent()` (`test/support/real-agent/users-agent.ts`), from the
+  commands `claudeCodeSetup` gives, with no driver and no `--settings`; its
+  folder is not trusted yet, so the agent asks. Its launch names an
+  `endpoint`, the run's own site over TLS (`https://127.x.y.z:<port>`, a
+  number, never a name), and only then does the guard let through, each in
+  one form (`endpoint-rules.ts`): in the configuration folder's own
+  `.claude.json`, under a project, an `http` server at that origin, whose
+  header is the text that is no token and whose helper is `cat` of the token
+  file `keepToken` writes, absent or holding a token that begins with
+  `made-up-`; `NODE_EXTRA_CA_CERTS`, a file of the run's of one
+  certificate, for that address alone (its common name with no dot: Node
+  takes one for a server's name where there is no other), with a critical
+  `CA:FALSE` and no extension but the names' and the keys' marks, never in a
+  settings file's `env`; and `claude mcp` with `add-json` or `remove`
+  (`--scope local`, in those words), `list` or `get`. The entry is read by
+  the launch and by `add-json` alike. A launch that names no endpoint is
+  judged as if none of this were there. On the real model such a launch
+  must also have, in the user's `settings.json`, every line that confines a
+  session of the cockpit's, `--permission-mode default`, and no other
+  settings that loosen one (`confinement-rule.ts`; `confinementProblem()`
+  asks it alone), and its `claude mcp` commands are run with the scripted
+  key and an address nobody listens on. `start(…, { endsItselfAfterMs })`
+  has the terminal's tmux server end itself, whatever became of the test's
+  process.
 - **The driver's own launch** is tested with `test/contract/cockpit-harness.ts`:
   `startContractCockpit()` makes a cockpit with `claudeCode()`, whose
   `claude` is a shim first on the server's `PATH`

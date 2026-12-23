@@ -1,6 +1,16 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { confinementRuleProblem } from './confinement-rule.ts';
+import {
+  type AtTheEndpoint,
+  certificateOf,
+  configurationVariablesProblem,
+  endpointConfigurationProblem,
+  endpointProblem,
+  mcpCommandProblem,
+  serversAtTheEndpoint,
+} from './endpoint-rules.ts';
 import { ROOT_NAME_PREFIX } from './environment.ts';
 import {
   aRealFolderInsideTheRoot,
@@ -40,6 +50,14 @@ export interface AgentLaunch {
   readonly workFolder: string;
   /** The temporary folder the run owns. */
   readonly root: string;
+  /**
+   * The origin of the run's own site over TLS, the one address an MCP server
+   * of the agent's may have: `https://127.x.y.z:<port>`. None by default, and
+   * the launch is then judged as one that reaches no server by an address.
+   */
+  readonly endpoint?: string;
+  /** The port that site also listens on in plain `http:`, on this machine alone: a launch on the real model has it denied too. */
+  readonly plainPort?: number;
 }
 
 /** What the guard knows of the machine it runs on. */
@@ -78,6 +96,13 @@ const MANAGED_SETTINGS_FOLDERS = ['/etc/claude-code', '/mnt/c/Program Files/Clau
  * marketplace is a folder of the run and each plugin holds commands and
  * hooks that stay local.
  *
+ * A launch that names an `endpoint`, the run's own site over TLS, may have
+ * three things more, each in one form (`endpoint-rules.ts`): a folder's MCP
+ * server at that address, whose token is made up; the certificate that
+ * vouches for that address alone; and `claude mcp` in place of a session,
+ * for such a server. On the real model it has the lines that confine a
+ * session of the cockpit's in the user's settings (`confinement-rule.ts`).
+ *
  * @param launch - What the agent would be started with.
  * @param machine - The machine's temporary folder, the person's home and
  * where managed settings are; this machine's by default.
@@ -105,11 +130,15 @@ export function assertStaysLocal(
   const problem =
     rootProblem(launch.root, machine) ??
     workFolderProblem(launch) ??
-    environmentProblem(launch.environment, launch.root, rules) ??
-    argumentsProblem(launch.args, launch.root) ??
+    (launch.endpoint === undefined ? undefined : endpointProblem(launch.endpoint)) ??
+    environmentProblem(launch.environment, launch.root, variableRulesOf(launch, rules)) ??
+    commandLineProblem(launch) ??
     settingsFilesProblem(launch, machine) ??
     mcpServerFilesProblem(launch, machine) ??
-    pluginsOfProblem(launch, machine);
+    pluginsOfProblem(launch, machine) ??
+    (launch.endpoint !== undefined && isOnTheRealModel(launch)
+      ? confinementProblem(launch, machine)
+      : undefined);
   if (problem !== undefined) throw new Error(`The real agent is not started: ${problem}.`);
 }
 
@@ -132,6 +161,74 @@ export function loopbackOrigin(address: string): string {
     );
   }
   return origin;
+}
+
+/**
+ * Tells why the settings of a launch at an endpoint do not confine its agent
+ * as a session of the cockpit's is, or nothing when every line is there and
+ * no settings file of the folder, or above it, loosens one.
+ *
+ * @param launch - The launch, its files as the agent would read them now.
+ * @param machine - See {@link assertStaysLocal}.
+ */
+export function confinementProblem(
+  launch: AgentLaunch,
+  machine: Machine = thisMachine(),
+): string | undefined {
+  const at = endpointOf(launch);
+  if (at === undefined) return 'the launch names no endpoint';
+  const configFolder = launch.environment.CLAUDE_CONFIG_DIR as string;
+  return confinementRuleProblem({
+    args: launch.args,
+    home: at.home,
+    configFolder,
+    certificate: launch.environment.NODE_EXTRA_CA_CERTS,
+    endpoint: at.endpoint,
+    plainPort: launch.plainPort,
+    settingsFiles: settingsFilesOfLaunch(launch, machine),
+    configurationFiles: configurationFilesOfLaunch(launch, machine),
+    servers: serversAtTheEndpoint(ownConfigurationFileOf(launch)),
+  });
+}
+
+/** Whether the agent would call Anthropic's own API: no rule lets it be told of another but the run's double. */
+function isOnTheRealModel(launch: AgentLaunch): boolean {
+  return launch.environment.ANTHROPIC_BASE_URL === undefined;
+}
+
+/** What the rules of the endpoint are asked with; nothing for a launch that names none. */
+function endpointOf({ endpoint, environment, root }: AgentLaunch): AtTheEndpoint | undefined {
+  // Checked before: the environment has a home, a real folder inside the root.
+  return endpoint === undefined ? undefined : { endpoint, home: environment.HOME as string, root };
+}
+
+/**
+ * The launch's table of variables, with the endpoint's certificate when it
+ * names one. It is in no table of its own: a settings file's `env` passes
+ * the rules of a table, and is judged knowing no endpoint.
+ */
+function variableRulesOf(
+  { endpoint }: AgentLaunch,
+  rules: Readonly<Record<string, VariableRule>>,
+): Readonly<Record<string, VariableRule>> {
+  if (endpoint === undefined) return rules;
+  return { ...rules, NODE_EXTRA_CA_CERTS: { given: 'optional', check: certificateOf(endpoint) } };
+}
+
+/** The arguments pass as a session's; at an endpoint, as those of `claude mcp` too. */
+function commandLineProblem(launch: AgentLaunch): string | undefined {
+  const at = endpointOf(launch);
+  if (at === undefined || launch.args[0] !== 'mcp') {
+    return argumentsProblem(launch.args, launch.root);
+  }
+  return isOnTheRealModel(launch)
+    ? "claude mcp is not given the real model's token, which it has no use for"
+    : mcpCommandProblem(launch.args, at);
+}
+
+/** The configuration file of the launch's configuration folder, where `claude mcp` writes. */
+function ownConfigurationFileOf(launch: AgentLaunch): string {
+  return join(launch.environment.CLAUDE_CONFIG_DIR as string, '.claude.json');
 }
 
 function thisMachine(): Machine {
@@ -245,10 +342,17 @@ function environmentProblem(
   return undefined;
 }
 
+function settingsFilesOfLaunch(launch: AgentLaunch, machine: Machine): string[] {
+  return [...new Set(settingsFoldersOf(launch, machine).flatMap(settingsFilesOf))];
+}
+
+function configurationFilesOfLaunch(launch: AgentLaunch, machine: Machine): string[] {
+  return [...new Set(settingsFoldersOf(launch, machine).flatMap(configurationFilesOf))];
+}
+
 /** Every settings file the agent would read passes the rules the settings of the command line pass. */
 function settingsFilesProblem(launch: AgentLaunch, machine: Machine): string | undefined {
-  const files = new Set(settingsFoldersOf(launch, machine).flatMap(settingsFilesOf));
-  for (const file of files) {
+  for (const file of settingsFilesOfLaunch(launch, machine)) {
     const problem = settingsInFileProblem(file, launch.root);
     if (problem !== undefined)
       return `the settings of ${file}, which the agent would read: ${problem}`;
@@ -267,13 +371,19 @@ function mcpServerFilesProblem(launch: AgentLaunch, machine: Machine): string | 
   if (managed !== undefined) {
     return `the MCP servers of ${managed}, which the agent would read: an organization's, which no rule lets pass`;
   }
+  const at = endpointOf(launch);
+  const own = ownConfigurationFileOf(launch);
   const checks: [string, string | undefined][] = [
     ...new Set(folders.flatMap(projectMcpServerFilesOf)),
   ].map((file) => [file, mcpServerFileProblem(file, launch.root)]);
   checks.push(
-    ...[...new Set(folders.flatMap(configurationFilesOf))].map(
-      (file): [string, string | undefined] => [file, configurationFileProblem(file, launch.root)],
-    ),
+    ...configurationFilesOfLaunch(launch, machine).map((file): [string, string | undefined] => [
+      file,
+      at === undefined
+        ? configurationFileProblem(file)
+        : (configurationVariablesProblem(file) ??
+          (file === own ? endpointConfigurationProblem(file, at) : configurationFileProblem(file))),
+    ]),
   );
   const refused = checks.find(([, problem]) => problem !== undefined);
   return refused === undefined

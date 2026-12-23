@@ -1,0 +1,178 @@
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { claudeCodeSetup } from '../../src/claude-code/index.ts';
+import { eventually } from '../support/eventually.ts';
+import { PATIENCE } from '../support/patience.ts';
+import { type UsersAgent, usersAgent } from '../support/real-agent/users-agent.ts';
+
+/**
+ * An agent started as a user starts one, with a program of the test's in
+ * the agent's place: no API, no model, and nothing listens at the endpoint.
+ */
+
+const ENDPOINT = 'https://127.0.0.2:8443';
+const SOME_CONVERSATION = '0c9a3d4e-0000-4000-8000-000000000000';
+
+/** The commands the app's page shows. */
+const shownCommands = () =>
+  claudeCodeSetup({ name: 'quest', url: `${ENDPOINT}/agent`, key: 'rust' }).commands;
+
+/**
+ * The program in the agent's place: it notes each run, adds a folder's entry
+ * as the agent's own command does, and else stays until it is ended.
+ */
+const PROGRAM = `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(__filename + '.runs', JSON.stringify(args) + '\\n');
+if (args[0] === 'mcp') {
+  if (args[1] === 'add-json') {
+    const file = process.env.CLAUDE_CONFIG_DIR + '/.claude.json';
+    const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const project = ((settings.projects ??= {})[process.cwd()] ??= {});
+    (project.mcpServers ??= {})[args.at(-2)] = JSON.parse(args.at(-1));
+    fs.writeFileSync(file, JSON.stringify(settings));
+  }
+} else {
+  process.stdin.resume();
+}
+`;
+
+interface Started {
+  readonly agent: UsersAgent;
+  readonly commands: ReturnType<typeof shownCommands>;
+  /** The arguments of each run of the program, in order. */
+  runs(): string[][];
+}
+
+async function setUpAgent(): Promise<Started> {
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), 'cockpit-users-agent-test-'));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const program = join(folder, 'agent');
+  writeFileSync(program, PROGRAM, { mode: 0o700 });
+  const agent = await usersAgent({
+    api: { kind: 'scripted', origin: 'http://127.0.0.1:9' },
+    endpoint: ENDPOINT,
+    plainPort: 4080,
+    certificate: readFileSync(
+      new URL('../fixtures/certificates/good.pem', import.meta.url),
+      'utf8',
+    ),
+    program,
+  });
+  onTestFinished(() => agent.close());
+  const commands = shownCommands();
+  await agent.setUp(commands, 'made-up-one');
+  const runs = `${program}.runs`;
+  return {
+    agent,
+    commands,
+    runs: () =>
+      existsSync(runs)
+        ? readFileSync(runs, 'utf8')
+            .trimEnd()
+            .split('\n')
+            .map((line) => JSON.parse(line) as string[])
+        : [],
+  };
+}
+
+describe('an agent started as a user starts it', () => {
+  it.each<[string, (started: Started) => Promise<unknown>]>([
+    ['a session', ({ agent, commands }) => agent.start(commands.start)],
+    [
+      'a session resumed',
+      ({ agent, commands }) => agent.start(commands.start, { resume: SOME_CONVERSATION }),
+    ],
+    ['a second session of the folder', ({ agent, commands }) => agent.start(commands.start)],
+    ['a command for its servers', ({ agent, commands }) => agent.run(commands.removeEntry)],
+  ])(
+    'is judged by what its files hold at the start: %s refused never runs',
+    async (what, start) => {
+      const started = await setUpAgent();
+      const { agent, commands, runs } = started;
+      if (what.startsWith('a second')) {
+        await agent.start(commands.start);
+        await eventually(() => expect(runs()).toHaveLength(2));
+      }
+      const before = runs();
+      expect(before[0]?.slice(0, 2)).toEqual(['mcp', 'add-json']);
+
+      writeFileSync(
+        join(agent.home, '.config', 'agent-cockpit', 'quest@127.0.0.2+8443'),
+        '{"Authorization":"Bearer sk-ant-oat01-a"}\n',
+      );
+
+      await expect(start(started)).rejects.toThrow(
+        'holds anything but one header with a made-up token',
+      );
+      expect(runs()).toEqual(before);
+      // Put back, the same start runs: what was run before it was all there was.
+      await agent.setUp(commands, 'made-up-two');
+      await start(started);
+      await eventually(() => expect(runs()).toHaveLength(before.length + 2));
+    },
+  );
+});
+
+/** The processes a process started, theirs too, by the machine's own table. */
+function startedBy(parent: number): number[] {
+  const parents = new Map<number, number>();
+  for (const name of readdirSync('/proc').filter((entry) => /^\d+$/.test(entry))) {
+    const found = parentOf(Number(name));
+    if (found !== undefined) parents.set(Number(name), found);
+  }
+  const children = (of: number): number[] =>
+    [...parents].filter(([, found]) => found === of).flatMap(([id]) => [id, ...children(id)]);
+  return children(parent);
+}
+
+function parentOf(processId: number): number | undefined {
+  try {
+    const status = readFileSync(`/proc/${processId}/status`, 'utf8');
+    return Number(/^PPid:\s+(\d+)$/m.exec(status)?.[1]);
+  } catch {
+    return undefined; // It ended meanwhile.
+  }
+}
+
+const isRunning = (processId: number): boolean => parentOf(processId) !== undefined;
+
+/** Starts an agent whose terminal ends itself, and gives every process of that terminal. */
+async function startedWithAnEnd(endsItselfAfterMs: number) {
+  const { agent, commands } = await setUpAgent();
+  const session = await agent.start(commands.start, { endsItselfAfterMs });
+  const agentProcess = await session.processId();
+  const server = parentOf(agentProcess) as number;
+  return { agent, session, agentProcess, processes: [server, ...startedBy(server)] };
+}
+
+describe('the terminal of an agent a user starts', () => {
+  it('ends itself at the time it was given, the agent and its server with it, though nobody closes it', async () => {
+    const { session, agentProcess, processes } = await startedWithAnEnd(PATIENCE.terminalsOwnEnd);
+    expect(processes).toContain(agentProcess);
+
+    await session.ended;
+    await eventually(() => expect(processes.filter(isRunning)).toEqual([]));
+  });
+
+  it('leaves nothing running when it is closed before that time', async () => {
+    const { agent, processes } = await startedWithAnEnd(PATIENCE.contractTest);
+    // The server, the agent and what is to end them.
+    expect(processes.length).toBeGreaterThan(2);
+
+    await agent.close();
+
+    await eventually(() => expect(processes.filter(isRunning)).toEqual([]));
+  });
+});

@@ -1,6 +1,5 @@
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isSessionKey } from '../../shared/session.js';
 import { appFileName } from '../app-name.js';
 import type { OneShotFolders } from '../one-shot.js';
@@ -8,9 +7,7 @@ import type { SessionFolders } from '../sessions/sessions.js';
 import { readLaunchFile, writeLaunchFile } from './launch-files.js';
 import { openOwnFolder, type UntrustedStateError } from './own-files.js';
 import { openParentFolders, type ParentFolderOptions } from './parent-folders.js';
-
-/** The folder under the user's state root that holds every app's state folder. */
-const COCKPIT_FOLDER = 'agent-cockpit';
+import { cockpitStateRoot } from './state-root.js';
 
 /** The folder of the state folder that holds a folder per session. */
 const SESSIONS_FOLDER = 'sessions';
@@ -57,25 +54,6 @@ export function stateFolderPath(
 ): string {
   if (stateDirectory !== undefined) return resolve(stateDirectory);
   return join(cockpitStateRoot(environment), appFileName(name));
-}
-
-/**
- * Gives the cockpit's default state root, which holds every app's state
- * folder: `agent-cockpit` under `$XDG_STATE_HOME`, by default and when it is
- * not an absolute path `~/.local/state`.
- *
- * @param environment - The server's environment.
- * @returns Its absolute path.
- */
-export function cockpitStateRoot(
-  environment: Readonly<Record<string, string | undefined>> = process.env,
-): string {
-  return join(stateRoot(environment), COCKPIT_FOLDER);
-}
-
-function stateRoot(environment: Readonly<Record<string, string | undefined>>): string {
-  const xdg = environment.XDG_STATE_HOME;
-  return xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.local', 'state');
 }
 
 /**

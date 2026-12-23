@@ -77,7 +77,8 @@ import { openAppToken } from './state/app-token.js';
 import { takeAppLock } from './state/lock.js';
 import { UntrustedStateError } from './state/own-files.js';
 import { openRecordStore } from './state/records.js';
-import { cockpitStateRoot, openStateFolder, stateFolderPath } from './state/state-folder.js';
+import { openStateFolder, stateFolderPath } from './state/state-folder.js';
+import { cockpitStateRoot } from './state/state-root.js';
 import { createTerminalHolds } from './terminal-hold.js';
 
 /** The fragment's key that carries the app's token in the page's link. */
