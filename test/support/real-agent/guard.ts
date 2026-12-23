@@ -1,10 +1,10 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { certificateOf } from './certificate-rule.ts';
 import { confinementRuleProblem } from './confinement-rule.ts';
 import {
   type AtTheEndpoint,
-  certificateOf,
   configurationVariablesProblem,
   endpointConfigurationProblem,
   endpointProblem,
@@ -99,7 +99,7 @@ const MANAGED_SETTINGS_FOLDERS = ['/etc/claude-code', '/mnt/c/Program Files/Clau
  * A launch that names an `endpoint`, the run's own site over TLS, may have
  * three things more, each in one form (`endpoint-rules.ts`): a folder's MCP
  * server at that address, whose token is made up; the certificate that
- * vouches for that address alone; and `claude mcp` in place of a session,
+ * vouches for that address alone (`certificate-rule.ts`); and `claude mcp` in place of a session,
  * for such a server. On the real model it has the lines that confine a
  * session of the cockpit's in the user's settings (`confinement-rule.ts`).
  *
