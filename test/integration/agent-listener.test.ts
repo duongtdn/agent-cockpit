@@ -24,6 +24,7 @@ import {
 } from '../../src/server/agent-listener/agent-listener.ts';
 import type { HookRequest } from '../../src/server/driver.ts';
 import { UntrustedStateError } from '../../src/server/state/own-files.ts';
+import { eventually } from '../support/eventually.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 
 let folder: string;
@@ -650,6 +651,24 @@ describe('the agent-facing listener', () => {
         text.indexOf('{"decision":"earlier"}'),
       );
       socket.destroy();
+    });
+
+    it('is reported closed too when it waited in line behind another on a connection that is lost', async () => {
+      const sessions = holdingSessions();
+      const listener = await open({ receive: sessions.receive });
+      const { token } = listener.hooks.grant('a');
+      const socket = await connectTo(listener);
+
+      socket.write(rawHook(listener, token) + rawHook(listener, token));
+      const held = [await sessions.next(), await sessions.next()];
+      socket.resetAndDestroy();
+      await held[0]?.closed;
+
+      await eventually(() => expect(held.map(({ closings }) => closings())).toEqual([1, 1]));
+      expect(held.map(({ hook }) => hook.reply({ decision: 'late' }))).toEqual([
+        'closed',
+        'closed',
+      ]);
     });
 
     it('is dropped when the listener closes, reported to nobody', async () => {

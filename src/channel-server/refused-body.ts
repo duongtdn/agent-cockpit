@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { onceOver } from './response-over.js';
 
 /** How long a client still sending the body it was refused has to read the answer, its connection open. */
 const READ_REFUSAL_MS = 1000;
@@ -29,7 +30,7 @@ export function closeAfter(
     request.destroy();
   }, READ_REFUSAL_MS);
   // The client left first.
-  response.once('close', () => clearTimeout(closing));
+  onceOver(response, () => clearTimeout(closing));
 }
 
 /**

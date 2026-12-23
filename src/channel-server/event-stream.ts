@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http';
+import { isClientGone, onceOver } from './response-over.js';
 
 /**
  * A call's answer as an event stream (server-sent events), each event one
@@ -21,7 +22,7 @@ export interface EventStream {
    * not yet told its close.
    */
   readonly gone: boolean;
-  /** Calls a listener once when the connection closes, ended or broken. */
+  /** Calls a listener once when the response is over: ended, or its connection broken, in line behind another's too. */
   onClose(listener: () => void): void;
 }
 
@@ -37,7 +38,7 @@ export function openEventStream(
   headers: Record<string, string> = {},
 ): EventStream {
   let closed = false;
-  response.on('close', () => {
+  onceOver(response, () => {
     closed = true;
   });
   response.writeHead(200, {
@@ -56,12 +57,10 @@ export function openEventStream(
       else if (!response.writableEnded) response.end();
     },
     get gone() {
-      if (closed || response.writableEnded || response.destroyed) return true;
-      return response.socket !== null && !response.socket.writable;
+      return closed || response.writableEnded || isClientGone(response);
     },
     onClose(listener) {
-      if (closed) return;
-      response.once('close', listener);
+      if (!closed) onceOver(response, listener);
     },
   };
   return stream;

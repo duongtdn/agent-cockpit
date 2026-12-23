@@ -95,6 +95,9 @@ may break.
   arguments as the agent sent them.
 - A message of over 1 MiB from a page (a paste into the terminal, say) closes
   its socket alone (`1009`): it ended the process of the app's server.
+- A hook or a call of the channel sent behind another on one connection
+  (HTTP pipelining) is let go of when that connection is lost: its ask or its
+  request stayed pending, with nobody left to read an answer.
 - A failure while the server opens a page's WebSocket closes that socket
   (`1011`: the client reconnects) and goes to `cockpit.on('error')`,
   instead of an unhandled rejection.

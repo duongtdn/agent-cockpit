@@ -20,6 +20,7 @@ function stubResponse() {
     writableEnded: false,
     destroyed: false,
     socket: socket as { writable: boolean } | null,
+    req: { socket: Object.assign(new EventEmitter(), { destroyed: false }) },
     writeHead() {
       return response;
     },

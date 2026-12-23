@@ -95,14 +95,16 @@ class RecordedResponse extends EventEmitter {
   writableFinished = false;
   destroyed = false;
   readonly socket = { writable: true };
+  readonly req: BodyStream;
   readonly headers: Record<string, string> = {};
   readonly events: WrittenEvent[] = [];
   readonly frames: unknown[] = [];
   body: unknown;
   readonly #onEvent: (message: unknown) => void;
 
-  constructor(onEvent: (message: unknown) => void) {
+  constructor(req: BodyStream, onEvent: (message: unknown) => void) {
     super();
+    this.req = req;
     this.#onEvent = onEvent;
   }
 
@@ -240,7 +242,7 @@ export function sendInMemory(
         : { 'transfer-encoding': 'chunked' }),
     ...definedOf(given.headers),
   });
-  const response = new RecordedResponse(given.onEvent ?? (() => {}));
+  const response = new RecordedResponse(request, given.onEvent ?? (() => {}));
   const half = Math.floor(text.length / 2);
   let released = !bodyHeld;
   if (given.openBody !== undefined) request.more(given.openBody);

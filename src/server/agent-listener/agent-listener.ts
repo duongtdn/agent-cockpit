@@ -6,6 +6,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { join } from 'node:path';
+import { isClientGone, onceOver } from '../../channel-server/response-over.js';
 import { CHANNEL_PATH, HOOKS_PATH, type HookRequest, type JsonValue } from '../driver.js';
 import { readBodyWithin } from '../http/body.js';
 import type { HookAccess } from '../sessions/sessions.js';
@@ -299,7 +300,8 @@ function holdResponse(
     held.delete(hook);
   };
   const end = (body: string): HeldReplyOutcome => {
-    if (!held.has(hook) || connectionGone(response)) return 'closed';
+    // Begun already: another hold of the same request replied.
+    if (!held.has(hook) || response.headersSent || isClientGone(response)) return 'closed';
     drop();
     writeJson(response, body);
     return 'written';
@@ -312,24 +314,12 @@ function holdResponse(
     drop,
   };
   held.add(hook);
-  response.once('close', () => {
+  onceOver(response, () => {
     if (!held.has(hook)) return;
     drop();
     onClosed();
   });
   return hook;
-}
-
-/**
- * Whether the response can no longer carry the reply: already begun (another
- * hold of the same request replied), or its socket destroyed or no longer
- * writable, though Node has not yet told its close. A response with no
- * socket yet waits behind an earlier one on its connection, and Node writes
- * it once that one ends.
- */
-function connectionGone(response: ServerResponse): boolean {
-  if (response.headersSent || response.destroyed) return true;
-  return response.socket !== null && !response.socket.writable;
 }
 
 function writeJson(response: ServerResponse, body: string): void {

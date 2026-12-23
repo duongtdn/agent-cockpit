@@ -7,6 +7,7 @@ import { ChannelClosedError } from '../channel-server/held-calls.js';
 import type { ChannelServer } from '../channel-server/index.js';
 import { CHANNEL_CANCEL_BODY, CHANNEL_RESPOND_BODY } from '../channel-server/page-channel.js';
 import { announcesBody, closeAfter } from '../channel-server/refused-body.js';
+import { isClientGone, onceOver } from '../channel-server/response-over.js';
 import { type Handshake, takeHandshake } from '../http/handshake.js';
 import { isListedHost, isListedOrigin } from '../http/origins.js';
 import {
@@ -71,8 +72,6 @@ export class BrowserRequests {
   readonly #routes: ReadonlyMap<string, Route>;
   /** By user. No user without one is kept. */
   readonly #served = new Map<string, Set<Served>>();
-  /** What is told once a connection is lost, by one listener for all of its requests in line. */
-  readonly #lost = new WeakMap<Duplex, Set<() => void>>();
   #closed = false;
 
   /** @param options - See {@link BrowserRequestsOptions}. */
@@ -115,7 +114,7 @@ export class BrowserRequests {
     void this.#answerTo(request, response)
       .catch((error: unknown) => this.#answerOfThrown(error))
       .then((answer) => {
-        if (answer !== undefined && !isGone(request, response)) write(request, response, answer);
+        if (answer !== undefined && !isClientGone(response)) write(request, response, answer);
       })
       // Something of the app's answered it already.
       .catch((error: unknown) => this.#options.reportFailure('handler', error));
@@ -175,11 +174,11 @@ export class BrowserRequests {
     const judged = await this.#lookup.ask(
       () => this.#options.browserUser(request),
       (user) => {
-        served = this.#received(user, request, response);
+        served = this.#received(user, response);
       },
     );
     if (judged.is !== 'user') return this.#answerWithNoUser(judged);
-    if (isGone(request, response)) return undefined;
+    if (isClientGone(response)) return undefined;
     if (this.#closed) return CLOSED;
     if (served === undefined) return errorAnswer(tooManyRequests());
     const route = this.#routes.get(pathOf(request));
@@ -271,42 +270,19 @@ export class BrowserRequests {
    * @returns Its entry; nothing for one whose browser is gone, or whose
    * user has as many as they may.
    */
-  #received(user: string, request: IncomingMessage, response: ServerResponse): Served | undefined {
-    if (isGone(request, response)) return undefined;
+  #received(user: string, response: ServerResponse): Served | undefined {
+    if (isClientGone(response)) return undefined;
     const theirs = this.#served.get(user) ?? new Set<Served>();
     if (theirs.size >= REQUESTS_PER_USER) return undefined;
     const served: Served = { user, revoked: false };
     theirs.add(served);
     this.#served.set(user, theirs);
-    const lost = this.#lostWith(request.socket);
-    const over = (): void => {
-      response.off('close', over);
-      lost.delete(over);
+    onceOver(response, () => {
       theirs.delete(served);
       if (theirs.size === 0) this.#served.delete(user);
-    };
-    response.once('close', over);
-    // A response in line behind another's on its connection is told no close when that is lost.
-    lost.add(over);
+    });
     return served;
   }
-
-  /** What is told once a connection is lost. */
-  #lostWith(socket: Duplex): Set<() => void> {
-    const known = this.#lost.get(socket);
-    if (known !== undefined) return known;
-    const told = new Set<() => void>();
-    this.#lost.set(socket, told);
-    socket.once('close', () => {
-      for (const each of [...told]) each();
-    });
-    return told;
-  }
-}
-
-/** Whether a request's browser is gone. A request read to its end is destroyed too, its browser still there. */
-function isGone({ socket }: IncomingMessage, response: ServerResponse): boolean {
-  return response.destroyed || socket.destroyed;
 }
 
 /** Writes an answer; one given before the end of the request's body ends the connection. */
