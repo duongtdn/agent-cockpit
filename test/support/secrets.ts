@@ -55,7 +55,7 @@ let undo: (() => void) | undefined;
 
 /**
  * Wraps `createHmac` of `node:crypto`, passing through, for every module that
- * imports it by name: each digest it gives is noted.
+ * imports it by name: each digest it gives is noted, but a page's mark.
  */
 export function noteDigests(): void {
   digests = [];
@@ -63,6 +63,7 @@ export function noteDigests(): void {
   const original = crypto.createHmac;
   const noting = (algorithm: string, key: BinaryLike | KeyLike) => {
     const hmac = original(algorithm, key);
+    if (isAPagesMark(key)) return hmac;
     const digest = hmac.digest.bind(hmac) as () => Buffer;
     return Object.assign(hmac, {
       digest(encoding?: BufferEncoding) {
@@ -79,6 +80,13 @@ export function noteDigests(): void {
     syncBuiltinESMExports();
   };
 }
+
+/**
+ * Whether a digest is a page's mark, keyed by the text the page draws for
+ * itself: made to be sent to that page, and no secret of the server's.
+ */
+const isAPagesMark = (key: BinaryLike | KeyLike): boolean =>
+  (typeof key === 'string' || Buffer.isBuffer(key)) && /^[0-9a-f]{32}$/.test(key.toString());
 
 /** Undoes {@link noteDigests}. */
 export function stopNotingDigests(): void {

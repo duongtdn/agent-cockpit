@@ -9,7 +9,7 @@ import type { ChannelMessage } from '../shared/wire.js';
 import type { HostedTarget } from './places.js';
 
 /** Where the channel stands, as a page is sent it first. */
-type Snapshot = Omit<ChannelMessage, 'type'>;
+type Snapshot = Omit<ChannelMessage, 'type' | 'viewer'>;
 
 /** Any record of the channel. */
 type ChannelRecord = ChannelCall | ChannelSettled | ChannelAssignment | ChannelPresence;

@@ -225,7 +225,7 @@ describe('the pages of two users with the same keys, messages and call ids', () 
   };
 
   /** How each part of the first message comes to hold something of a user's. */
-  const PARTS: Record<Exclude<keyof ChannelMessage, 'type' | 'epoch' | 'at'>, Making> = {
+  const PARTS: Record<keyof Lists, Making> = {
     pending: asks,
     settled: answered,
     assignments: worked,

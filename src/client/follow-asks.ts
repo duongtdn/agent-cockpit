@@ -79,7 +79,12 @@ export function createAsksFollowing(
       }
     };
     follows.add(given);
-    const stop = followStream(connection, path, { read: asksMessageOf, deliver: receive }, report);
+    const { stop } = followStream(
+      connection,
+      path,
+      { read: asksMessageOf, deliver: receive },
+      report,
+    );
     return () => {
       follows.delete(given);
       stop();

@@ -1,3 +1,4 @@
+import { expect } from 'vitest';
 import type { ChannelShape } from '../../src/channel/index.ts';
 import {
   type CockpitClient,
@@ -38,9 +39,17 @@ export interface ChannelClient {
   page(origin?: string): void;
   /** The subprotocols its handshake offers. */
   readonly offers: readonly string[];
+  /** What the address of its channel's socket is, for the one the wire's path makes: that very one, or with the page's own text. */
+  follows(address: string): unknown;
   /** The token its requests carry in the wire's header. */
   readonly sends: string | undefined;
 }
+
+/** The address of a hosted page's socket: its path, then 32 hex digits of the page's own and nothing else. */
+export const ofAHostedPage = (address: string): unknown => {
+  const path = address.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return expect.stringMatching(new RegExp(`^${path}\\?page=[0-9a-f]{32}$`));
+};
 
 /** Both clients. */
 export const CHANNEL_CLIENTS: readonly ChannelClient[] = [
@@ -49,6 +58,7 @@ export const CHANNEL_CLIENTS: readonly ChannelClient[] = [
     create: (options) => createCockpitClient(options),
     page: () => void openPage(`${PAGE_ORIGIN}/#cockpit=${TOKEN}`),
     offers: wireSubprotocols(TOKEN),
+    follows: (address) => address,
     sends: TOKEN,
   },
   {
@@ -59,6 +69,7 @@ export const CHANNEL_CLIENTS: readonly ChannelClient[] = [
     }) => createHostedCockpitClient(options) as unknown as EitherClient<C>,
     page: (origin = PAGE_ORIGIN) => void openPage(`${origin}/`),
     offers: [WIRE_SUBPROTOCOL],
+    follows: ofAHostedPage,
     sends: undefined,
   },
 ];

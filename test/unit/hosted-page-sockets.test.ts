@@ -57,6 +57,26 @@ async function opened(world: HostedWorld, count: number, user = ANN): Promise<Ho
 const toldSince = (world: HostedWorld, from: number, user = ANN) =>
   messagesFor(world.told.slice(from), user);
 
+describe('the first message of a page that sends its own text', () => {
+  const PATH = `${FOLLOW_CHANNEL_PATH}?page=0123456789abcdef0123456789abcdef`;
+  /** Made by OpenSSL: the HMAC-SHA256 of the user's id, keyed by that text. */
+  const ANNS_MARK = 'vEHS2H1I_qODxX8MAflo1cl-qOl_0n1sBh278ocbyfU';
+
+  it('says whose the page is by a mark, no later message does, and a cockpit started anew gives the same', async () => {
+    const world = worldOf();
+    const ann = await hostedUser(world, ANN);
+    const page = await world.page(ANN, { path: PATH });
+    await ann.says('Hello.');
+    await ann.asks('Which?');
+
+    expect(page.first.viewer).toBe(ANNS_MARK);
+    expect(page.live).toHaveLength(2);
+    for (const message of page.live) expect(JSON.stringify(message)).not.toContain(ANNS_MARK);
+    await world.cockpit.close();
+    expect((await worldOf().page(ANN, { path: PATH })).first.viewer).toBe(ANNS_MARK);
+  });
+});
+
 describe('the sockets of one user', () => {
   it('are 32 over all their browsers: one more is refused, and its probe, nothing else of theirs or another’s touched', async () => {
     const world = worldOf();

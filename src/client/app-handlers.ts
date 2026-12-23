@@ -19,6 +19,38 @@ export function callEach<T>(handlers: Iterable<(value: T) => void>, value: T): v
   }
 }
 
+/** The handlers an app gave for one event. */
+export interface AppHandlers<T> {
+  /**
+   * Adds a handler. One given twice is two subscriptions, each removed by its
+   * own function.
+   *
+   * @returns A function that removes it.
+   */
+  add(handler: (value: T) => void): () => void;
+  /** Gives each handler a value, as {@link callEach} does. */
+  tell(value: T): void;
+}
+
+/**
+ * Creates the handlers of an event.
+ *
+ * @returns The handlers, none given yet.
+ */
+export function createAppHandlers<T>(): AppHandlers<T> {
+  const handlers = new Set<(value: T) => void>();
+  return {
+    add(handler) {
+      const subscription = (value: T): void => handler(value);
+      handlers.add(subscription);
+      return () => {
+        handlers.delete(subscription);
+      };
+    },
+    tell: (value) => callEach(handlers, value),
+  };
+}
+
 /** The handlers an app gave a client's `on('error')`. */
 export interface ErrorHandlers {
   /** The client's `on`. */
@@ -33,16 +65,6 @@ export interface ErrorHandlers {
  * @returns The handlers, none given yet.
  */
 export function createErrorHandlers(): ErrorHandlers {
-  const handlers = new Set<(error: CockpitError) => void>();
-  return {
-    on: (_event, handler) => {
-      // A handler given twice is two subscriptions, each removed by its own function.
-      const subscription = (error: CockpitError): void => handler(error);
-      handlers.add(subscription);
-      return () => {
-        handlers.delete(subscription);
-      };
-    },
-    report: (error) => callEach(handlers, error),
-  };
+  const { add, tell } = createAppHandlers<CockpitError>();
+  return { on: (_event, handler) => add(handler), report: tell };
 }

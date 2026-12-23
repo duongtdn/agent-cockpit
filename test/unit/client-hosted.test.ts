@@ -7,6 +7,7 @@ import {
 import { WIRE_SUBPROTOCOL } from '../../src/shared/wire.ts';
 import { loadAfresh, openPage } from '../support/browser-page.ts';
 import { QUEST } from '../support/channel-client.ts';
+import { ofAHostedPage } from '../support/channel-clients.ts';
 import { FakeWebSocket } from '../support/fake-web-socket.ts';
 
 /**
@@ -74,7 +75,7 @@ describe('createHostedCockpitClient', () => {
 
     const stop = client.channel.on('say', () => {});
 
-    expect(FakeWebSocket.created.map((socket) => socket.url)).toEqual([url]);
+    expect(FakeWebSocket.created.map((socket) => socket.url)).toEqual([ofAHostedPage(url)]);
     stop();
   });
 

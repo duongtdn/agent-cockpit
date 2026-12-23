@@ -18,6 +18,7 @@ import {
   type AnswerRequest,
   ASKS_ANSWER_PATH,
   END_PATH,
+  FOLLOW_CHANNEL_PATH,
   freshOf,
   INTERRUPT_PATH,
   JOBS_PATH,
@@ -42,6 +43,7 @@ import { type ClientActivity, createClientActivity } from './follow-activity.js'
 import { createAsksFollowing } from './follow-asks.js';
 import { createChannelFollowing } from './follow-channel.js';
 import { followSessions } from './follow-sessions.js';
+import { followStream } from './follow-stream.js';
 import { createServerClock } from './server-clock.js';
 import { takeTokenFromLink } from './token.js';
 
@@ -348,7 +350,15 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
   const { report } = errors;
   const clock = createServerClock();
   const asks = createAsksFollowing(connection, report);
-  const channelFollowing = createChannelFollowing(connection, channel, report, clock);
+  const channelFollowing = createChannelFollowing(
+    connection,
+    {
+      follow: (reader) => followStream(connection, FOLLOW_CHANNEL_PATH, reader, report).stop,
+      joined: () => true,
+    },
+    channel,
+    clock,
+  );
   const activity = createClientActivity(connection, report);
   const postKey = (path: string, key: string): Promise<unknown> => {
     const body: KeyRequest = { key };

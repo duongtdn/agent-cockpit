@@ -11,7 +11,6 @@ import {
   checkAssignmentName,
   checkMessageName,
 } from '../shared/channel-shape.js';
-import type { CockpitError } from '../shared/cockpit-error.js';
 import {
   CHANNEL_CANCEL_PATH,
   CHANNEL_RESPOND_PATH,
@@ -19,11 +18,10 @@ import {
   type ChannelMessage,
   type ChannelRespondRequest,
   type ChannelServerMessage,
-  FOLLOW_CHANNEL_PATH,
 } from '../shared/wire.js';
 import { callEach } from './app-handlers.js';
 import type { Connection } from './connection.js';
-import { followStream, typedMessageOf } from './follow-stream.js';
+import { type StreamReader, typedMessageOf } from './follow-stream.js';
 import type { ServerClock } from './server-clock.js';
 
 /**
@@ -95,7 +93,24 @@ interface Standing {
 type FirstMessage = Omit<ChannelMessage, 'epoch'>;
 
 /** What the stream tells. */
-type StreamMessage = Exclude<ChannelServerMessage, ChannelMessage> | FirstMessage;
+export type ChannelStreamMessage = Exclude<ChannelServerMessage, ChannelMessage> | FirstMessage;
+
+/** The stream the client's channel is followed by. */
+export interface ChannelStream {
+  /**
+   * Opens it.
+   *
+   * @param reader - Given each of its messages.
+   * @returns A function that closes it.
+   */
+  follow(reader: StreamReader<ChannelStreamMessage>): () => void;
+  /**
+   * Told of each subscriber that joins, the stream open.
+   *
+   * @returns Whether it may be given where the channel last stood.
+   */
+  joined(): boolean;
+}
 
 /**
  * Creates the client's channel: one stream for every `on`, `follow`,
@@ -111,15 +126,16 @@ type StreamMessage = Exclude<ChannelServerMessage, ChannelMessage> | FirstMessag
  * more is told `lost`: it was started anew, or remembers its settlement no
  * longer.
  *
+ * @param calls - What its answers and its cancels are sent by.
+ * @param stream - What it is followed by.
  * @param channel - The app's declaration, which names are checked against;
  * none when the client was given none.
- * @param report - Told why the stream's connection could not be made.
  * @param clock - The server's clock: told the time of each first message received.
  */
 export function createChannelFollowing(
-  connection: Connection,
+  calls: Pick<Connection, 'request'>,
+  stream: ChannelStream,
   channel: ChannelShape | undefined,
-  report: (error: CockpitError) => void,
   clock: ServerClock,
 ): ChannelFollowing {
   const subscribers = new Set<Subscriber>();
@@ -132,20 +148,20 @@ export function createChannelFollowing(
    */
   let standing: Standing | undefined;
 
-  const receive = (message: StreamMessage): void => {
+  const receive = (message: ChannelStreamMessage): void => {
+    if (message.type === 'channel') clock.heard(message.at);
     standing = standingAfter(standing, message);
     for (const subscriber of [...subscribers]) take(subscriber, message);
   };
 
   const subscribe = (subscriber: Subscriber): (() => void) => {
     subscribers.add(subscriber);
-    stopStream ??= followStream(
-      connection,
-      FOLLOW_CHANNEL_PATH,
-      { read: (data) => channelMessageOf(data, clock), deliver: receive },
-      report,
-    );
-    if (standing !== undefined) take(subscriber, firstMessageOf(standing, clock.now()));
+    stopStream ??= stream.follow({
+      read: (data) => channelMessageOf(data, clock),
+      deliver: receive,
+    });
+    if (stream.joined() && standing !== undefined)
+      take(subscriber, firstMessageOf(standing, clock.now()));
     return () => {
       if (!subscribers.delete(subscriber) || subscribers.size > 0) return;
       stopStream?.();
@@ -179,7 +195,7 @@ export function createChannelFollowing(
     },
     async respond(id, output) {
       const body: ChannelRespondRequest = { id, output };
-      await connection.request(CHANNEL_RESPOND_PATH, { method: 'POST', body });
+      await calls.request(CHANNEL_RESPOND_PATH, { method: 'POST', body });
     },
     followAssignments(message, handler) {
       checkAssignmentName(channel, message);
@@ -190,7 +206,7 @@ export function createChannelFollowing(
     },
     async cancel(id) {
       const body: ChannelCancelRequest = { id };
-      return (await connection.request(CHANNEL_CANCEL_PATH, {
+      return (await calls.request(CHANNEL_CANCEL_PATH, {
         method: 'POST',
         body,
       })) as CancelResult;
@@ -199,7 +215,7 @@ export function createChannelFollowing(
 }
 
 /** Gives a subscriber what a message of the stream holds for it. */
-function take(subscriber: Subscriber, message: StreamMessage): void {
+function take(subscriber: Subscriber, message: ChannelStreamMessage): void {
   switch (subscriber.follows) {
     case 'calls':
       if (message.type === 'channel') takeSnapshot(subscriber, message);
@@ -246,7 +262,10 @@ function takeSnapshot(subscriber: CallSubscriber, { pending, settled, at }: Firs
 }
 
 /** Where the channel stands once a message of the stream is taken. */
-function standingAfter(before: Standing | undefined, message: StreamMessage): Standing | undefined {
+function standingAfter(
+  before: Standing | undefined,
+  message: ChannelStreamMessage,
+): Standing | undefined {
   if (message.type === 'channel') {
     return {
       pending: new Map(message.pending.map((each) => [each.id, each])),
@@ -414,7 +433,7 @@ function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void 
 }
 
 /** A message of the channel's socket; `undefined` for anything else, which is skipped. */
-function channelMessageOf(data: unknown, clock: ServerClock): StreamMessage | undefined {
+function channelMessageOf(data: unknown, clock: ServerClock): ChannelStreamMessage | undefined {
   const message = typedMessageOf(data);
   switch (message?.type) {
     case 'channel':
@@ -423,29 +442,27 @@ function channelMessageOf(data: unknown, clock: ServerClock): StreamMessage | un
         : undefined;
     case 'channel-call':
       return typeof message.call === 'object' && message.call !== null
-        ? (message as unknown as StreamMessage)
+        ? (message as unknown as ChannelStreamMessage)
         : undefined;
     case 'channel-settled':
-      return typeof message.id === 'string' ? (message as unknown as StreamMessage) : undefined;
+      return typeof message.id === 'string'
+        ? (message as unknown as ChannelStreamMessage)
+        : undefined;
     case 'channel-assignment':
       return typeof message.assignment === 'object' && message.assignment !== null
-        ? (message as unknown as StreamMessage)
+        ? (message as unknown as ChannelStreamMessage)
         : undefined;
     case 'channel-presence':
       return typeof message.presence === 'object' && message.presence !== null
-        ? (message as unknown as StreamMessage)
+        ? (message as unknown as ChannelStreamMessage)
         : undefined;
     default:
       return undefined;
   }
 }
 
-/**
- * The first message, its time heard, the assignment loop's part read as
- * empty where it carries none.
- */
+/** The first message, the assignment loop's part read as empty where it carries none. */
 function firstMessageRead(message: Record<string, unknown>, clock: ServerClock): FirstMessage {
-  if (typeof message.at === 'string') clock.heard(message.at);
   const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   return {
     ...(message as unknown as FirstMessage),

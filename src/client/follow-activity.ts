@@ -88,7 +88,7 @@ export function createClientActivity(
         () => followActivityPath(key, cursor),
         { read: activityMessageOf, deliver: receive },
         report,
-      );
+      ).stop;
     },
   };
 }

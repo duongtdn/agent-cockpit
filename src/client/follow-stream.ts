@@ -8,6 +8,20 @@ export interface StreamReader<Message> {
   read(data: unknown): Message | undefined;
   /** Gives a message read to the page. */
   deliver(message: Message): void;
+  /** Told that the connection dropped; another is made. */
+  dropped?(): void;
+}
+
+/** A WebSocket of the wire, followed. */
+export interface Stream {
+  /** Stops following, and closes the socket. */
+  stop(): void;
+  /**
+   * Closes the connection there is, of which nothing more is delivered, and
+   * makes another after the wait of a first failure: for a page that
+   * learned otherwise that it is refused.
+   */
+  reconnectLater(): void;
 }
 
 /**
@@ -23,14 +37,14 @@ export interface StreamReader<Message> {
  * attempt, after the next attempt is set; a drop that only needs a
  * reconnection is not reported, nor a handshake the server asked to be
  * made again (a renewal of the app's token overlapped it).
- * @returns A function that stops following and closes the socket.
+ * @returns The stream, connecting.
  */
 export function followStream<Message>(
   connection: Connection,
   path: string | (() => string),
   reader: StreamReader<Message>,
   report: (error: CockpitError) => void,
-): () => void {
+): Stream {
   let stopped = false;
   let failures = 0;
   let socket: WebSocket | undefined;
@@ -69,8 +83,10 @@ export function followStream<Message>(
     });
     current.addEventListener('close', () => {
       if (!isCurrent()) return;
-      if (opened) reconnectLater();
-      else void explainThenReconnect(current, currentPath);
+      if (opened) {
+        reconnectLater();
+        reader.dropped?.();
+      } else void explainThenReconnect(current, currentPath);
     });
   }
 
@@ -84,11 +100,20 @@ export function followStream<Message>(
 
   const stopWatchingLinks = connection.onLinkedToken(reconnectWithNewToken);
   connect();
-  return () => {
-    stopped = true;
-    stopWatchingLinks();
-    clearTimeout(retry);
-    socket?.close();
+  return {
+    stop() {
+      stopped = true;
+      stopWatchingLinks();
+      clearTimeout(retry);
+      socket?.close();
+    },
+    reconnectLater() {
+      const closed = socket;
+      // No longer the stream's before it closes: its close, however late, sets no second attempt.
+      socket = undefined;
+      closed?.close();
+      reconnectLater();
+    },
   };
 }
 

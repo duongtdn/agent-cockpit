@@ -112,7 +112,7 @@ export function messagesFor(told: readonly ToldRecord[], user: string) {
 }
 
 /** The lists of a first message. */
-export type Lists = Omit<ChannelMessage, 'type' | 'epoch' | 'at'>;
+export type Lists = Omit<ChannelMessage, 'type' | 'epoch' | 'at' | 'viewer'>;
 
 const NONE: Lists = {
   pending: [],

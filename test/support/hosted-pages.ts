@@ -150,6 +150,7 @@ const LIVE_TYPES: Readonly<Record<Exclude<ChannelServerMessage['type'], 'channel
 const FIRST_MEMBERS: Readonly<Record<keyof ChannelMessage, true>> = {
   type: true,
   epoch: true,
+  viewer: true,
   at: true,
   pending: true,
   settled: true,

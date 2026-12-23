@@ -23,7 +23,7 @@ export function followSessions(
     FOLLOW_SESSIONS_PATH,
     { read: sessionsOf, deliver: handler },
     report,
-  );
+  ).stop;
 }
 
 /**

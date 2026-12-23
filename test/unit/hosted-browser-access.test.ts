@@ -442,6 +442,63 @@ describe('a refusal', () => {
   });
 });
 
+describe('a probe that sends the page’s own text', () => {
+  const PATH = `${FOLLOW_CHANNEL_PATH}?page=0123456789abcdef0123456789abcdef`;
+  const probed = (world: HostedWorld, given: PageRequest = {}) =>
+    world.posted(ANN, PATH, undefined, { method: 'GET', ...given });
+
+  it('is told whose the page is by now, by the mark of its first message, beside what any is told', async () => {
+    const world = worldOf();
+    const page = await world.page(ANN, { path: PATH });
+    const { viewer } = page.first;
+    expect(viewer).toMatch(/^[\w-]{43}$/);
+
+    expect(answeredBy(await probed(world))).toEqual(
+      nothing(426, { upgrade: 'websocket', 'cockpit-viewer': viewer }),
+    );
+    // Another signs in to the same browser: the page's socket stays as it was opened.
+    world.signs(world.cookieOf(ANN), () => BOB);
+    const now = await probed(world);
+
+    const bobs = await world.page(BOB, { path: PATH });
+    expect(now.status).toBe(426);
+    expect(now.headers['cockpit-viewer']).toBe(bobs.first.viewer);
+    expect(now.headers['cockpit-viewer']).not.toBe(viewer);
+    expect(page.open).toBe(true);
+  });
+
+  it.each<[string, number, PageRequest, (world: HostedWorld) => unknown]>([
+    ['nobody signed in', 401, { cookie: null }, () => {}],
+    ['another origin', 403, { headers: { origin: EVIL } }, () => {}],
+    [
+      'too many pages',
+      403,
+      {},
+      (world) => {
+        for (let page = 0; page < PAGES.sockets; page += 1) world.opens(ANN);
+      },
+    ],
+    [
+      'a lookup that fails',
+      503,
+      {},
+      (world) =>
+        world.signs(world.cookieOf(ANN), () => {
+          throw new Error('The sessions are away.');
+        }),
+    ],
+  ])('is told of no page when it is refused: %s', async (_why, status, given, before) => {
+    const world = worldOf();
+    before(world);
+    await settle();
+
+    const refusal = await probed(world, given);
+
+    expect(refusal.status).toBe(status);
+    expect(Object.keys(refusal.headers)).not.toContain('cockpit-viewer');
+  });
+});
+
 describe('the origin of a page', () => {
   it.each([
     ['the first listed', SITE, SITE_HOST, true],

@@ -247,6 +247,27 @@ describe('the client of a hosted cockpit’s page', () => {
   });
 });
 
+describe('the event of a page that follows', () => {
+  it('is of the client of a hosted cockpit alone, and gives its handler nothing', () => {
+    const helpers = {
+      hosted(client: HostedCockpitClient<Quest>) {
+        expectTypeOf(client.on('connected', () => {})).toEqualTypeOf<() => void>();
+        // @ts-expect-error: it is called with nothing
+        client.on('connected', (given: string) => given);
+        client.on('error', ({ code }) => ofText(code));
+        // @ts-expect-error: no event of the client's
+        client.on('disconnected', () => {});
+      },
+      local(client: CockpitClient<Quest>) {
+        // @ts-expect-error: a cockpit of sessions tells it by its sessions
+        client.on('connected', () => {});
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(2);
+  });
+});
+
 describe('what an app mounts', () => {
   it('is, on Fastify, either cockpit whatever its declaration, and for the agents a hosted one alone', () => {
     const helpers = {

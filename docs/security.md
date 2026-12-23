@@ -425,6 +425,16 @@ whose it is after.
 - **A page is its user's and nobody else's.** Every record it is sent is of an
   agent of its user, the user's id taken out of it. An id of another user's is
   answered as one that never was.
+- **A page stays its first user's.** A browser's tabs share one cookie, so a page
+  one person opened may connect again as another. Each first message says whose the
+  connection is by a mark, the HMAC-SHA256 of the user's id keyed by 128 random bits
+  the page drew; the client compares it before it gives anything to the page, and
+  at another's gives nothing, sends nothing more and tells `no-user`. The random text
+  is in the address of the page's own socket, which a proxy may log; the mark is in
+  no log or error of the cockpit's. Whoever has both can try a guess of the user's
+  id, and learn nothing else. This keeps an honest page from showing one person's
+  work to another; it guards no route: what the server gives is decided by the
+  cookie alone.
 - **`browserUser` that fails lets nobody in**: 503, and the app is told. A user
   revoked while it was asked, or while the request's body came, is not served on
   what it said before: the page asks again.
@@ -442,8 +452,10 @@ whose it is after.
 - **A connection reset at any point ends itself alone**, never the process.
 - **Left to the app**: the session cookie, `HttpOnly`, `Secure`, `SameSite=Lax`
   or `Strict`, best with the `__Host-` prefix, so that a sibling subdomain
-  cannot set it; TLS; a proxy that passes the `Host` on; the page reloaded at
-  sign-in and at sign-out, since what a page was shown stays in it; a rate
+  cannot set it; TLS; a proxy that passes the `Host` on; the page reloaded on
+  `no-user`, at sign-in and at sign-out, since what a page was shown stays in it; its
+  own routes, which a page drawn for one person asks with the cookie of whoever is
+  signed in; a rate
   limiter, since each request costs one `browserUser`; and the trust in every
   origin listed, whose pages can act as whoever is signed in.
 

@@ -5,6 +5,7 @@ import { type FollowedChannel, followChannel } from '../channel-server/page-chan
 import { createWritableCalls } from '../channel-server/writable-calls.js';
 import { WIRE_SUBPROTOCOL } from '../shared/wire.js';
 import { OpenPage } from './open-page.js';
+import { pageMarkOf } from './page-mark.js';
 import type { Judged } from './user-lookup.js';
 
 /** How many sockets one user's pages may have open. */
@@ -67,8 +68,8 @@ export class PageSockets {
   }
 
   /**
-   * Opens a page's socket: its handshake answered, the first message sent
-   * and its channel followed, all in this step. A handshake that `ws` finds
+   * Opens a page's socket: its handshake answered, the first message sent,
+   * which says whose the page is, and its channel followed, all in this step. A handshake that `ws` finds
    * no handshake is refused by `ws` itself, and nothing is opened.
    *
    * @param user - Whose page it is.
@@ -83,9 +84,13 @@ export class PageSockets {
       });
       this.#join(user, page, request);
       try {
-        followChannel(page, this.#options.viewOf(user), this.#isWritable, (cause) =>
-          page.fail(cause),
-        );
+        const view = this.#options.viewOf(user);
+        const viewer = pageMarkOf(user, request.url ?? '');
+        const channel: FollowedChannel =
+          viewer === undefined
+            ? view
+            : { watch: view.watch, snapshot: () => ({ ...view.snapshot(), viewer }) };
+        followChannel(page, channel, this.#isWritable, (cause) => page.fail(cause));
       } catch (error) {
         page.fail(error);
       }

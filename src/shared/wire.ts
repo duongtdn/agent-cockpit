@@ -190,6 +190,43 @@ export const CHANNEL_CANCEL_PATH = '/channel/cancel';
  */
 export const FOLLOW_CHANNEL_PATH = '/follow/channel';
 
+/** The query parameter of {@link FOLLOW_CHANNEL_PATH} that carries the text a hosted cockpit's page drew for itself. */
+const FOLLOW_CHANNEL_PAGE = 'page';
+
+/** The text of a page: 128 random bits, in hex. */
+const PAGE_TEXT = /^[0-9a-f]{32}$/;
+
+/**
+ * The header of a hosted cockpit's 426 that says whose the page that asks is
+ * by now: the mark its first message would carry ({@link ChannelMessage}'s
+ * `viewer`).
+ */
+export const VIEWER_HEADER = 'cockpit-viewer';
+
+/**
+ * Gives the URL, relative to the mount, by which a hosted cockpit's page
+ * follows the channel: {@link FOLLOW_CHANNEL_PATH}, the page's own text in
+ * its query, by which it is told whose it is.
+ *
+ * @param page - The page's text: 32 hex digits.
+ * @returns The path, with its query.
+ */
+export function followChannelPathOf(page: string): string {
+  return `${FOLLOW_CHANNEL_PATH}?${FOLLOW_CHANNEL_PAGE}=${page}`;
+}
+
+/**
+ * Reads a page's own text from a URL, as {@link followChannelPathOf} put it
+ * there.
+ *
+ * @param url - A request's URL, its query included.
+ * @returns The text; `undefined` where there is none of that form.
+ */
+export function pageOfFollowChannel(url: string): string | undefined {
+  const page = new URLSearchParams(splitAtQuery(url)[1]).get(FOLLOW_CHANNEL_PAGE);
+  return page !== null && PAGE_TEXT.test(page) ? page : undefined;
+}
+
 /**
  * The WebSocket that follows one key's activity: the server sends
  * {@link ActivityServerMessage}s, the browser sends nothing. Its query
@@ -557,6 +594,11 @@ export interface ChannelMessage {
    * opened, which tells `lost` by it: this one does without.
    */
   readonly epoch: string;
+  /**
+   * Whose the connection is, by a mark for this page alone: a hosted
+   * cockpit's, to a page that sent its own text ({@link followChannelPathOf}).
+   */
+  readonly viewer?: string;
   /** When the message was taken, ISO 8601. */
   readonly at: string;
   /** The open assignments, in line order: each agent's taken one, then those queued. */

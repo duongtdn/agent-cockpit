@@ -7,13 +7,16 @@ import {
   wireSubprotocols,
 } from '../shared/wire.js';
 import type { TokenKeeper } from './token.js';
+import { UPGRADE_REQUIRED } from './whose.js';
 import { failureOfAnswer, unreachable } from './wire-error.js';
-
-/** What the cockpit answers a plain GET on a WebSocket's path whose checks pass. */
-const UPGRADE_REQUIRED = 426;
 
 /** What the cockpit answers an operation that succeeded and gives nothing. */
 const NO_CONTENT = 204;
+
+/** Waits for a time, in milliseconds. */
+export type Pause = (ms: number) => Promise<void>;
+
+const pauseByATimer: Pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * How the page reaches the cockpit's handler: where it is mounted, and the
@@ -29,12 +32,33 @@ export interface Connection {
    *
    * @param path - The wire's path, relative to the mount.
    * @param init - The request's method and body; JSON when a body is given.
+   * @param pause - What the wait before the request is made again is made by:
+   * what it rejects with, the request does, and is not made again. A plain
+   * timer when left out.
    * @returns The answer's JSON; `undefined` for an answer with no content (204).
    * @throws `CockpitError` rebuilt from the server's error; `unreachable`
    * when the server cannot be reached, what answers is not the cockpit, or
    * the server asks again for the request made again.
    */
-  request(path: string, init?: { method: string; body: unknown }): Promise<unknown>;
+  request(path: string, init?: { method: string; body: unknown }, pause?: Pause): Promise<unknown>;
+  /**
+   * Asks a WebSocket's own path over HTTP, which the handshake's checks
+   * refuse the same way, and which is answered 426 when they pass.
+   *
+   * @param path - The socket's path, relative to the mount, its query included.
+   * @param signal - Gives the question up.
+   * @returns The answer, whatever its status.
+   * @throws `CockpitError` `unreachable` when there is none.
+   */
+  ask(path: string, signal?: AbortSignal): Promise<Response>;
+  /**
+   * Says what an answer to {@link Connection.ask} tells of a WebSocket that
+   * was not opened, as {@link Connection.explainFailedSocket} says it.
+   *
+   * @param path - The path asked.
+   * @param answer - The answer, its body unread.
+   */
+  explain(path: string, answer: Response): Promise<CockpitError | undefined>;
   /**
    * Opens a WebSocket on a path of the wire, the token in its subprotocols.
    *
@@ -45,8 +69,7 @@ export interface Connection {
   /**
    * Says why a WebSocket of the wire was not opened. A browser cannot read
    * the answer to a refused handshake, so this asks the socket's own path
-   * over HTTP, which the same checks refuse the same way, and which answers
-   * 426 when they pass.
+   * ({@link Connection.ask}).
    *
    * @param path - The socket's path, relative to the mount.
    * @returns The server's refusal; `unreachable` when there is none to
@@ -83,6 +106,7 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
   const send = async (
     path: string,
     init?: { method: string; body: unknown },
+    signal?: AbortSignal,
   ): Promise<Response> => {
     const current = token.current();
     const headers: Record<string, string> =
@@ -94,6 +118,7 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
         headers,
         cache: 'no-store',
         ...(init === undefined ? {} : { body: JSON.stringify(init.body) }),
+        ...(signal === undefined ? {} : { signal }),
       });
     } catch (cause) {
       throw unreachable(`The cockpit at ${mount} cannot be reached.`, cause);
@@ -119,11 +144,11 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
     }
   };
 
-  const request: Connection['request'] = async (path, init) => {
+  const request: Connection['request'] = async (path, init, pause = pauseByATimer) => {
     const first = await attempt(path, init);
     if ('json' in first) return first.json;
     // Nothing of the first was served: a run made again is not run twice.
-    await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_SECONDS * 1000));
+    await pause(RETRY_AFTER_SECONDS * 1000);
     const second = await attempt(path, init);
     if ('json' in second) return second.json;
     throw unreachable(
@@ -131,8 +156,24 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
     );
   };
 
+  const ask: Connection['ask'] = (path, signal) => send(path, undefined, signal);
+
+  const explain: Connection['explain'] = async (path, answer) => {
+    if (answer.status !== UPGRADE_REQUIRED) {
+      const failure = await failureOfAnswer(answer);
+      return 'error' in failure ? failure.error : undefined;
+    }
+    // Without its query: what a page says of itself there is nobody else's to read.
+    const [named] = path.split('?');
+    return unreachable(
+      `The cockpit at ${mount} lets ${named} through but did not open its WebSocket: a proxy between may not pass them.`,
+    );
+  };
+
   return {
     request,
+    ask,
+    explain,
     openSocket: (path) => {
       const url = urlOf(path);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -145,17 +186,11 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
     explainFailedSocket: async (path) => {
       let answer: Response;
       try {
-        answer = await send(path);
+        answer = await ask(path);
       } catch (error) {
         return error as CockpitError;
       }
-      if (answer.status !== UPGRADE_REQUIRED) {
-        const failure = await failureOfAnswer(answer);
-        return 'error' in failure ? failure.error : undefined;
-      }
-      return unreachable(
-        `The cockpit at ${mount} lets ${path} through but did not open its WebSocket: a proxy between may not pass them.`,
-      );
+      return await explain(path, answer);
     },
     onLinkedToken: (listener) => token.onLinked(listener),
   };

@@ -183,7 +183,7 @@ const assignmentTold = (assignment: ChannelAssignment): string =>
 const presenceTold = (presence: ChannelPresence): string =>
   JSON.stringify({ type: 'channel-presence', presence });
 
-describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, sends }) => {
+describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends }) => {
   describe("client.channel, over the channel's WebSocket", () => {
     let client: EitherClient<typeof HOUSE>;
     let stops: (() => void)[];
@@ -227,7 +227,7 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, sends }) => {
       const stopFollow = client.channel.follow('awaitReview', () => {});
 
       expect(FakeWebSocket.created.map((socket) => socket.url)).toEqual([
-        'ws://127.0.0.1:8765/cockpit/follow/channel',
+        follows('ws://127.0.0.1:8765/cockpit/follow/channel'),
       ]);
       expect(FakeWebSocket.last().protocols).toEqual(offers);
       stopOn();
@@ -784,7 +784,7 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, sends }) => {
       const stop = client.channel.followPresence(() => {});
 
       expect(FakeWebSocket.created.map((socket) => socket.url)).toEqual([
-        'ws://127.0.0.1:8765/cockpit/follow/channel',
+        follows('ws://127.0.0.1:8765/cockpit/follow/channel'),
       ]);
       expect(FakeWebSocket.last().protocols).toEqual(offers);
       stops.push(client.channel.followAssignments('check', () => {}));

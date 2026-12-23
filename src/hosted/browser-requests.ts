@@ -25,7 +25,13 @@ import {
   writeAnswer,
 } from '../http/wire-answers.js';
 import { CockpitError, isCockpitError } from '../shared/cockpit-error.js';
-import { CHANNEL_CANCEL_PATH, CHANNEL_RESPOND_PATH, FOLLOW_CHANNEL_PATH } from '../shared/wire.js';
+import {
+  CHANNEL_CANCEL_PATH,
+  CHANNEL_RESPOND_PATH,
+  FOLLOW_CHANNEL_PATH,
+  VIEWER_HEADER,
+} from '../shared/wire.js';
+import { pageMarkOf } from './page-mark.js';
 import type { PageSockets, Upgrade } from './page-sockets.js';
 import { type Judged, UserLookup } from './user-lookup.js';
 
@@ -207,10 +213,10 @@ export class BrowserRequests {
     if (route === undefined) return { status: 404 };
     if (request.method !== route.method) return { status: 405, headers: { allow: route.method } };
     if (route.serve === undefined) {
-      // A page asks so why its socket did not open.
+      // A page asks so why its socket did not open, and whose it is by now.
       return this.#options.sockets.isFull(served.user)
         ? errorAnswer(tooManyPages())
-        : UPGRADE_REQUIRED;
+        : upgradeRequired(pageMarkOf(served.user, request.url ?? ''));
     }
     return await this.#answerToBody(request, served, route.serve);
   }
@@ -329,6 +335,13 @@ function write(request: IncomingMessage, response: ServerResponse, answer: WireA
   }
   response.writeHead(answer.status, closingHeadersOf(answer));
   closeAfter(response, answer.body, request);
+}
+
+/** The answer to a plain request to the socket's path, with whose the page that asks is where it can be told. */
+function upgradeRequired(viewer: string | undefined): WireAnswer {
+  if (viewer === undefined) return UPGRADE_REQUIRED;
+  const { status, headers } = UPGRADE_REQUIRED;
+  return { status, headers: { ...headers, [VIEWER_HEADER]: viewer } };
 }
 
 function refusedHost(): CockpitError<'refused'> {

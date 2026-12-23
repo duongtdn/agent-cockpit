@@ -1,9 +1,10 @@
 import type { ChannelMembers, ChannelTarget, NoChannelMembers } from '../shared/channel.js';
 import type { ChannelShape } from '../shared/channel-shape.js';
 import { CockpitError } from '../shared/cockpit-error.js';
-import { createErrorHandlers } from './app-handlers.js';
+import { createAppHandlers, createErrorHandlers } from './app-handlers.js';
 import { createConnection } from './connection.js';
 import { createChannelFollowing } from './follow-channel.js';
+import { createOwnedPage } from './owned-page.js';
 import { createServerClock } from './server-clock.js';
 import { NO_TOKEN } from './token.js';
 
@@ -39,19 +40,37 @@ export interface HostedCockpitClientOptions<
 /** What the client has whatever its channel's declaration. */
 interface HostedClientCore {
   /**
-   * Tells why the channel's stream could not connect: `no-user` when the
-   * person is signed in to no account of the app's, which then has them sign
-   * in; `refused`, its `cause` `'limit'` when the person has too many pages
-   * open; or `unreachable`. Once per failed attempt: the stream goes on
-   * trying, and follows once it is let in. A connection that drops and
-   * reconnects is not reported. A handler that throws stops neither the
-   * other handlers nor the stream; what it threw goes to the console.
+   * Tells that the page is its user's no more, or why the channel's stream
+   * could not connect. `no-user`: nobody is signed in to the app in this
+   * browser, or somebody else than the user the page first connected as. **The
+   * page is then reloaded**, for whoever is there: it is given nothing and
+   * sends nothing (`respond` and `cancel` reject `no-user`) until its own user
+   * is back; once it met another, for good. `refused`, its `cause` `'limit'`:
+   * the person has too many pages open. `unreachable`: the server cannot be
+   * reached. The last two, and `no-user` while nobody is signed in, are told
+   * once per failed attempt: the stream goes on trying, and follows once it is
+   * let in. A connection that drops and reconnects is not reported. A handler
+   * that throws stops neither the other handlers nor the stream; what it threw
+   * goes to the console.
    *
    * @param event - `'error'`.
    * @param handler - Receives each error.
    * @returns A function that removes the handler.
    */
   on(event: 'error', handler: (error: CockpitError) => void): () => void;
+  /**
+   * Tells that the page follows, at each connection of the channel's stream,
+   * once every follower was given all that it was to be told of the time
+   * before. What opened and settled while the page was not connected is told
+   * by nobody: an app that keeps its work in a store of its own reads it again
+   * here.
+   *
+   * @param event - `'connected'`.
+   * @param handler - Called with nothing; not for the connection there is as
+   * it is added. What it throws goes to the console.
+   * @returns A function that removes the handler.
+   */
+  on(event: 'connected', handler: () => void): () => void;
   /**
    * Gives the time by the server's clock, which every time of the channel's
    * records is by: what an agent's silence is measured against
@@ -82,7 +101,8 @@ export type HostedCockpitClient<C extends ChannelShape | undefined = ChannelShap
 /**
  * Creates the client of a hosted cockpit's page. The browser proves who the
  * person is by the app's own cookie: the client holds no token, and reads
- * nothing of the page's address.
+ * nothing of the page's address. The page is theirs for as long as it is open:
+ * whoever signs in to the browser later, it is given nothing of theirs.
  *
  * @param options - See {@link HostedCockpitClientOptions}.
  * @returns The client.
@@ -103,15 +123,20 @@ export function createHostedCockpitClient<
   }
   const errors = createErrorHandlers();
   const clock = createServerClock();
+  const connected = createAppHandlers<void>();
+  const page = createOwnedPage(connection, { report: errors.report, connected: connected.tell });
   return {
     // By name and value, as the wire takes them: the declaration types them for the app.
     channel: createChannelFollowing(
-      connection,
+      page,
+      page.stream,
       channel,
-      errors.report,
       clock,
     ) as unknown as HostedClientMembersOf<C>,
-    on: errors.on,
+    on: (event: 'error' | 'connected', handler: (error: CockpitError) => void) =>
+      event === 'connected'
+        ? connected.add(() => (handler as () => void)())
+        : errors.on(event, handler),
     serverTime: clock.now,
   };
 }

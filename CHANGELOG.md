@@ -21,7 +21,11 @@ may break.
 - `createHostedCockpitClient({ baseUrl, channel })`, in
   `@duongtdn/agent-cockpit/client`: a hosted cockpit's page. It has the
   `channel` of `createCockpitClient`, `on('error')` and `serverTime()`, holds
-  no token, and tells `no-user` when its person is signed out. Types
+  no token, and tells `no-user` when its person is signed out. A page belongs to
+  the user it first connected as: once its browser is another's, it is given nothing
+  and sends nothing more, and is told `no-user`, on which the app reloads it.
+  `on('connected')` tells each connection, once the followers were told what
+  changed. Types
   `HostedCockpitClient`, `HostedCockpitClientOptions`,
   `HostedClientMembersOf` and `PagePlace`.
 - `claudeCodeSetup({ name, url, key })`, in
