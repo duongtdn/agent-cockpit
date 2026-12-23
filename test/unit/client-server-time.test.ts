@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type CockpitClient, createCockpitClient } from '../../src/client/index.ts';
-import { openPage } from '../support/browser-page.ts';
 import { QUEST } from '../support/channel-client.ts';
+import { CHANNEL_CLIENTS, type EitherClient } from '../support/channel-clients.ts';
 import { FakeWebSocket } from '../support/fake-web-socket.ts';
 
 /**
@@ -19,24 +18,6 @@ const FIRST_DELAY_MS = 500;
 /** How far the page's clock is behind the server's. */
 const BEHIND = 5 * MINUTE;
 
-let client: CockpitClient<typeof QUEST>;
-let stop: () => void;
-
-beforeEach(() => {
-  vi.useFakeTimers({ now: NOW });
-  openPage('http://127.0.0.1:8765/#cockpit=kq3J_x-9Zt0aPbXw2eYc8vRm4nLs6uHd1oQiGfAjK7E');
-  FakeWebSocket.install();
-  client = createCockpitClient({ baseUrl: '/cockpit', channel: QUEST });
-  stop = client.channel.on('say', () => {});
-  FakeWebSocket.last().accept();
-});
-
-afterEach(() => {
-  stop();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
-
 const LISTS = { pending: [], settled: [], assignments: [], assignmentsSettled: [], presence: [] };
 
 /** The first message, telling a time; none for a server that told none. */
@@ -45,9 +26,27 @@ function snapshot(at?: number): string {
   return JSON.stringify({ type: 'channel', epoch: '0123456789ab', ...time, ...LISTS });
 }
 
-const read = (): number => client.serverTime().getTime();
+describe.each(CHANNEL_CLIENTS)("the server's time, by $name", ({ create, page }) => {
+  let client: EitherClient<typeof QUEST>;
+  let stop: () => void;
 
-describe("the server's time", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW });
+    page();
+    FakeWebSocket.install();
+    client = create({ baseUrl: '/cockpit', channel: QUEST });
+    stop = client.channel.on('say', () => {});
+    FakeWebSocket.last().accept();
+  });
+
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const read = (): number => client.serverTime().getTime();
+
   it('is the page’s own before anything was told, then the time told, going on by the page’s clock', async () => {
     expect(read()).toBe(NOW);
 

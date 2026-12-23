@@ -18,6 +18,12 @@ may break.
   `channel` has the members of `cockpit.channel` over `{ user, key }`, and
   `revoke(user)` ends a user's agents and closes their pages. See
   [Hosted cockpit](docs/api.md#hosted-cockpit).
+- `createHostedCockpitClient({ baseUrl, channel })`, in
+  `@duongtdn/agent-cockpit/client`: a hosted cockpit's page. It has the
+  `channel` of `createCockpitClient`, `on('error')` and `serverTime()`, holds
+  no token, and tells `no-user` when its person is signed out. Types
+  `HostedCockpitClient`, `HostedCockpitClientOptions`,
+  `HostedClientMembersOf` and `PagePlace`.
 - Assignments: work the app hands an agent through the channel, and whose
   result the agent returns. `assignment({ description, input, output })`
   declares one beside the notices and the requests

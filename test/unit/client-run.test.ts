@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type CockpitError, createCockpitClient, isCockpitError } from '../../src/client/index.ts';
 import { loadAfresh, openPage } from '../support/browser-page.ts';
+import { CHANNEL_CLIENTS } from '../support/channel-clients.ts';
 import { type Answer, json, startWireServer, type WireServer } from '../support/wire-server.ts';
 
 const token = 'kq3J_x-9Zt0aPbXw2eYc8vRm4nLs6uHd1oQiGfAjK7E';
@@ -188,7 +189,7 @@ describe('run', () => {
   });
 });
 
-describe('createCockpitClient', () => {
+describe.each(CHANNEL_CLIENTS)('$name', ({ create }) => {
   it.each([
     ['no base URL', {}],
     ['a base URL that is no text', { baseUrl: 3 }],
@@ -197,11 +198,11 @@ describe('createCockpitClient', () => {
   ])('throws invalid-options for %s', (_, options) => {
     const error = (() => {
       try {
-        createCockpitClient(options as never);
+        create(options as never);
       } catch (thrown) {
         return thrown;
       }
-      return expect.fail('createCockpitClient returned.');
+      return expect.fail('It returned a client.');
     })();
 
     expect(isCockpitError(error, 'invalid-options')).toBe(true);

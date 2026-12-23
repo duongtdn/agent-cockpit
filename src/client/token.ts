@@ -24,6 +24,9 @@ export interface TokenKeeper {
   onLinked(listener: () => void): () => void;
 }
 
+/** The keeper of a page that has no token, and takes none of a link: the app's cookie says who it is. */
+export const NO_TOKEN: TokenKeeper = { current: () => undefined, onLinked: () => () => {} };
+
 /**
  * The token this page knows: the one its link carried, or the last one read
  * from the storage. It is the page's, not a caller's: the first caller takes

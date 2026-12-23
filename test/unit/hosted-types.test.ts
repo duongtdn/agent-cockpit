@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { assignment, type ChannelShape, defineChannel, request } from '../../src/channel/index.ts';
-import type { CockpitClient } from '../../src/client/index.ts';
+import type { CockpitClient, HostedCockpitClient } from '../../src/client/index.ts';
 import {
   createHostedCockpit,
   type HostedCockpit,
@@ -32,7 +32,12 @@ describe('a handler written for one cockpit', () => {
     const ofWork = (work: ChannelAssignment): void => void seen.push(work.target?.key);
     const ofPresence = (presence: ChannelPresence): void => void seen.push(presence.target?.key);
     const helpers = {
-      wired(local: Cockpit<Quest>, hosted: HostedCockpit<Quest>, page: CockpitClient<Quest>) {
+      wired(
+        local: Cockpit<Quest>,
+        hosted: HostedCockpit<Quest>,
+        page: CockpitClient<Quest>,
+        hostedPage: HostedCockpitClient<Quest>,
+      ) {
         for (const { channel } of [local, page]) {
           channel.on('say', ofCall);
           channel.follow('ask', ofRequest, ofSettled);
@@ -43,6 +48,10 @@ describe('a handler written for one cockpit', () => {
         hosted.channel.follow('ask', ofRequest, ofSettled);
         hosted.channel.followAssignments('check', ofWork);
         hosted.channel.followPresence(ofPresence);
+        hostedPage.channel.on('say', ofCall);
+        hostedPage.channel.follow('ask', ofRequest, ofSettled);
+        hostedPage.channel.followAssignments('check', ofWork);
+        hostedPage.channel.followPresence(ofPresence);
       },
     };
 
@@ -86,9 +95,25 @@ describe('a declaration of one request and one assignment', () => {
           ofText(input.code);
         });
       },
+      page({ channel }: HostedCockpitClient<typeof ONE>) {
+        // @ts-expect-error: no request of the declaration's
+        channel.follow('nope', () => {});
+        // @ts-expect-error: an assignment is no request
+        channel.follow('check', () => {});
+        channel.follow('ask', ({ message, input }) => {
+          expectTypeOf(message).toEqualTypeOf<'ask'>();
+          ofText(input.question);
+        });
+        // @ts-expect-error: no assignment of the declaration's
+        channel.followAssignments('nope', () => {});
+        channel.followAssignments('check', ({ message, input }) => {
+          expectTypeOf(message).toEqualTypeOf<'check'>();
+          ofText(input.code);
+        });
+      },
     };
 
-    expect(Object.keys(helpers)).toHaveLength(1);
+    expect(Object.keys(helpers)).toHaveLength(2);
   });
 });
 
@@ -151,6 +176,72 @@ describe('the target of a record', () => {
     };
 
     expect(Object.keys(helpers)).toHaveLength(1);
+  });
+});
+
+describe('the client of a hosted cockpit’s page', () => {
+  it('has records of a key alone, always there, and no way to assign or to reach a session', () => {
+    const helpers = {
+      records({ channel }: HostedCockpitClient<Quest>) {
+        channel.on('say', ({ target }) => ofText(target.key));
+        channel.follow(
+          'ask',
+          // @ts-expect-error: a page is told no user
+          ({ target }) => [ofText(target.key), target.user],
+          ({ target }) => ofText(target.key),
+        );
+        channel.followAssignments('check', ({ target }) => ofText(target.key));
+        channel.followPresence(({ target }) => ofText(target.key));
+      },
+      members(client: HostedCockpitClient<Quest>) {
+        // @ts-expect-error: the app's server assigns
+        client.channel.assign;
+        // @ts-expect-error: the app's server reads a presence; a page follows it
+        client.channel.presence;
+        // @ts-expect-error: no session
+        client.run;
+        // @ts-expect-error: no session
+        client.send;
+        // @ts-expect-error: no session
+        client.asks;
+        // @ts-expect-error: no session
+        client.sessions;
+        expectTypeOf(client.serverTime()).toEqualTypeOf<Date>();
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(2);
+  });
+
+  it('is a bare one whatever its declaration, naming no message; helpers generic over it compile', () => {
+    const helpers = {
+      bare(
+        quest: HostedCockpitClient<Quest>,
+        house: HostedCockpitClient<House>,
+        none: HostedCockpitClient<undefined>,
+      ) {
+        const taken: readonly HostedCockpitClient[] = [quest, house, none];
+        return taken;
+      },
+      names(client: HostedCockpitClient) {
+        // @ts-expect-error: a bare client knows no message
+        client.channel.on('say', () => {});
+      },
+      ofMessage<M extends 'say' | 'ask'>(client: HostedCockpitClient<Quest>, message: M) {
+        client.channel.on(message, (call) => {
+          const named: M = call.message;
+          return named;
+        });
+      },
+      ofDeclaration<C extends ChannelShape>(
+        client: HostedCockpitClient<C>,
+        name: Extract<keyof C, string>,
+      ) {
+        client.channel.on(name, () => {});
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(4);
   });
 });
 

@@ -36,7 +36,7 @@ import {
   type SendRequest,
   type SessionsResponse,
 } from '../shared/wire.js';
-import { callEach } from './app-handlers.js';
+import { createErrorHandlers } from './app-handlers.js';
 import { createConnection } from './connection.js';
 import { type ClientActivity, createClientActivity } from './follow-activity.js';
 import { createAsksFollowing } from './follow-asks.js';
@@ -344,8 +344,8 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
   channel,
 }: CockpitClientOptions<C>): CockpitClient<C> {
   const connection = createConnection(baseUrl, takeTokenFromLink());
-  const errorHandlers = new Set<(error: CockpitError) => void>();
-  const report = (error: CockpitError): void => callEach(errorHandlers, error);
+  const errors = createErrorHandlers();
+  const { report } = errors;
   const clock = createServerClock();
   const asks = createAsksFollowing(connection, report);
   const channelFollowing = createChannelFollowing(connection, channel, report, clock);
@@ -390,14 +390,7 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
     },
     channel: channelFollowing as unknown as ChannelMembersOf<C>,
     activity,
-    on: (_event, handler) => {
-      // A handler given twice is two subscriptions, each removed by its own function.
-      const subscription = (error: CockpitError): void => handler(error);
-      errorHandlers.add(subscription);
-      return () => {
-        errorHandlers.delete(subscription);
-      };
-    },
+    on: errors.on,
     serverTime: clock.now,
   };
 }

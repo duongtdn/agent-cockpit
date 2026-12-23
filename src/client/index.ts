@@ -69,3 +69,10 @@ export type {
 export { cockpitHeaders } from './cockpit-headers.js';
 export type { CockpitClient, CockpitClientOptions } from './create-cockpit-client.js';
 export { createCockpitClient } from './create-cockpit-client.js';
+export type {
+  HostedClientMembersOf,
+  HostedCockpitClient,
+  HostedCockpitClientOptions,
+  PagePlace,
+} from './create-hosted-cockpit-client.js';
+export { createHostedCockpitClient } from './create-hosted-cockpit-client.js';
