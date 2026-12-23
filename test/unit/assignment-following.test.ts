@@ -644,6 +644,21 @@ describe('its part of the first message', () => {
       expect(remembered()).toEqual(['other', ...ids]);
     });
 
+    it('tells one owner’s alone, over all its connections, oldest first; for none, everybody’s', () => {
+      returnedBy('u1/a', 'a-1');
+      returnedBy('u2/a', 'b-1');
+      returnedBy('u1/b', 'a-2');
+      returnedBy('u2/a', 'b-2');
+      returnedBy('u1/a', 'a-3');
+
+      const of = (owner?: string) =>
+        following.snapshot(owner).assignmentsSettled.map(({ id }) => id);
+      expect(of('u1')).toEqual(['a-1', 'a-2', 'a-3']);
+      expect(of('u2')).toEqual(['b-1', 'b-2']);
+      expect(of('u3')).toEqual([]);
+      expect(of()).toEqual(['a-1', 'b-1', 'a-2', 'b-2', 'a-3']);
+    });
+
     it('remembers 1 MiB of results of each, and past 64 MiB in all drops the oldest of who holds most', () => {
       returnedBy('small/a', 'small', 100);
       for (const id of ['big-1', 'big-2', 'big-3']) returnedBy('big/a', id, 505);

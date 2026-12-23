@@ -524,3 +524,62 @@ describe('cancelling what is not open', () => {
     );
   });
 });
+
+describe('cancelling for an owner', () => {
+  const owners = { ann: 'ann/a', bob: 'bob/a' } as const;
+
+  /** One taken and two in line of Ann's; one taken of Bob's. */
+  async function owned() {
+    const served = await serveLoop({
+      authenticate: (token) => token,
+      ownerOf: (connection) => connection.split('/')[0] as string,
+    });
+    const taken = await holdAssignment(served, 1, { token: owners.ann });
+    await holdAssignment(served, 1, { token: owners.bob });
+    const queued = await queueCheck(served, 'b', owners.ann);
+    const behind = await queueCheck(served, 'c', owners.ann);
+    return { served, taken, queued, behind };
+  }
+
+  it.each<{ what: string; of: (made: Awaited<ReturnType<typeof owned>>) => string }>([
+    { what: 'taken', of: ({ taken }) => taken.id },
+    { what: 'in line', of: ({ queued }) => queued.id },
+    {
+      what: 'settled',
+      of: ({ served, queued }) => {
+        served.server.cancel(queued.id);
+        return queued.id;
+      },
+    },
+  ])(
+    'refuses another owner’s as an id never given, nothing told and the line as it was: $what',
+    async ({ of }) => {
+      const made = await owned();
+      const { served } = made;
+      const id = of(made);
+      const told = served.told.length;
+      const open = served.server.assignments();
+
+      expect(served.server.cancel(id, 'bob')).toEqual({ refused: 'unknown-id' });
+
+      expect(served.told).toHaveLength(told);
+      expect(served.server.assignments()).toEqual(open);
+    },
+  );
+
+  it('does as today for the owner’s own: in line, taken, and settled before', async () => {
+    const { served, taken, queued, behind } = await owned();
+
+    expect(served.server.cancel(queued.id, 'ann')).toMatchObject({
+      cancelled: { id: queued.id, state: 'cancelled' },
+    });
+    expect(served.told.at(-1)).toEqual(['assignmentQueued', { ...behind, place: 1 }]);
+    expect(served.server.cancel(taken.id, 'ann')).toMatchObject({
+      cancelled: { id: taken.id, state: 'cancelled' },
+    });
+    expect(served.server.cancel(taken.id, 'ann')).toEqual({
+      refused: 'already-settled',
+      state: 'cancelled',
+    });
+  });
+});

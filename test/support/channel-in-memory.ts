@@ -121,7 +121,9 @@ class RecordedResponse extends EventEmitter {
   flushHeaders(): void {}
 
   write(chunk: string): boolean {
-    if (this.headers['content-type']?.startsWith('text/plain') === true) this.body = chunk;
+    const type = this.headers['content-type'];
+    if (type?.startsWith('text/plain') === true) this.body = chunk;
+    if (type?.startsWith('application/json') === true) this.body = jsonOrText(chunk);
     for (const line of chunk.split('\n')) {
       if (!line.startsWith('data: ')) continue;
       const message: unknown = JSON.parse(line.slice('data: '.length));
@@ -216,9 +218,12 @@ export function sendInMemory(
     ...(token === null ? {} : { authorization: `Bearer ${token}` }),
     'content-type': 'application/json',
     ...(given.sessionId === undefined ? {} : { 'mcp-session-id': given.sessionId }),
-    ...(given.declaredLength === undefined
-      ? {}
-      : { 'content-length': String(given.declaredLength) }),
+    // As every client does: a body is announced, by its length or as chunks.
+    ...(given.declaredLength !== undefined
+      ? { 'content-length': String(given.declaredLength) }
+      : text === '' && given.openBody === undefined
+        ? {}
+        : { 'transfer-encoding': 'chunked' }),
     ...definedOf(given.headers),
   });
   const response = new RecordedResponse(given.onEvent ?? (() => {}));

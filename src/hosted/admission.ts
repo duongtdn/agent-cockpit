@@ -2,9 +2,10 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Caller, RefusedCaller, ServedCaller } from '../channel-server/index.js';
 import { isSessionKey } from '../shared/session.js';
-import { type AgentSession, type HostedTarget, isUserId } from './places.js';
+import type { AgentSession, HostedTarget } from './places.js';
+import { type Judged, UserLookup } from './user-lookup.js';
 
-/** How long the app's `authenticate` may take. */
+/** How long another lookup of the same token is waited for. */
 const LOOKUP_MS = 10_000;
 
 const UNJUDGED =
@@ -31,13 +32,6 @@ export interface AdmissionOptions {
   /** Ends a session whose token is its user's no more. */
   readonly end: (session: AgentSession) => void;
 }
-
-/** What the app said of a token. */
-type Judged =
-  | { readonly is: 'user'; readonly user: string }
-  | { readonly is: 'nobody' }
-  /** The app's function failed: whose the token is, is not known. */
-  | { readonly is: 'failed'; readonly cause: unknown };
 
 /** A token some held call was opened with. */
 interface HeldToken {
@@ -91,8 +85,6 @@ interface Lookup {
   readonly mark: string;
   /** Fulfilled once it ended, and the request it let in was read. */
   readonly over: Promise<unknown>;
-  /** The users revoked since it began: it lets in none of them. */
-  readonly revoked: Set<string>;
 }
 
 /**
@@ -109,8 +101,7 @@ export class Admission {
   /** By the token's mark: never by the token. */
   readonly #tokens = new Map<string, HeldToken>();
   readonly #lookups = new Set<Lookup>();
-  /** What cuts each wait short. */
-  readonly #waits = new Set<() => void>();
+  readonly #userLookup = new UserLookup('authenticate');
   #closed = false;
 
   /** @param options - See {@link AdmissionOptions}. */
@@ -162,8 +153,8 @@ export class Admission {
     const arrival = this.#arrivals.get(request) as Arrival;
     const mark = this.#markOf(token);
     const judged = await this.#lookUp(token, mark, arrival);
-    if (this.#closed) return { refused: 503 };
-    if (judged.is === 'nobody') return { refused: 401 };
+    if (this.#closed || judged.is === 'closed') return { refused: 503 };
+    if (judged.is === 'nobody' || judged.is === 'revoked') return { refused: 401 };
     if (judged.is === 'failed') {
       this.#options.reportFailure(judged.cause);
       const mayCancel = this.#mayCancel(mark, request, arrival);
@@ -208,13 +199,13 @@ export class Admission {
     for (const arrival of this.#arrivals.values()) {
       if (arrival.user === user) arrival.revoked = true;
     }
-    for (const { revoked } of this.#lookups) revoked.add(user);
+    this.#userLookup.revoke(user);
   }
 
   /** Ends every wait: a request still looked up is refused, nobody told. */
   close(): void {
     this.#closed = true;
-    for (const cut of [...this.#waits]) cut();
+    this.#userLookup.close();
   }
 
   /** The caller the runtime serves, with what tells it its client. */
@@ -225,7 +216,7 @@ export class Admission {
       valid: () => !arrival.revoked,
       stands: async () => {
         const judged = await this.#lookUp(token, mark);
-        if (this.#closed) return true;
+        if (this.#closed || judged.is === 'closed') return true;
         if (judged.is === 'failed') throw judged.cause;
         if (judged.is === 'user' && judged.user === user) return true;
         // Not left to the runtime alone: the session's id goes with its connection.
@@ -306,8 +297,15 @@ export class Admission {
 
   /** Asks the app whose a token is, and notes a failure while a call opened with it is held. */
   async #lookUp(token: string, mark: string, arrival?: Arrival): Promise<Judged> {
-    const asked = this.#ask(token);
-    const lookup: Lookup = { mark, over: asked.then(() => arrival?.over), revoked: new Set() };
+    const { authenticate } = this.#options;
+    const asked = this.#userLookup.ask(
+      () => authenticate(token),
+      (user) => {
+        // In the step that ends the lookup: a revocation right after it finds the request.
+        if (arrival !== undefined) arrival.user = user;
+      },
+    );
+    const lookup: Lookup = { mark, over: asked.then(() => arrival?.over) };
     this.#lookups.add(lookup);
     const judged = await asked;
     this.#lookups.delete(lookup);
@@ -315,31 +313,7 @@ export class Admission {
       const held = this.#tokens.get(mark);
       if (held !== undefined) held.failed = { at: Date.now(), cause: judged.cause };
     }
-    if (judged.is === 'user' && lookup.revoked.has(judged.user)) return { is: 'nobody' };
-    // In the step that ends the lookup: a revocation right after it finds the request.
-    if (judged.is === 'user' && arrival !== undefined) arrival.user = judged.user;
     return judged;
-  }
-
-  async #ask(token: string): Promise<Judged> {
-    try {
-      const { authenticate } = this.#options;
-      const user = await this.#within(
-        LOOKUP_MS,
-        // In a function of its own: what it throws at once is a failure as any other.
-        (async () => authenticate(token))(),
-        () => {
-          throw new Error('The function authenticate gave no answer in 10 seconds.');
-        },
-      );
-      if (user === undefined || user === null) return { is: 'nobody' };
-      if (isUserId(user)) return { is: 'user', user };
-      throw new TypeError(
-        "The function authenticate gave neither a user's id, a text of 1 to 256 characters, nor nothing.",
-      );
-    } catch (cause) {
-      return { is: 'failed', cause };
-    }
   }
 
   /** What a token's lookups failed with last since a time, once those under way are over. */
@@ -347,31 +321,10 @@ export class Admission {
     const underWay = [...this.#lookups].filter((lookup) => lookup.mark === mark);
     if (underWay.length > 0) {
       const over = Promise.all(underWay.map((lookup) => lookup.over));
-      await this.#within<unknown>(LOOKUP_MS, over, () => undefined);
+      await this.#userLookup.within<unknown>(LOOKUP_MS, over, () => undefined);
     }
     const failed = this.#tokens.get(mark)?.failed;
     return failed !== undefined && failed.at >= time ? failed : undefined;
-  }
-
-  /** Waits for a promise so long and no longer, nor once closed: `late` then stands in for it. */
-  #within<T>(ms: number, promise: Promise<T>, late: () => T): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      const end = (): void => {
-        clearTimeout(timer);
-        this.#waits.delete(cut);
-      };
-      const cut = (): void => {
-        end();
-        try {
-          resolve(late());
-        } catch (cause) {
-          reject(cause);
-        }
-      };
-      const timer = setTimeout(cut, ms);
-      this.#waits.add(cut);
-      promise.finally(end).then(resolve, reject);
-    });
   }
 
   /** What stands for a token in memory: nobody reads the token from it, nor from two of them that one is the other's. */

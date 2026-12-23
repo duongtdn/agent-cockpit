@@ -91,8 +91,13 @@ export interface ChannelFollowing {
     onCall: (call: ChannelCall) => void,
     onSettled: (settled: ChannelSettled) => void,
   ): () => void;
-  /** The requests pending, in the order they opened, and those settled, oldest first. */
-  snapshot(): {
+  /**
+   * Tells where the requests stand.
+   *
+   * @param owner - Whose settlements alone, as `ownerOf` gives it; everybody's without it.
+   * @returns Everybody's requests pending, in the order they opened, and those settled, oldest first.
+   */
+  snapshot(owner?: string): {
     readonly pending: readonly ChannelRequest[];
     readonly settled: readonly ChannelSettled[];
   };
@@ -206,7 +211,7 @@ export function createChannelFollowing({
         for (const stop of stops) stop();
       };
     },
-    snapshot: () => ({ pending: pendingNow(), settled: settlements.all() }),
+    snapshot: (owner) => ({ pending: pendingNow(), settled: settlements.all(owner) }),
     forget: (owner) => settlements.forget(owner),
     forgetBefore: (time) => settlements.forgetBefore(time),
   };

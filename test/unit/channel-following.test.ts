@@ -80,4 +80,18 @@ describe('the settled requests of several owners', () => {
     following.forget('u1');
     expect(remembered()).toEqual(['new-2']);
   });
+
+  it('are told for one owner alone, over all its connections, oldest first; for none, everybody’s', () => {
+    settled('a-1', 'u1/a');
+    settled('b-1', 'u2/a');
+    settled('a-2', 'u1/b');
+    settled('b-2', 'u2/a');
+    settled('a-3', 'u1/a');
+
+    const of = (owner?: string) => following.snapshot(owner).settled.map(({ id }) => id);
+    expect(of('u1')).toEqual(['a-1', 'a-2', 'a-3']);
+    expect(of('u2')).toEqual(['b-1', 'b-2']);
+    expect(of('u3')).toEqual([]);
+    expect(of()).toEqual(['a-1', 'b-1', 'a-2', 'b-2', 'a-3']);
+  });
 });

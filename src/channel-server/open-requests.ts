@@ -111,6 +111,8 @@ export class OpenRequests {
    *
    * @param id - The request's id.
    * @param output - The answer, unchecked.
+   * @param owner - Who answers, where connections have owners: a request
+   * of another owner's is an id never opened. Anybody's without it.
    * @returns A promise fulfilled once the answer is written.
    * @throws `CockpitError`, checked in this order: `already-settled` with
    * `by` for a request settled before (or found with its connection gone,
@@ -123,16 +125,16 @@ export class OpenRequests {
    * agent is there no more, `already-settled`.
    * @throws {@link ChannelClosedError} once closed, before any check.
    */
-  async respond(id: string, output: unknown): Promise<void> {
-    const { output: schema } = this.#answerable(id);
+  async respond(id: string, output: unknown, owner?: string): Promise<void> {
+    const { output: schema } = this.#answerable(id, owner);
     const parsed = await schema.safeParseAsync(output);
     if (!parsed.success) throw invalidAnswer(id, issuesOf(parsed.error.issues));
     const text = jsonText(id, parsed.data);
     if (this.#options.held.remote) {
-      const standing = await this.#answerable(id).held.ask();
+      const standing = await this.#answerable(id, owner).held.ask();
       if (standing.is === 'unjudged') throw unjudged(id, standing.cause);
     }
-    const open = this.#answerable(id);
+    const open = this.#answerable(id, owner);
     if (open.held.gone) {
       this.#letGo(open);
       throw alreadySettled(id, 'cancelled');
@@ -204,20 +206,25 @@ export class OpenRequests {
     this.#open.clear();
   }
 
-  /** The open request of an id an answer may be given to, or the refusal of that answer. */
-  #answerable(id: string): Open {
+  /** The open request of an id an answer of an owner's may be given to, or the refusal of that answer. */
+  #answerable(id: string, owner: string | undefined): Open {
     if (this.#options.held.closed) {
       throw new ChannelClosedError(`the answer to the request ${id}`);
     }
-    const by = this.#settled.of(id);
+    const by = this.#settled.of(id, owner);
     if (by !== undefined) throw alreadySettled(id, by);
     const open = this.#open.get(id);
-    if (open === undefined) {
+    if (open === undefined || !this.#isOf(open, owner)) {
       throw new CockpitError('unknown-id', `No channel request has the id ${JSON.stringify(id)}.`, {
         id,
       });
     }
     return open;
+  }
+
+  /** Whether a request is an owner's; anybody's is, where none is named. */
+  #isOf({ call }: Open, owner: string | undefined): boolean {
+    return owner === undefined || this.#options.ownerOf?.(call.connection) === owner;
   }
 
   /** Settles an open request `cancelled` with nothing written, and tells it. */

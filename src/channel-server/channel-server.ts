@@ -162,6 +162,8 @@ export interface ChannelServer {
    *
    * @param id - The request's id, the one its call record carries.
    * @param output - The answer, checked against the request's output schema.
+   * @param owner - Who answers, as `ownerOf` names them: a request of
+   * another owner's is refused `unknown-id`. Anybody's without it.
    * @returns A promise fulfilled once the answer is written to the agent.
    * @throws `CockpitError` `already-settled`, `unknown-id` or
    * `invalid-answer`, checked in this order; what the output check throws;
@@ -169,7 +171,7 @@ export interface ChannelServer {
    * tell whether the agent's token stands, the request still open;
    * `ChannelClosedError` once closed.
    */
-  respond(id: string, output: unknown): Promise<void>;
+  respond(id: string, output: unknown, owner?: string): Promise<void>;
   /**
    * Holds a request this runtime never opened, pending in an earlier
    * process of the app, as settled `lost`: an answer to its id is refused
@@ -202,11 +204,13 @@ export interface ChannelServer {
    * next call.
    *
    * @param id - The assignment's id.
+   * @param owner - Who cancels, as `ownerOf` names them: an assignment of
+   * another owner's is `unknown-id`. Anybody's without it.
    * @returns The assignment, `cancelled`; or `already-settled` with its
    * `state`; or `unknown-id`.
    * @throws `ChannelClosedError` once closed.
    */
-  cancel(id: string): CancelOutcome;
+  cancel(id: string, owner?: string): CancelOutcome;
   /**
    * Reads a connection's place in the assignment loop.
    *
@@ -351,11 +355,11 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   });
   return {
     handle: (request, response) => endpoint.handle(request, response),
-    respond: (id, output) => requests.respond(id, output),
+    respond: (id, output, owner) => requests.respond(id, output, owner),
     lost: (id) => requests.lost(id),
     pending: () => requests.pending(),
     assign: (connection, message, input) => assignments.assign(connection, message, input),
-    cancel: (id) => assignments.cancel(id),
+    cancel: (id, owner) => assignments.cancel(id, owner),
     presence: (connection) => assignments.presence(connection),
     assignments: () => assignments.assignments(),
     closeConnection: (connection) => assignments.closeConnection(connection),

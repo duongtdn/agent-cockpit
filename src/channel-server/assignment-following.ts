@@ -60,14 +60,15 @@ export interface AssignmentFollowing {
   /**
    * Gives its part of the first message of the wire.
    *
+   * @param owner - Whose settlements alone, as `ownerOf` gives it;
+   * everybody's without it. What is open and present is everybody's.
    * @returns This following's epoch, the time, the open assignments in the
    * runtime's order, the settlements remembered oldest first, and the
    * presence of each agent in the loop.
    */
-  snapshot(): Pick<
-    ChannelMessage,
-    'epoch' | 'at' | 'assignments' | 'assignmentsSettled' | 'presence'
-  >;
+  snapshot(
+    owner?: string,
+  ): Pick<ChannelMessage, 'epoch' | 'at' | 'assignments' | 'assignmentsSettled' | 'presence'>;
   /**
    * Watches every record and every presence the followers are told,
    * whatever the message, in the same order: the wire's.
@@ -300,12 +301,12 @@ export function createAssignmentFollowing({
     followPresence(handler) {
       return follow(presenceFollowers, { handler, stopped: false }, [...presences.values()]);
     },
-    snapshot() {
+    snapshot(owner) {
       return {
         epoch,
         at: clock().toISOString(),
         assignments: openNow(),
-        assignmentsSettled: settled.all(),
+        assignmentsSettled: settled.all(owner),
         presence: [...presences.values()],
       };
     },

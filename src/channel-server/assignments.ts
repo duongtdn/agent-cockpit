@@ -269,21 +269,26 @@ export class Assignments {
    * next call.
    *
    * @param id - The assignment's id.
+   * @param owner - Who cancels, where connections have owners: an
+   * assignment of another owner's is an id never known. Anybody's without it.
    * @returns The assignment, `cancelled`; or `already-settled` with its
    * state, for one settled before; or `unknown-id`.
    * @throws {@link ChannelClosedError} once closed.
    */
-  cancel(id: string): CancelOutcome {
+  cancel(id: string, owner?: string): CancelOutcome {
     if (this.#options.held.closed) {
       throw new ChannelClosedError(`the assignment ${id} was cancelled`);
     }
     return this.step((): CancelOutcome => {
       const loop = this.#open.get(id);
       if (loop === undefined) {
-        const state = this.#settled.of(id)?.state;
+        const state = this.#settled.of(id, owner)?.state;
         return state === undefined
           ? { refused: 'unknown-id' }
           : { refused: 'already-settled', state };
+      }
+      if (owner !== undefined && this.#options.ownerOf?.(loop.connection) !== owner) {
+        return { refused: 'unknown-id' };
       }
       const held = loop.held;
       if (held?.record.id !== id) {

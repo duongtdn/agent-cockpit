@@ -87,15 +87,26 @@ export class RecentSettlements<How> {
    * Tells how something ended.
    *
    * @param id - Its id.
-   * @returns How it ended; nothing for an id never settled, or forgotten.
+   * @param owner - Whose alone; anybody's without it.
+   * @returns How it ended; nothing for an id never settled, forgotten, or another owner's.
    */
-  of(id: string): How | undefined {
-    return this.#settled.get(id)?.how;
+  of(id: string, owner?: string): How | undefined {
+    const entry = this.#settled.get(id);
+    return owner === undefined || entry?.owner === owner ? entry?.how : undefined;
   }
 
-  /** How each one remembered ended, oldest first. */
-  all(): How[] {
-    return [...this.#settled.values()].map(({ how }) => how);
+  /**
+   * Tells how each one remembered ended, oldest first.
+   *
+   * @param owner - Whose alone; everybody's without it.
+   */
+  all(owner?: string): How[] {
+    // An owner's are found by their ids: not looked for among everybody's.
+    const ids = owner === undefined ? this.#settled.keys() : (this.#owners.get(owner)?.ids ?? []);
+    return [...ids].flatMap((id) => {
+      const entry = this.#settled.get(id);
+      return entry === undefined ? [] : [entry.how];
+    });
   }
 
   /**

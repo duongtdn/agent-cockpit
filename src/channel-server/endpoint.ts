@@ -22,6 +22,7 @@ import {
 } from './json-rpc.js';
 import type { OpenRequests, Schema } from './open-requests.js';
 import type { ChannelCall, ChannelLoopCall, ChannelRefusal, ChannelSinks } from './records.js';
+import { closeAfter } from './refused-body.js';
 import { misfitError, type ToolResult, textResult, toolError } from './tool-results.js';
 
 /** The protocol versions the runtime speaks, oldest first: the ones the tested agents ask for. */
@@ -35,9 +36,6 @@ const MAX_CANCELLATION_BYTES = 8 * 1024;
 
 /** How long such a body may take where bodies have no limits of their own. */
 const CANCELLATION_WITHIN_MS = 30_000;
-
-/** How long a client still sending the body it was refused has to read the answer, its connection open. */
-const READ_REFUSAL_MS = 1000;
 
 /** The loop's own arguments, checked as a message's input is: the id a result or a failure names, a failure's reason. */
 const ASSIGNMENT_ID = z.string();
@@ -602,19 +600,8 @@ function refuse(
     ...allowedAt(refused),
     ...(text === undefined ? {} : { 'content-type': 'text/plain; charset=utf-8' }),
   });
-  // Read whole, or its client gone: there is nothing to leave open.
-  if (cut === undefined || cut.readableEnded || cut.destroyed) {
-    response.end(text);
-    return undefined;
-  }
-  if (text === undefined) response.flushHeaders();
-  else response.write(text);
-  const closing = setTimeout(() => {
-    response.end();
-    cut.destroy();
-  }, READ_REFUSAL_MS);
-  // The client left first.
-  response.once('close', () => clearTimeout(closing));
+  if (cut === undefined) response.end(text);
+  else closeAfter(response, text, cut);
   return undefined;
 }
 

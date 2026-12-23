@@ -134,7 +134,7 @@ describe('a request whose body the app read before it reached the handler', () =
     expect(answer.headers.connection).toBe('close');
     expect(world.errors).toMatchObject([{ code: 'internal-failure', where: 'agent-endpoint' }]);
     expect(world.errors[0]?.message).toBe(
-      "The body of an agent's request was read before it reached the handler: mount the handler ahead of any body parser.",
+      "The body of a request was read before it reached the cockpit: mount the cockpit's handlers ahead of any body parser.",
     );
     expect(world.sessionIds).toEqual([]);
   });

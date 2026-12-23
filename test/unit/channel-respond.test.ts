@@ -23,8 +23,16 @@ import {
   toolCall,
 } from '../support/channel-client.ts';
 import { callInMemory } from '../support/channel-in-memory.ts';
+import {
+  answerTo,
+  isHeld,
+  type RemoteChannel,
+  remoteChannel,
+  settle,
+  useRemoteChannels,
+} from '../support/channel-remote.ts';
 import { eventually } from '../support/eventually.ts';
-import { HOSTED } from '../support/hosted-numbers.ts';
+import { HOSTED, REMOTE } from '../support/hosted-numbers.ts';
 
 /**
  * Answering a request, `respond`, checked in order and written in one
@@ -503,5 +511,78 @@ describe('an answer to a connection that went before Node told its close', () =>
     expect(settled).toEqual([expect.objectContaining({ id: call.id, by: 'cancelled' })]);
     expect(written).toEqual([]);
     expect(requests.pending()).toEqual([]);
+  });
+});
+
+describe('answering a request for an owner', () => {
+  useRemoteChannels();
+
+  /** How many times the output schema was asked. */
+  let checked: number;
+
+  /** Two owners' agents across a network, each with a request open. */
+  async function owned() {
+    checked = 0;
+    const world = remoteChannel({
+      declaration: defineChannel({
+        ask: request({
+          description: 'Ask.',
+          input: z.object({ question: z.string() }),
+          output: z.object({ answer: z.string() }).refine(() => {
+            checked += 1;
+            return true;
+          }),
+        }),
+      }),
+      ownerOf: (connection) => connection.split('/')[0] as string,
+      remote: REMOTE,
+    });
+    const ann = world.agent('ann/a');
+    const bob = world.agent('bob/a');
+    const [hers, his] = [await ann.ask(), await bob.ask()];
+    const [ofAnn = '', ofBob = ''] = idsOf(world);
+    return { world, ann, hers, his, ofAnn, ofBob };
+  }
+
+  const idsOf = (world: RemoteChannel) =>
+    world.told.flatMap(([sink, record]) =>
+      sink === 'requestOpened' ? [(record as ChannelCall).id] : [],
+    );
+
+  /** The refusal of an id, whole but for the id itself. */
+  async function refusedFor(world: RemoteChannel, id: string, owner: string) {
+    const error = await refusal(world.server.respond(id, { answer: 'x' }, owner), 'unknown-id');
+    expect(error.id).toBe(id);
+    return JSON.stringify(error).replaceAll(id, '<id>');
+  }
+
+  it('refuses another owner’s as an id never known, open or settled, before its schema or its agent is asked, and leaves it as it was', async () => {
+    const { world, ann, hers, ofAnn } = await owned();
+    const pinged = ann.pinged.length;
+    const never = await refusedFor(world, 'never', 'bob');
+
+    expect(await refusedFor(world, ofAnn, 'bob')).toBe(never);
+    expect(checked).toBe(0);
+    expect(ann.pinged).toHaveLength(pinged);
+    expect(isHeld(hers)).toBe(true);
+    expect(world.server.pending().map(({ id }) => id)).toContain(ofAnn);
+
+    await world.server.respond(ofAnn, { answer: 'Hers.' }, 'ann');
+    await settle();
+    checked = 0;
+    expect(await refusedFor(world, ofAnn, 'bob')).toBe(never);
+    expect(checked).toBe(0);
+    await refusal(world.server.respond(ofAnn, { answer: 'x' }, 'ann'), 'already-settled');
+  });
+
+  it('answers the owner’s own, and anyone’s when none is named', async () => {
+    const { world, hers, his, ofAnn, ofBob } = await owned();
+
+    await world.server.respond(ofAnn, { answer: 'For its owner.' }, 'ann');
+    await world.server.respond(ofBob, { answer: 'For the app.' });
+    await settle();
+
+    expect(answerTo(hers)).toMatchObject(textResult('{"answer":"For its owner."}'));
+    expect(answerTo(his)).toMatchObject(textResult('{"answer":"For the app."}'));
   });
 });
