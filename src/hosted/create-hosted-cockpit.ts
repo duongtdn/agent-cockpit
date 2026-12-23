@@ -138,6 +138,8 @@ export function createHostedCockpit<const C extends ChannelShape>(
   const places = new Places({
     presence: (connection) => runtime.presence(connection),
     closeConnection: (connection) => runtime.closeConnection(connection),
+    marksOf: (connection) => runtime.marksOf(connection),
+    succeed: (from, to, how) => runtime.succeed(from, to, how),
   });
   const admission = new Admission({
     authenticate: checked.authenticate,
@@ -176,6 +178,7 @@ export function createHostedCockpit<const C extends ChannelShape>(
     body: { maxBytes: checked.callBytes, withinMs: BODY_WITHIN_MS },
     remote: { ...REMOTE, instructions: INSTRUCTIONS },
     ownerOf,
+    gate: (call) => places.admit(call),
     callRefOf,
   });
 

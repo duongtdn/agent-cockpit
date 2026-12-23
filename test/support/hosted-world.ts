@@ -404,3 +404,13 @@ function assignmentLine(assignment: ChannelAssignment): string {
 /** The connection of a place's agent, as its presence names it. */
 export const connectionAt = (world: HostedWorld, user: string, key: string): string | undefined =>
   (world.cockpit.channel.presence({ user, key }) as ChannelPresence | undefined)?.connection;
+
+/** The connection an agent's records name: read from a notice of its own, sent for it. */
+export async function connectionOf(world: HostedWorld, agent: HostedAgent): Promise<string> {
+  await agent.say();
+  const { target, connection } = (world.told.at(-1)?.record ?? {}) as Partial<
+    ChannelCall & HostedPlace
+  >;
+  expect(target).toEqual(agent.target);
+  return connection as string;
+}

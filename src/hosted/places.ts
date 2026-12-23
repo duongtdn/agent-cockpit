@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ChannelServer } from '../channel-server/index.js';
+import type { ChannelServer, GatedCall } from '../channel-server/index.js';
 import { isSessionKey } from '../shared/session.js';
 
 /** A place in a hosted channel: a user of the app's, and the key of what they work on. */
@@ -41,6 +41,13 @@ export function checkTarget(target: unknown): asserts target is HostedTarget {
   );
 }
 
+/** What an agent is told whose place an agent started later has. */
+const STOP =
+  'Another agent, started later, now takes the work of this place. Stop: do not call next_assignment again now. Tell the person that this terminal no longer receives work, and how to have it back: close this agent and start it again here, then ask it to wait for work. An agent started again takes the place at once.';
+
+/** What a waiting call is answered whose own agent, connected anew, waits by another. */
+const REPLACED = 'Another call of yours waits in place of this one. Nothing is to be done.';
+
 /** One client of an agent's, from its `initialize` until it is ended. */
 export class AgentSession {
   /** What the agent names it by, at each request: known to it alone. */
@@ -48,6 +55,12 @@ export class AgentSession {
   /** What the runtime, and every record, name it by. */
   readonly connection = randomUUID();
   readonly target: HostedTarget;
+  /**
+   * How late its agent came to wait for work, among all of this process:
+   * given at its first waiting call and never changed, so that no two
+   * agents take a place from each other in turn. None before.
+   */
+  rank: number | undefined;
 
   /** @param target - Where its agent works. */
   constructor(target: HostedTarget) {
@@ -56,14 +69,19 @@ export class AgentSession {
 }
 
 /** What the places ask of the channel's runtime. */
-export type PlacesRuntime = Pick<ChannelServer, 'presence' | 'closeConnection'>;
+export type PlacesRuntime = Pick<
+  ChannelServer,
+  'presence' | 'closeConnection' | 'marksOf' | 'succeed'
+>;
 
-/** Who works where: the sessions of each user's agents. */
+/** Who works where: the sessions of each user's agents, and which of them has the work of each place. */
 export class Places {
   readonly #runtime: PlacesRuntime;
   /** By user, then by the session's id, in the order they began. No user without a session is kept. */
   readonly #users = new Map<string, Map<string, AgentSession>>();
   readonly #byConnection = new Map<string, AgentSession>();
+  /** The rank given last. */
+  #ranks = 0;
 
   /** @param runtime - The channel's runtime. */
   constructor(runtime: PlacesRuntime) {
@@ -121,6 +139,35 @@ export class Places {
   }
 
   /**
+   * Decides whether a call of the loop's is served, in the step that serves
+   * it: the work of a place is of the agent that came to wait there last.
+   * One that comes later takes it; the same agent, connected anew, is
+   * passed it with all it holds; one that came earlier is refused.
+   *
+   * @param call - The call.
+   * @returns What refuses it; nothing when it is served.
+   */
+  admit({ connection, tool, ref }: GatedCall): string | undefined {
+    const session = this.of(connection);
+    if (session === undefined || tool === 'request') return undefined;
+    const holder = this.holderOf(session.target);
+    if (tool === 'next') session.rank ??= this.#sameAgentAs(session, ref)?.rank ?? ++this.#ranks;
+    if (holder === undefined || holder === session) return undefined;
+    // One that never waited has no rank and no place to lose: it is told as any other that it holds nothing.
+    const [rank, holders] = [session.rank, holder.rank];
+    if (rank === undefined || holders === undefined) return undefined;
+    if (rank < holders) return STOP;
+    if (tool === 'next') {
+      this.#runtime.succeed(
+        holder.connection,
+        connection,
+        rank === holders ? { told: REPLACED, held: 'passed' } : { told: STOP, held: 'lost' },
+      );
+    }
+    return undefined;
+  }
+
+  /**
    * Ends a session: what it holds is settled, each told, and its id is
    * unknown from then on.
    *
@@ -152,6 +199,20 @@ export class Places {
   clear(): void {
     this.#users.clear();
     this.#byConnection.clear();
+  }
+
+  /**
+   * The session a waiting call shows to be the same agent's: one of the
+   * place, known by a call that carried the same mark, which an agent that
+   * lost its connection sends again on the next.
+   */
+  #sameAgentAs({ target, id }: AgentSession, ref: string | undefined): AgentSession | undefined {
+    if (ref === undefined) return undefined;
+    for (const session of this.#users.get(target.user)?.values() ?? []) {
+      if (session.id === id || session.target.key !== target.key) continue;
+      if (this.#runtime.marksOf(session.connection).includes(ref)) return session;
+    }
+    return undefined;
   }
 
   #inTheLoop({ connection }: AgentSession): boolean {
