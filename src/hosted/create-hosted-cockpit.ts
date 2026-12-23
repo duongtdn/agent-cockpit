@@ -7,7 +7,11 @@ import {
 } from '../channel-server/channel-following.js';
 import type { ConnectionPlace } from '../channel-server/connection-place.js';
 import { createFailureReport } from '../channel-server/failures.js';
-import { type ChannelServer, createChannelServer } from '../channel-server/index.js';
+import {
+  type ChannelServer,
+  createChannelServer,
+  type GatedCall,
+} from '../channel-server/index.js';
 import { PACKAGE_VERSION } from '../channel-server/package-version.js';
 import { createTellings } from '../channel-server/tellings.js';
 import { callRefOf } from '../shared/call-ref.js';
@@ -28,7 +32,7 @@ import {
 } from '../shared/channel-shape.js';
 import type { CockpitError } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
-import { Admission } from './admission.js';
+import { Admission, TOO_MANY_CALLS } from './admission.js';
 import { checkHostedOptions, type HostedCockpitOptions } from './hosted-options.js';
 import { checkTarget, type HostedTarget, isUserId, Places } from './places.js';
 
@@ -101,7 +105,7 @@ export type HostedCockpit<C extends ChannelShape | undefined = ChannelShape | un
     readonly channel: HostedChannelMembersOf<C>;
   };
 
-/** The largest body of a request may take so long to come whole. */
+/** How long a request's body may take to come whole. */
 const BODY_WITHIN_MS = 30_000;
 
 /** How the calls of an agent across a network are held: how often it is asked about, and when its work is given again. */
@@ -111,6 +115,12 @@ const REMOTE = {
   giveAgainFirstMs: 2_000,
   giveAgainMs: 90_000,
 } as const;
+
+/** How long a session with nothing open, and what a user settled, are kept. */
+const KEPT_MS = 24 * 3_600_000;
+
+/** How often what is past its time is looked for. */
+const LOOK_EVERY_MS = 3_600_000;
 
 /** What the server's instructions add for an agent whose connection may be lost. */
 const INSTRUCTIONS = [
@@ -135,13 +145,17 @@ export function createHostedCockpit<const C extends ChannelShape>(
   const checked = checkHostedOptions(options);
   const declaration = checked.channel;
   const failures = createFailureReport();
-  const places = new Places({
-    presence: (connection) => runtime.presence(connection),
-    closeConnection: (connection) => runtime.closeConnection(connection),
-    marksOf: (connection) => runtime.marksOf(connection),
-    succeed: (from, to, how) => runtime.succeed(from, to, how),
-  });
+  const places = new Places(
+    {
+      presence: (connection) => runtime.presence(connection),
+      closeConnection: (connection) => runtime.closeConnection(connection),
+      marksOf: (connection) => runtime.marksOf(connection),
+      succeed: (from, to, how) => runtime.succeed(from, to, how),
+    },
+    checked.keysPerUser,
+  );
   const admission = new Admission({
+    requestsPerUser: checked.callsPerUser,
     authenticate: checked.authenticate,
     reportFailure: (cause) => failures.report('authenticate', cause),
     sessionOf: (target, id) => places.find(target, id),
@@ -168,6 +182,13 @@ export function createHostedCockpit<const C extends ChannelShape>(
     open: () => runtime.assignments(),
     tellings,
   });
+  /** The bounds before the place: a call refused over one takes nothing from anyone. */
+  function gate(call: GatedCall): string | undefined {
+    const user = ownerOf(call.connection);
+    const opens = call.tool === 'next' || call.tool === 'request';
+    if (opens && admission.heldBy(user) >= checked.callsPerUser) return TOO_MANY_CALLS;
+    return places.admit(call);
+  }
   const runtime: ChannelServer = createChannelServer({
     declaration,
     serverInfo: { name: checked.name, version: PACKAGE_VERSION },
@@ -178,9 +199,16 @@ export function createHostedCockpit<const C extends ChannelShape>(
     body: { maxBytes: checked.callBytes, withinMs: BODY_WITHIN_MS },
     remote: { ...REMOTE, instructions: INSTRUCTIONS },
     ownerOf,
-    gate: (call) => places.admit(call),
+    gate,
     callRefOf,
   });
+
+  // What is kept until its time: nothing else would ever end it.
+  const looking = setInterval(() => {
+    const past = Date.now() - KEPT_MS;
+    places.endIdleSince(past);
+    for (const each of [runtime, calls, work]) each.forgetBefore(new Date(past));
+  }, LOOK_EVERY_MS).unref();
 
   const members = {
     on(message: string, handler: (call: ChannelCall) => void): () => void {
@@ -256,6 +284,7 @@ export function createHostedCockpit<const C extends ChannelShape>(
       return failures.on(handler);
     },
     async close() {
+      clearInterval(looking);
       runtime.close();
       admission.close();
       places.clear();

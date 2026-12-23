@@ -10,8 +10,16 @@ const LOOKUP_MS = 10_000;
 const UNJUDGED =
   'The app could not check your token just now, and nothing was done. Make the same call again in a minute.';
 
+/**
+ * What a user is told who has as many calls held open as they may, or as
+ * many requests being received.
+ */
+export const TOO_MANY_CALLS = 'Too many calls of yours are open: end one, then call again.';
+
 /** What the admission of requests is made of. */
 export interface AdmissionOptions {
+  /** How many requests of one user's may be received at once. */
+  readonly requestsPerUser: number;
   /** The app's function, its answer unchecked. */
   readonly authenticate: (token: string) => unknown;
   /** Told what the app's function failed with, for a request. */
@@ -39,6 +47,32 @@ interface HeldToken {
   failed?: { readonly at: number; readonly cause: unknown };
 }
 
+/** A request being served. */
+interface Arrival {
+  /** Fulfilled once it is answered, or its call held. */
+  readonly over: Promise<void>;
+  /** Once its user is known: counts it as received no more, or does nothing when it is not. */
+  received?: (() => void) | undefined;
+}
+
+/** What a user has of the server: kept while there is any. */
+interface UserLoad {
+  /** How many requests of theirs are being received. */
+  receiving: number;
+  /** How many calls of theirs are held. */
+  held: number;
+}
+
+/** Who sent a request, once its token was judged. */
+interface Sender {
+  readonly token: string;
+  readonly mark: string;
+  readonly user: string;
+  readonly arrival: Arrival;
+  /** Its client; none for one that names none. */
+  readonly session?: AgentSession;
+}
+
 /** A lookup of a token under way. */
 interface Lookup {
   /** The token's mark. */
@@ -56,8 +90,8 @@ export class Admission {
   readonly #options: AdmissionOptions;
   /** The key of the tokens' marks: another at each start, so that a mark says nothing outside this process. */
   readonly #markKey = randomBytes(32);
-  /** Each request being served, with what is fulfilled once it is. */
-  readonly #arrived = new Map<IncomingMessage, Promise<void>>();
+  readonly #arrivals = new Map<IncomingMessage, Arrival>();
+  readonly #users = new Map<string, UserLoad>();
   /** By the token's mark: never by the token. */
   readonly #tokens = new Map<string, HeldToken>();
   readonly #lookups = new Set<Lookup>();
@@ -78,18 +112,28 @@ export class Admission {
    */
   async serve(request: IncomingMessage, serve: () => Promise<void>): Promise<void> {
     let over: () => void = () => {};
-    this.#arrived.set(
-      request,
-      new Promise((resolve) => {
+    const arrival: Arrival = {
+      over: new Promise((resolve) => {
         over = resolve;
       }),
-    );
+    };
+    this.#arrivals.set(request, arrival);
     try {
       await serve();
     } finally {
-      this.#arrived.delete(request);
+      this.#arrivals.delete(request);
+      arrival.received?.();
       over();
     }
+  }
+
+  /**
+   * Counts the calls of a user's that are held.
+   *
+   * @param user - The user.
+   */
+  heldBy(user: string): number {
+    return this.#users.get(user)?.held ?? 0;
   }
 
   /**
@@ -100,8 +144,9 @@ export class Admission {
    * @returns Its caller; or why it is refused. It never rejects.
    */
   async authenticate(token: string, request: IncomingMessage): Promise<Caller> {
+    const arrival = this.#arrivals.get(request) as Arrival;
     const mark = this.#markOf(token);
-    const judged = await this.#lookUp(token, mark, this.#arrived.get(request));
+    const judged = await this.#lookUp(token, mark, arrival.over);
     if (this.#closed) return { refused: 503 };
     if (judged.is === 'nobody') return { refused: 401 };
     if (judged.is === 'failed') {
@@ -109,6 +154,9 @@ export class Admission {
       return { refused: 503, text: UNJUDGED };
     }
     const { user } = judged;
+    if ((this.#users.get(user)?.receiving ?? 0) >= this.#options.requestsPerUser) {
+      return { refused: 403, text: TOO_MANY_CALLS };
+    }
     const key = keyOf(request.url);
     if (key === undefined) return { refused: 400 };
     // Before the session's id: one that is wrong says so at a method the endpoint has.
@@ -116,8 +164,9 @@ export class Admission {
     const target = { user, key };
     const id = request.headers['mcp-session-id'];
     if (id === undefined) {
+      this.#receive(arrival, user);
       return {
-        ...this.#callerOf(token, mark, user, undefined),
+        ...this.#callerOf({ token, mark, user, arrival }),
         begin: () => {
           const begun = this.#options.begin(target);
           return 'refused' in begun ? begun : { session: begun.id };
@@ -126,7 +175,9 @@ export class Admission {
     }
     const session = this.#options.sessionOf(target, String(id));
     if (session === undefined) return { refused: 404 };
-    return { ...this.#callerOf(token, mark, user, session), connection: session.connection };
+    this.#receive(arrival, user, session);
+    const { connection } = session;
+    return { ...this.#callerOf({ token, mark, user, arrival, session }), connection };
   }
 
   /** Ends every wait: a request still looked up is refused, nobody told. */
@@ -135,12 +186,8 @@ export class Admission {
     for (const cut of [...this.#waits]) cut();
   }
 
-  #callerOf(
-    token: string,
-    mark: string,
-    user: string,
-    session: AgentSession | undefined,
-  ): ServedCaller {
+  #callerOf(sender: Sender): ServedCaller {
+    const { token, mark, user, session } = sender;
     return {
       valid: () => true,
       stands: async () => {
@@ -153,18 +200,45 @@ export class Admission {
         return false;
       },
       unjudgedSince: (time) => this.#failedSince(mark, time.getTime()),
-      held: () => this.#held(mark),
+      held: () => this.#held(sender),
     };
   }
 
-  /** A call opened with a token is held: gives what is told once it is no more. */
-  #held(mark: string): () => void {
-    const held = this.#tokens.get(mark) ?? { calls: 0 };
-    held.calls += 1;
-    this.#tokens.set(mark, held);
+  /** A request is received from now on, until it is answered or its call held. */
+  #receive(arrival: Arrival, user: string, session?: AgentSession): void {
+    const counted = this.#count(user, 'receiving');
+    const idle = session?.busy();
+    arrival.received = () => {
+      arrival.received = undefined;
+      counted();
+      idle?.();
+    };
+  }
+
+  /** The call a request made is held: gives what is told once it is no more. */
+  #held({ mark, user, arrival, session }: Sender): () => void {
+    const token = this.#tokens.get(mark) ?? { calls: 0 };
+    token.calls += 1;
+    this.#tokens.set(mark, token);
+    const counted = this.#count(user, 'held');
+    const idle = session?.busy();
+    arrival.received?.();
     return () => {
-      held.calls -= 1;
-      if (held.calls === 0) this.#tokens.delete(mark);
+      token.calls -= 1;
+      if (token.calls === 0) this.#tokens.delete(mark);
+      counted();
+      idle?.();
+    };
+  }
+
+  /** One more of what a user has; gives what makes it one less. */
+  #count(user: string, of: keyof UserLoad): () => void {
+    const load = this.#users.get(user) ?? { receiving: 0, held: 0 };
+    load[of] += 1;
+    this.#users.set(user, load);
+    return () => {
+      load[of] -= 1;
+      if (load.receiving === 0 && load.held === 0) this.#users.delete(user);
     };
   }
 
