@@ -468,20 +468,42 @@ describe('a probe that sends the page’s own text', () => {
     expect(page.open).toBe(true);
   });
 
-  it('is told whose the page is by the refusal at the limit of the person’s pages too, which is else as it was', async () => {
-    const world = worldOf();
-    const page = await world.page(ANN, { path: PATH });
-    for (let more = 1; more < PAGES.sockets; more += 1) world.opens(ANN);
-    await settle();
+  it.each<[string, (world: HostedWorld) => void]>([
+    [
+      'pages',
+      (world) => {
+        for (let more = 1; more < PAGES.sockets; more += 1) world.opens(ANN);
+      },
+    ],
+    ['requests being served', fillRequests],
+  ])(
+    'is told whose the page is by the refusal at the limit of the person’s %s too, which is else as it was',
+    async (_of, fill) => {
+      const world = worldOf();
+      const page = await world.page(ANN, { path: PATH });
+      fill(world);
+      await settle();
 
-    const refusal = await probed(world);
-    const plain = await world.posted(ANN, FOLLOW_CHANNEL_PATH, undefined, { method: 'GET' });
+      const refusal = await probed(world);
+      const plain = await world.posted(ANN, FOLLOW_CHANNEL_PATH, undefined, { method: 'GET' });
+
+      expect([refusal.status, refusalIn(refusal.body)]).toEqual([403, LIMIT]);
+      expect(refusal.headers['cockpit-viewer']).toBe(page.first.viewer);
+      const { 'cockpit-viewer': _mark, ...others } = refusal.headers;
+      expect(plain.headers).not.toHaveProperty('cockpit-viewer');
+      expect([refusal.body, others]).toEqual([plain.body, plain.headers]);
+    },
+  );
+
+  it('is told of no page at the limit of requests on another path than the socket’s', async () => {
+    const world = worldOf();
+    fillRequests(world);
+    const path = PATH.replace(FOLLOW_CHANNEL_PATH, CHANNEL_CANCEL_PATH);
+
+    const refusal = await world.posted(ANN, path, { id: 'none' });
 
     expect([refusal.status, refusalIn(refusal.body)]).toEqual([403, LIMIT]);
-    expect(refusal.headers['cockpit-viewer']).toBe(page.first.viewer);
-    const { 'cockpit-viewer': _mark, ...others } = refusal.headers;
-    expect(plain.headers).not.toHaveProperty('cockpit-viewer');
-    expect([refusal.body, others]).toEqual([plain.body, plain.headers]);
+    expect(refusal.headers).not.toHaveProperty('cockpit-viewer');
   });
 
   it.each<[string, number, PageRequest, (world: HostedWorld) => unknown]>([

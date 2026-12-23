@@ -200,7 +200,9 @@ export class BrowserRequests {
     try {
       if (isClientGone(response)) return undefined;
       if (this.#closed) return CLOSED;
-      if (served === undefined) return errorAnswer(tooManyRequests());
+      if (served === undefined) {
+        return withViewer(errorAnswer(tooManyRequests()), judged.user, request);
+      }
       return await this.#answerToServed(request, served);
     } finally {
       served?.settled();
@@ -217,7 +219,7 @@ export class BrowserRequests {
       const answer = this.#options.sockets.isFull(served.user)
         ? errorAnswer(tooManyPages())
         : UPGRADE_REQUIRED;
-      return withViewer(answer, pageMarkOf(served.user, request.url ?? ''));
+      return withViewer(answer, served.user, request);
     }
     return await this.#answerToBody(request, served, route.serve);
   }
@@ -338,8 +340,9 @@ function write(request: IncomingMessage, response: ServerResponse, answer: WireA
   closeAfter(response, answer.body, request);
 }
 
-/** An answer to a plain request to the socket's path, with whose the page that asks is where it can be told. */
-function withViewer(answer: WireAnswer, viewer: string | undefined): WireAnswer {
+/** An answer to a user's request; on the socket's path, with whose the page that asks is where it can be told. */
+function withViewer(answer: WireAnswer, user: string, { url = '' }: IncomingMessage): WireAnswer {
+  const viewer = pathOf(url) === FOLLOW_CHANNEL_PATH ? pageMarkOf(user, url) : undefined;
   if (viewer === undefined) return answer;
   return { ...answer, headers: { ...answer.headers, [VIEWER_HEADER]: viewer } };
 }
