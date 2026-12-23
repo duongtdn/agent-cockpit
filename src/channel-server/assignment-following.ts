@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import {
-  type ChannelSinks,
-  type ChannelAssignment as RuntimeAssignment,
-  type ChannelPresence as RuntimePresence,
-  SETTLEMENTS_KEPT,
-} from '../channel-server/index.js';
 import type { ChannelAssignment, ChannelPresence } from '../shared/channel.js';
 import type { ChannelMessage } from '../shared/wire.js';
+import { SETTLEMENTS_KEPT } from './recent-settlements.js';
+import type {
+  ChannelSinks,
+  ChannelAssignment as RuntimeAssignment,
+  ChannelPresence as RuntimePresence,
+} from './records.js';
 import type { Recipient, Tellings } from './tellings.js';
 
 /** How many bytes of JSON the settled assignments remembered may hold together. */

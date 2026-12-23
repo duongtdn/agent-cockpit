@@ -25,6 +25,27 @@ export function issuesOf<
 }
 
 /**
+ * The issues of the names an object has that are not known: an option a
+ * later version takes is refused, never silently ignored.
+ *
+ * @param value - The object, as the app gave it.
+ * @param known - The names it may have.
+ * @param path - Where the object stands in the options.
+ * @param message - What is wrong with an unknown name.
+ * @returns One issue for each name not known, at its path.
+ */
+export function unknownNames(
+  value: object,
+  known: readonly string[],
+  path: readonly (string | number)[],
+  message: string,
+): Issue[] {
+  return Object.keys(value)
+    .filter((name) => !known.includes(name))
+    .map((name) => ({ path: [...path, name], message }));
+}
+
+/**
  * The fields each {@link CockpitError} code carries, by code. The keys of this
  * interface are every code the cockpit throws or rejects with.
  */

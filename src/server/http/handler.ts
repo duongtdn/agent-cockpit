@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
+import type { FailureSite } from '../../channel-server/failures.js';
 import type {
   ActivityHistoryOptions,
   ActivityPage,
@@ -52,7 +53,6 @@ import {
   WIRE_SUBPROTOCOL,
 } from '../../shared/wire.js';
 import type { CockpitOptions } from '../cockpit-options.js';
-import type { FailureSite } from '../failures.js';
 import { readBodyWithin } from './body.js';
 import { type BridgedSessions, bridgeTerminal, SERVER_ERROR } from './pty-bridge.js';
 import {

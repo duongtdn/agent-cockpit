@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createFailureReport } from '../../src/server/failures.ts';
+import { createFailureReport } from '../../src/channel-server/failures.ts';
 import { isCockpitError } from '../../src/shared/cockpit-error.ts';
 
 describe('the failures the cockpit reports to the app', () => {

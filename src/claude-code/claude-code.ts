@@ -13,6 +13,7 @@ import {
   type SessionNetwork,
 } from '../server/driver.js';
 import { writePrivateFile } from '../server/state/private-files.js';
+import { callRefOf } from '../shared/call-ref.js';
 import type { ChannelDenial } from '../shared/channel.js';
 import { CockpitError, type Issue } from '../shared/cockpit-error.js';
 import type { KeyRule } from '../shared/wire.js';
@@ -502,12 +503,6 @@ function channelIssues(server: string, messages: readonly string[]): Issue[] {
     }
   }
   return issues;
-}
-
-/** The agent's own id of a channel call: Claude Code's `claudecode/toolUseId` of its `_meta`, which its hooks of the call carry as `tool_use_id`. */
-function callRefOf(meta: Readonly<Record<string, unknown>>): string | undefined {
-  const ref = meta['claudecode/toolUseId'];
-  return typeof ref === 'string' ? ref : undefined;
 }
 
 /**

@@ -2,6 +2,12 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { z } from 'zod';
+import {
+  createFailureReport,
+  type FailureReport,
+  type InternalFailure,
+} from '../channel-server/failures.js';
+import { PACKAGE_VERSION } from '../channel-server/package-version.js';
 import type {
   ActivityHistoryOptions,
   ActivityPage,
@@ -45,14 +51,12 @@ import {
 } from './cockpit-options.js';
 import { confinementReader, givenAndRealPaths, holdsRuleSyntax } from './confinement.js';
 import { CHANNEL_PATH } from './driver.js';
-import { createFailureReport, type FailureReport, type InternalFailure } from './failures.js';
 import { createHandler, type FollowedChannel } from './http/handler.js';
 import { carriesAppToken, type RequestHeaders } from './http/request-token.js';
 import { describeJob } from './job-descriptions.js';
 import { choicesOf } from './job-options.js';
 import { type Job, jobOf } from './jobs.js';
 import { makeOneShot, type OneShotOptions, type OneShotResult } from './one-shot.js';
-import { PACKAGE_VERSION } from './package-version.js';
 import { runProgram } from './program-run.js';
 import { loadPty, type SpawnPty } from './session-host/pty.js';
 import type { SessionHost } from './session-host/session-host.js';

@@ -16,8 +16,8 @@ src/
   fastify/      `./fastify`: the Fastify adapter, wiring only
   claude-code/  `./claude-code`: the Claude Code driver
   channel/      `./channel`: the channel declaration; imports neither side
-  channel-server/  the channel's runtime: not an entry, imported only by
-                `server/`
+  channel-server/  the channel's runtime and what an app follows of it: not
+                an entry, imported only by `server/`
   client/       `./client`: the framework-free browser client
   terminal/     `./terminal`: the mounted terminal (xterm.js)
   shared/       what both sides use: CockpitError, the wire's types

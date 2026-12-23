@@ -1,4 +1,5 @@
 import type { Session } from '../../shared/session.js';
+import { MAX_TIMER_DELAY_MS } from '../../shared/timer-delay.js';
 
 /** A timer as {@link Timers} sets it: unref'd when it can be. */
 export interface TimerHandle {
@@ -77,9 +78,6 @@ export function createIdleTimeout(options: IdleTimeoutOptions): IdleTimeout {
   }
   return new IdleTimers(options);
 }
-
-/** The longest a timer waits: Node fires a longer one after 1 ms. */
-export const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 function isTimerDelay(ms: number): boolean {
   return Number.isInteger(ms) && ms >= 1 && ms <= MAX_TIMER_DELAY_MS;

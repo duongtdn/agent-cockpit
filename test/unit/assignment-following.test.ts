@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  type AssignmentFollowing,
+  createAssignmentFollowing,
+} from '../../src/channel-server/assignment-following.ts';
 import type {
   ChannelAssignment as RuntimeAssignment,
   ChannelPresence as RuntimePresence,
 } from '../../src/channel-server/index.ts';
-import {
-  type AssignmentFollowing,
-  createAssignmentFollowing,
-} from '../../src/server/assignment-following.ts';
-import { createTellings } from '../../src/server/tellings.ts';
+import { createTellings } from '../../src/channel-server/tellings.ts';
 import type { ChannelAssignment, ChannelPresence } from '../../src/shared/channel.ts';
 
 // What an app follows of the assignment loop, alone: given the runtime's records through its

@@ -4,12 +4,19 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { Channel } from '../channel/index.js';
 import { declarationIssues } from '../channel-server/index.js';
+import {
+  type CheckedLoopLimits,
+  DURATION_ALONE_FORM,
+  durationOr,
+  loopLimits,
+  loopLimitsOf,
+  unknownLoopLimits,
+} from '../channel-server/loop-limits.js';
 import { type ChannelShape, toolNamesOf } from '../shared/channel-shape.js';
-import { CockpitError, type Issue, issuesOf } from '../shared/cockpit-error.js';
+import { CockpitError, type Issue, issuesOf, unknownNames } from '../shared/cockpit-error.js';
 import type { Driver, SessionNetwork } from './driver.js';
 import { jobDefinitionIssues } from './job-definitions.js';
 import type { Job } from './jobs.js';
-import { MAX_TIMER_DELAY_MS } from './sessions/idle-timeout.js';
 import type { UnitsOfWorkOptions } from './sessions/units-of-work.js';
 
 /**
@@ -190,11 +197,7 @@ export interface CheckedCockpitOptions extends Omit<CockpitOptions, 'channel'> {
   /** Who answers an MCP server's input request; `'terminal'` when left out. */
   readonly elicitations: 'terminal' | 'app';
   /** The assignment loop's limits the app gave, durations in milliseconds: the runtime's own for each one absent. */
-  readonly assignmentLimits: {
-    readonly lineLimit?: number;
-    readonly graceMs?: number;
-    readonly silenceLimitMs?: number;
-  };
+  readonly assignmentLimits: CheckedLoopLimits;
 }
 
 /**
@@ -244,8 +247,6 @@ const OPTION_NAMES: readonly string[] = [
   'channel',
   'assignments',
 ];
-
-const ASSIGNMENT_LIMIT_NAMES: readonly string[] = ['lineLimit', 'grace', 'silenceLimit'];
 
 const isFunction = (value: unknown): boolean => typeof value === 'function';
 
@@ -327,43 +328,9 @@ function isWebOrigin(text: string): boolean {
 /** The idle timeout when the app gives none: 30 minutes. */
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000;
 
-const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 } as const;
-
-const DURATION = /^([1-9][0-9]*)(ms|s|m|h)$/;
-
-const DURATION_ALONE_FORM =
-  "Expected a duration, a whole number from 1 with its unit ('<n>ms', '<n>s', '<n>m' or '<n>h')";
-
 const DURATION_FORM = `${DURATION_ALONE_FORM}, or false.`;
 
-/** A duration, read as its milliseconds: what is no duration is refused with the form given. */
-const durationOr = (form: string) =>
-  z
-    .string({ error: form })
-    .regex(DURATION, form)
-    .transform((text) => {
-      const [, count, unit] = DURATION.exec(text) as RegExpExecArray;
-      return Number(count) * UNIT_MS[unit as keyof typeof UNIT_MS];
-    })
-    .refine(
-      (ms) => ms <= MAX_TIMER_DELAY_MS,
-      'Expected a duration of at most 2,147,483,647 ms (about 24.8 days): a longer one no timer waits.',
-    );
-
 const duration = durationOr(DURATION_FORM);
-
-/** A limit of the assignment loop that is a duration: nothing turns it off. */
-const limitDuration = durationOr(`${DURATION_ALONE_FORM}.`);
-
-/** The assignment loop's limits, as the app gives them. */
-const assignments = z.object(
-  {
-    lineLimit: z.int({ error: 'Expected a whole number, 0 or more.' }).min(0).optional(),
-    grace: limitDuration.optional(),
-    silenceLimit: limitDuration.optional(),
-  },
-  { error: "Expected the assignment loop's limits, an object." },
-);
 
 /** The idle timeout: a duration's milliseconds, or `false` (off). */
 const idleTimeout = z.union([z.literal(false), duration], { error: DURATION_FORM });
@@ -385,7 +352,7 @@ const options = z.object({
   elicitations: z.enum(['terminal', 'app'], { error: "Expected 'terminal' or 'app'." }).optional(),
   // Checked by the runtime's own rules, then the driver's: see channelOptionIssues.
   channel: z.unknown().optional(),
-  assignments: assignments.optional(),
+  assignments: loopLimits.optional(),
 });
 
 /**
@@ -411,7 +378,7 @@ export async function checkCockpitOptions(given: unknown): Promise<CheckedCockpi
   const parsed = options.safeParse(given);
   const issues = [
     ...unknownNames(given, OPTION_NAMES, [], 'Not an option of this version of the cockpit.'),
-    ...unknownLimits((given as { assignments?: unknown }).assignments),
+    ...unknownLoopLimits((given as { assignments?: unknown }).assignments, ['assignments']),
     ...jobIssues((given as { jobs?: unknown }).jobs),
     ...(parsed.success ? [] : issuesOf(parsed.error.issues)),
     ...channelOptionIssues(given as CheckedCockpitOptions, parsed.success),
@@ -437,7 +404,7 @@ export async function checkCockpitOptions(given: unknown): Promise<CheckedCockpi
     ports: checked.port === undefined ? [] : [checked.port].flat(),
     hiddenEnv: checked.hiddenEnv ?? [],
     elicitations: checked.elicitations ?? 'terminal',
-    assignmentLimits: assignmentLimitsOf(parsed.data.assignments),
+    assignmentLimits: loopLimitsOf(parsed.data.assignments),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
   };
 }
@@ -456,18 +423,6 @@ function channelOptionIssues(given: CheckedCockpitOptions, shaped: boolean): Iss
   }));
   if (declared.length > 0 || !shaped) return declared;
   return given.driver.channelIssues(given.name, toolNamesOf(given.channel));
-}
-
-/** The checked limits of the assignment loop, as the runtime names them: those the app gave. */
-function assignmentLimitsOf(
-  parsed: z.infer<typeof assignments> | undefined,
-): CheckedCockpitOptions['assignmentLimits'] {
-  const { lineLimit, grace, silenceLimit } = parsed ?? {};
-  return {
-    ...(lineLimit === undefined ? {} : { lineLimit }),
-    ...(grace === undefined ? {} : { graceMs: grace }),
-    ...(silenceLimit === undefined ? {} : { silenceLimitMs: silenceLimit }),
-  };
 }
 
 /** A checked idle timeout's milliseconds: the default when left out, none when off. */
@@ -581,28 +536,6 @@ function jobIssues(jobs: unknown): Issue[] {
       ...twice,
     ];
   });
-}
-
-function unknownNames(
-  value: object,
-  known: readonly string[],
-  path: readonly (string | number)[],
-  message: string,
-): Issue[] {
-  return Object.keys(value)
-    .filter((name) => !known.includes(name))
-    .map((name) => ({ path: [...path, name], message }));
-}
-
-/** The names among the assignment loop's limits this version does not take; none for what is no object. */
-function unknownLimits(given: unknown): Issue[] {
-  if (typeof given !== 'object' || given === null) return [];
-  return unknownNames(
-    given,
-    ASSIGNMENT_LIMIT_NAMES,
-    ['assignments'],
-    'Not a limit of the assignment loop in this version of the cockpit.',
-  );
 }
 
 async function isFolder(path: string): Promise<boolean> {
