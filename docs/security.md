@@ -4,8 +4,8 @@ What the cockpit defends, against whom, and what is left to the app.
 
 **Status:** everything this document describes is built: the request checks
 and the app's opening beyond loopback, the link's token and its renewal, the
-agent-facing listener, the asks and what answering them allows, the
-lines that keep the agent away from the
+agent-facing listener, the hosted endpoint, the asks and what answering
+them allows, the lines that keep the agent away from the
 cockpit's own files, the app's port and the files it can name that would
 start code at the agent's next launch, the sandbox an app asks for, the variables an app hides, the state
 folder's trust, ending and removing sessions, the one-shot call, and the terminal's clipboard. Each limit is stated where it applies, and the last
@@ -358,6 +358,44 @@ run.
   server-side check) waits for a person there: the app is told of it, but
   cannot answer it. When the cockpit closes, the hooks it held are
   dropped and the agent keeps its dialogs in the terminal.
+
+## The hosted endpoint
+
+An app that creates a hosted cockpit (`createHostedCockpit`) mounts
+`handleAgent` where its users' agents reach it over the network. It is
+apart from everything above: it starts no agent, reads no file, serves no
+page and no terminal, and knows only the channel.
+
+- **A bearer token is the only way in.** The app gives each user one and says
+  whose it is (`authenticate`); every request carries it, and it is judged
+  before anything of the body is read. A request with an `Origin` is refused
+  before that: a page is never an agent. Every 401 is the same whatever the
+  address, so an address tells nothing without a token.
+- **A user reaches their own work alone.** A session's id is good only with a
+  token of the user, and at the key, it was begun with. A user's calls, lines
+  and settlements are counted by user, so that one user's use pushes out
+  nothing of another's.
+- **A token is asked about again** every 40 seconds while a call of its is
+  held open, and before work is written to it. `revoke(user)`, called once
+  the app forgot the token, ends the rest at once; a request of theirs on
+  its way is refused with it.
+- **A token that cannot be judged opens nothing.** While `authenticate`
+  fails, a request is answered 503. One thing is still heard from it: the
+  cancellation of a call held open with that very token, which can only end
+  that call.
+- **What is never written**: a token, a request's headers, a session's id or
+  a body, in a record, an answer, an error or a log; a session's id is given
+  once, to the agent it is made for. A token stays in memory only while a
+  request of its is served or a call of its held open; what tells one token
+  from another is a keyed digest, its key made at each start. A failure's
+  `cause` is what the app's `authenticate` threw: put no token in it.
+- **What an agent sends is untrusted text**, as from any client: a person may
+  call the endpoint with their token and no agent. The input of a request and
+  the result of an assignment are checked against the declaration and nothing
+  else.
+- **Left to the app**: TLS; a rate limiter, since each bad token costs one
+  `authenticate`; the tokens themselves, how one is made, given to a person,
+  kept and taken back.
 
 ## Assignments
 
@@ -785,4 +823,6 @@ must do itself:
   is given, and `verify` only when the app calls it; a route that makes a
   one-shot call for a page spends on the person's account (above);
 - TLS, accounts and sign-in, when the app opens the cockpit beyond
-  loopback.
+  loopback;
+- at the hosted endpoint, a flood of requests, and who holds a user's token
+  (above).

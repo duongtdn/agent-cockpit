@@ -1528,6 +1528,113 @@ told `lost` when the server's process is another than the one that handed it
 that holds the app's token follows every assignment, with its input and its
 result, and may cancel any.
 
+### Hosted cockpit
+
+`createHostedCockpit` (`@duongtdn/agent-cockpit/hosted`) serves the channel
+to agents the app does not run: each user of a site starts their own, on
+their own machine, and it calls the site over the network with a token the
+app gave them. The declaration, the handlers and the records are those of
+the [Channel](#channel); a target is `{ user, key }` in place of `{ key }`,
+and a record has no `session`.
+
+```ts
+import { createHostedCockpit } from '@duongtdn/agent-cockpit/hosted';
+
+const cockpit = createHostedCockpit({
+  name: 'quest',
+  channel,
+  authenticate: async (token) => users.ofToken(token),
+});
+app.use('/agent', (request, response) => cockpit.handleAgent(request, response));
+
+await cockpit.channel.assign({ user: 'ann', key: 'rust-3' }, 'check', { claim });
+```
+
+| Member                           | What it does                                                                                                                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handleAgent(request, response)` | Serves one request of an agent's. The app mounts it under a path of its own, with the mount taken off `request.url`: what is left is `/<key>`. It takes no sign-in of the app's in front: the bearer token is one.               |
+| `channel`                        | `on`, `follow`, `respond`, `assign`, `presence`, `cancel`, `followAssignments` and `followPresence`, as [Channel](#channel) has them, over `{ user, key }`. A target of another shape throws a `TypeError`.                      |
+| `revoke(user)`                   | Ends all a user's agents have open, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when none was connected (below).                                                                                           |
+| `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` (the app's own function) or `'agent-endpoint'`; returns a function that removes the handler. With none, `console.error`. |
+| `close()`                        | Ends every open call and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                     |
+
+**The agent's side** is an MCP server of type `http` at `<mount>/<key>`, with
+the header `Authorization: Bearer <token>`. The key has the form of a session
+key: `a-z`, `0-9` and `-`, 100 characters at most.
+
+**What a request is answered**, the first that holds:
+
+| Status | When                                                                                                                                                                 |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 503    | The cockpit is closed.                                                                                                                                               |
+| 403    | It carries an `Origin`: a browser's request is never an agent's.                                                                                                     |
+| 401    | No bearer token, or `authenticate` gives `undefined` or `null` for it. The same whatever the address.                                                                |
+| 503    | `authenticate` threw, gave no user's id or took over 10 seconds: nothing was done, and a sentence tells the agent to make the call again. Reported by `on('error')`. |
+| 403    | The user has `callsPerUser` requests being received already, or begins an agent with 64 of theirs connected, each with something open.                               |
+| 400    | The address names no key; or the message is no JSON-RPC, or needs a session and names none.                                                                          |
+| 405    | It is no `POST`.                                                                                                                                                     |
+| 404    | Its session is not one of this user and key: the agent then begins anew.                                                                                             |
+| 413    | Its body is over `callBytes`.                                                                                                                                        |
+| 408    | Its body did not come whole within 30 seconds.                                                                                                                       |
+
+**One agent has the work of a place**, a place being a user and a key: the
+one that came to wait there last.
+
+- An agent that calls `next_assignment` where another has the place takes it.
+  The other's open work is told `lost`, its next call is told to stop, and the
+  line passes on in its order.
+- The same agent, its connection lost and made anew, is known by the call it
+  sends again: it is passed the place with all it holds, and nothing is lost.
+- An agent told to stop does not get the place back by calling: the person
+  starts it again.
+
+**An agent is asked whether it is there.** Every 40 seconds, for each call held
+open, the cockpit asks the app about its token again and the agent for a sign
+of life, and it asks both before it writes work or an answer to a call.
+
+- An agent that gives no sign within 30 seconds is `absent`: its line is
+  `lost`, its open requests are `cancelled`. So work handed as an agent
+  leaves is told `lost` within about 40 seconds, not after the silence limit.
+- `assign` resolves with the assignment `queued`; it is told `taken` once
+  the agent answered, most often at once.
+- While `authenticate` fails, nothing is ended for it and nothing is written:
+  what is due is written once it answers again. `respond` then rejects with
+  `internal-failure`, `where` `'authenticate'`, and the request stays open.
+- An agent that waits while it holds an assignment is given the same one
+  again, under the same `id`, with a note that says so: the network may have
+  lost the first. It is one assignment to the app, `taken` once. Its waiting is
+  no sign that it works: the silence limit goes on.
+
+**`revoke(user)`** ends what a user's agents have when their token is taken
+back or their account closed. The app forgets the token first, then calls it: it
+is no ban, and a token `authenticate` still knows is served again. When its
+promise resolves, their assignments were told `lost`, their requests
+`cancelled`, their agents `absent`, what they settled is forgotten, and no
+request that came before is served. Without it, a token the app no longer knows
+is found at the next question, within 40 seconds.
+
+**What one user may hold** is bounded, and what is over a bound is refused to
+that user alone: the options `callBytes`, `callsPerUser`, `keysPerUser` and
+`assignments.lineLimit` (see [Options](#createhostedcockpitoptions)); 64
+connected agents, the one longest idle making room; the 200 assignments and
+requests settled last, 1 MiB of them, for 24 hours. An agent with nothing open
+for 24 hours is forgotten, and connects anew at its next call.
+
+**Not promised:**
+
+- **Several processes.** Every place, line and connection is in the memory of
+  one process. `assign` finds only the agents connected to its own process:
+  behind one address, one process serves the agents. A restart loses what is
+  open.
+- **A rate limit.** Each request with a token calls `authenticate`, a bad one
+  too. A limiter in front of the mount is the app's.
+- **TLS**, which is the app's: a token goes in a header of every request.
+
+**Set in the app's server:** `server.keepAliveTimeout = 65_000`, or the same in
+the proxy in front, or an agent opens a connection for each answer it sends. A
+proxy must neither buffer the answers nor cut one that is written to every 15
+seconds.
+
 ### One-shot call
 
 `cockpit.oneShot(prompt, { model, system?, output?, signal? })` calls the

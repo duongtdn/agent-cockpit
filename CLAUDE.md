@@ -125,10 +125,12 @@ in all of `src/` (`session-host/pty.ts`; no static or type import);
   `pnpm test:e2e` (both after a build).
 - `pnpm test:interleavings` (`ci/fresh-seeds.ts`) — the generated tests (the
   interleavings of a session, the seam between history and the live stream,
-  and the interleavings of the channel's assignment loop) on fresh random
-  seeds, 24, 4 and 8 of them, 4000 sequences each: about a minute.
-  Required, and green, when code of a session's lifecycle, of its activity
-  or of the assignment loop (`src/channel-server/`) changes; never a gate.
+  the interleavings of the channel's assignment loop, and those of a hosted
+  cockpit) on fresh random seeds, 24, 4, 8 and 8 of them, 4000 sequences
+  each: about two minutes.
+  Required, and green, when code of a session's lifecycle, of its activity,
+  of the channel's runtime (`src/channel-server/`) or of the hosted entry
+  (`src/hosted/`) changes; never a gate.
   It prints every failing seed with the command that replays it, and keeps
   what came of each seed in
   `test-results/fresh-seeds.json`. The gates run the same tests on one fixed
@@ -863,6 +865,9 @@ whose assertion is made at its owning level is not written.
   its one list of commands). What can happen to the channel's
   assignment loop (a call of the agent's, a move of the app's, a timer)
   joins its own (`test/unit/channel-assignment-interleavings.test.ts`); what
+  can happen to a hosted cockpit (a request of any user's, a lookup of a
+  token, a ping, a revocation, a body or a check that takes its time) joins
+  the hosted one (`test/unit/hosted-interleavings.test.ts`); what
   the loop does to a session (a waiting call of its own or a task's, an
   assign, a cancel, the grace and the silence limit, a follower that calls
   the cockpit from its handler) joins the sessions' list, and a call of a
