@@ -6,8 +6,8 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import type { Driver, Launch, LaunchCommand } from '../../src/server/driver.ts';
-import { filesHolding } from '../live/live-harness.ts';
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
+import { filesHolding } from '../support/files-holding.ts';
 import type { AgentApi } from '../support/real-agent/environment.ts';
 import { type RealAgentShim, startRealAgentShim } from '../support/real-agent/shim.ts';
 

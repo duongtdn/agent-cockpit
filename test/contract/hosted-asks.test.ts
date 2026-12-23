@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { toolUse, turn } from '../support/fake-api/index.ts';
+import { TOKENS } from '../support/hosted-tls-site.ts';
 import { PATIENCE } from '../support/patience.ts';
 import {
   anyInterruption,
@@ -18,7 +19,6 @@ import {
   modeOfTheFirstPrompt,
   returnsWhatItWasGiven,
   startHostedRow,
-  TOKENS,
   typesPrompt,
 } from './hosted-harness.ts';
 

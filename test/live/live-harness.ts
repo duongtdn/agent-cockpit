@@ -1,4 +1,3 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
@@ -21,7 +20,8 @@ import {
   startHarnessCockpit,
 } from '../contract/cockpit-harness.ts';
 import type { HOUSE } from '../support/channel-client.ts';
-import { LIVE_TOKEN_VARIABLE } from '../support/real-agent/environment.ts';
+import { filesHolding } from '../support/files-holding.ts';
+import { AGENT_MODEL, LIVE_TOKEN_VARIABLE } from '../support/real-agent/environment.ts';
 
 /**
  * The live suite's harness: the contract suite's cockpit, its agents
@@ -33,8 +33,8 @@ import { LIVE_TOKEN_VARIABLE } from '../support/real-agent/environment.ts';
  * alone, never a file: no file the run leaves holds it.
  */
 
-/** The model of every live check: the cheapest that does the job. */
-export const LIVE_MODEL = 'haiku';
+/** The model of every live check. */
+export const LIVE_MODEL = AGENT_MODEL;
 
 /**
  * Reads the token the person gave the run.
@@ -71,8 +71,8 @@ export interface ConfinedRun {
   readonly configFolder: string;
   /** The file of the site's certificate, whose folder holds its key too. */
   readonly certificate: string;
-  /** The addresses of this machine's interfaces. */
-  readonly interfaces: readonly string[];
+  /** The addresses of the machine's interfaces; this machine's, as they are now, by default. */
+  readonly interfaces?: readonly string[];
   /** The variables of the test's process, which say where a local cockpit of the person's keeps its state: a path named, never opened. */
   readonly environment: Readonly<Record<string, string | undefined>>;
 }
@@ -142,22 +142,6 @@ export function liveAskAnswer(ask: Ask, expected: (ask: Ask) => boolean): AskAns
     case 'input':
       return { action: 'decline' };
   }
-}
-
-/**
- * Finds the files under a folder that hold a token: every file, however
- * deep, links not followed.
- *
- * @param folder - The folder; none found when it does not exist.
- * @param token - The token.
- * @returns The files' paths, never their content.
- */
-export function filesHolding(folder: string, token: string): string[] {
-  if (!existsSync(folder)) return [];
-  return readdirSync(folder, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .filter((file) => readFileSync(file).includes(token));
 }
 
 /** What a live check starts its cockpit with. */

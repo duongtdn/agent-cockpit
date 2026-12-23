@@ -3,16 +3,15 @@ import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { expect, onTestFinished } from 'vitest';
 import {
-  dialogAnswer,
   type Findings,
   REAL_TIMES,
   SHORT_TIMES,
   STAGES,
   type Timetable,
 } from '../live/hosted-loop.ts';
+import { answersDialogs, dialogAnswer } from '../live/hosted-loop-dialogs.ts';
 import { JUDGEMENTS } from '../live/hosted-loop-judges.ts';
-import { answersDialogs, confinedAgent, playHostedLoop } from '../live/hosted-loop-session.ts';
-import { filesHolding } from '../live/live-harness.ts';
+import { confinedAgent, playHostedLoop } from '../live/hosted-loop-session.ts';
 import { eventually } from '../support/eventually.ts';
 import {
   apiError,
@@ -23,6 +22,14 @@ import {
   toolUse,
   turn,
 } from '../support/fake-api/index.ts';
+import { filesHolding } from '../support/files-holding.ts';
+import {
+  type HostedTlsSite,
+  LOOP_TOOL,
+  QUEST,
+  startHostedTlsSite,
+  TOKENS,
+} from '../support/hosted-tls-site.ts';
 import { PATIENCE } from '../support/patience.ts';
 import { runAll } from '../support/run-all.ts';
 import { timelineText } from '../support/timeline.ts';
@@ -32,12 +39,7 @@ import {
   asksForWork,
   assertNothingLeftOf,
   assignmentIn,
-  type HostedTlsSite,
-  LOOP_TOOL,
   newlyGiven,
-  QUEST,
-  startHostedTlsSite,
-  TOKENS,
   trustsTheFolder,
   typesPrompt,
 } from './hosted-harness.ts';

@@ -1,20 +1,18 @@
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { filesHolding } from '../live/live-harness.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import { type LoggedRequest, turn } from '../support/fake-api/index.ts';
+import { filesHolding } from '../support/files-holding.ts';
 import { HOSTED_TEXT, LOOP_TEXT } from '../support/hosted-numbers.ts';
+import { LOOP_TOOL, QUEST, TOKENS } from '../support/hosted-tls-site.ts';
 import { PATIENCE } from '../support/patience.ts';
 import { chooseRole, goneOf, pressOnDialog, trustFolder, untilShows } from './dialog-keys.ts';
 import { boxOf, textsOf } from './harness.ts';
 import {
   asksForWork,
-  LOOP_TOOL,
   MOVED_SOON,
-  QUEST,
   startHostedRow,
-  TOKENS,
   trustsTheFolder,
   typesPrompt,
 } from './hosted-harness.ts';

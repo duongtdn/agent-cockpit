@@ -3,13 +3,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Ask } from '../../src/shared/ask.ts';
-import {
-  confinedSettings,
-  filesHolding,
-  liveAskAnswer,
-  liveSettings,
-  liveToken,
-} from '../live/live-harness.ts';
+import { confinedSettings, liveAskAnswer, liveSettings, liveToken } from '../live/live-harness.ts';
+import { filesHolding } from '../support/files-holding.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'cockpit-live-harness-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));

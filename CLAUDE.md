@@ -172,23 +172,23 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   `test-results/`) holds the token. Each run writes
   `test-results/live.json`: the agent's version, the date, each check's
   id, title and outcome.
-  `L6` is of another shape: an agent a user starts, no cockpit driving it,
-  on the site of the hosted contract rows, one session of some ten minutes.
+  `L6` is of another shape: an agent a user starts, no cockpit driving it, on
+  the site of the hosted contract rows, one session of some ten minutes.
   `hosted-loop-session.ts` is its body, `hosted-loop.ts` its times, its
   limits and how it ends (the agent first, its findings kept as each stage
   ends and at the end, whatever failed), `hosted-loop-judges.ts` the six
-  judgements, pure functions of the record: `pass`, `fail`, or `unclear`
-  for what was not reached or not watched whole. Its agent's settings are
-  `confinedSettings()`, the lines of a session of the cockpit's, read back
-  before the start. Nothing it writes holds a screen, which may name the
-  person's account: none is in a failed test's timeline, a dialog is told by
-  its own lines, a stage that threw by its first line. The same body runs on
-  the scripted API in
+  judgements, pure functions of the record: `pass`, `fail`, or `unclear` for
+  what was not reached or not watched whole; `hosted-loop-record.ts` reads
+  that record, `hosted-loop-dialogs.ts` answers the agent's dialogs. Its
+  agent's settings are `confinedSettings()`, the lines of a session of the
+  cockpit's, read back before the start. Nothing it writes holds a screen,
+  which may name the person's account: none is in a failed test's timeline, a
+  dialog is told by its own lines, a stage that threw by its first line. The
+  same body runs on the scripted API in
   `test/contract/hosted-rehearsal.test.ts`, at short times in `pnpm check`,
-  and once at the real ones with
-  `COCKPIT_REHEARSE_WHOLE=1 pnpm test:contract test/contract/hosted-rehearsal.test.ts`:
-  both are green on the commit `L6` is run on, by
-  `COCKPIT_LIVE_TOKEN=<token> pnpm test:live -t 'L6 —'`.
+  and once at the real ones with `COCKPIT_REHEARSE_WHOLE=1 pnpm test:contract
+  test/contract/hosted-rehearsal.test.ts`: both are green on the commit `L6`
+  is run on, by `COCKPIT_LIVE_TOKEN=<token> pnpm test:live -t 'L6 —'`.
 - `pnpm test:e2e` runs `test/e2e/`: Playwright's Chromium through an
   example app of `examples/`, started as its `DEMO.md` says
   (`test/support/example-app.ts`), on the built package, against the
@@ -337,32 +337,32 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   `.claude.json`, under a project, an `http` server at that origin, whose
   header is the text that is no token and whose helper is `cat` of the token
   file `keepToken` writes, absent or holding a token that begins with
-  `made-up-`; `NODE_EXTRA_CA_CERTS`, a file of the run's of one
-  certificate, for that address alone (its common name with no dot: Node
-  takes one for a server's name where there is no other), with a critical
-  `CA:FALSE` and no extension but the names' and the keys' marks, never in a
-  settings file's `env`; and `claude mcp` with `add-json` or `remove`
-  (`--scope local`, in those words), `list` or `get`. The entry is read by
-  the launch and by `add-json` alike. A launch that names no endpoint is
-  judged as if none of this were there. On the real model such a launch
+  `made-up-`; `NODE_EXTRA_CA_CERTS`, a file of the run's of one certificate,
+  for that address alone (`certificate-rule.ts`; its common name with no dot:
+  Node takes one for a server's name where there is no other), with a
+  critical `CA:FALSE` and no extension but the names' and the keys' marks,
+  never in a settings file's `env`; and `claude mcp` with `add-json` or
+  `remove` (`--scope local`, in those words), `list` or `get`. The entry is
+  read by the launch and by `add-json` alike. A launch that names no endpoint
+  is judged as if none of this were there. On the real model such a launch
   must also have, in the user's `settings.json`, every line that confines a
   session of the cockpit's, `--permission-mode default`, and no other
   settings that loosen one (`confinement-rule.ts`; `confinementProblem()`
-  asks it alone), and its `claude mcp` commands are run with the scripted
-  key and an address nobody listens on. `start(…, { endsItselfAfterMs })`
-  has the terminal's tmux server end itself, whatever became of the test's
-  process.
+  asks it alone), and its `claude mcp` commands are run with the scripted key
+  and an address nobody listens on. `start(…, { endsItselfAfterMs })` has the
+  terminal's tmux server end itself, whatever became of the test's process.
   `test/contract/hosted-harness.ts` gives such an agent its site
-  (`startHostedRow()`): a hosted cockpit behind a TLS server on 127.0.0.2,
-  the same one in plain `http:` on 127.0.0.1 for a second agent
-  (`HttpAgent`), every request, presence and assignment told on one clock, a
-  bearer only as whose it is, never its text. The site cuts a connection,
-  one in place of a call's answer too, renews its user's token, and restarts
-  (`swap()`: the cockpit's `close()` alone must end the calls it held). Its
-  scripted model answers from what it was given: an assignment's id is read
-  in the tool's result or the notice, never from the test. The certificate is
-  made for each run by `openssl`, which the machine must have: without it
-  these rows fail saying so.
+  (`startHostedRow()`; the site is `test/support/hosted-tls-site.ts`, the
+  record of its requests `site-requests.ts`): a hosted cockpit behind a TLS
+  server on 127.0.0.2, the same one in plain `http:` on 127.0.0.1 for a
+  second agent (`HttpAgent`), every request, presence and assignment told on
+  one clock, a bearer only as whose it is, never its text. The site cuts a
+  connection, one in place of a call's answer too, renews its user's token,
+  and restarts (`swap()`: the cockpit's `close()` alone must end the calls it
+  held). Its scripted model answers from what it was given: an assignment's
+  id is read in the tool's result or the notice, never from the test. The
+  certificate is made for each run by `openssl`, which the machine must have:
+  without it these rows fail saying so.
 - **The driver's own launch** is tested with `test/contract/cockpit-harness.ts`:
   `startContractCockpit()` makes a cockpit with `claudeCode()`, whose
   `claude` is a shim first on the server's `PATH`

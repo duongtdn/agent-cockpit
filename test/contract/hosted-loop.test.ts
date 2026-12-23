@@ -2,15 +2,14 @@ import { request as httpRequest } from 'node:http';
 import { expect, it } from 'vitest';
 import { turn } from '../support/fake-api/index.ts';
 import { HOSTED_TEXT } from '../support/hosted-numbers.ts';
+import { type HostedTlsSite, TOKENS } from '../support/hosted-tls-site.ts';
 import { workOf } from '../support/http-agent.ts';
 import { textsOf } from './harness.ts';
 import {
   asksForWork,
-  type HostedTlsSite,
   MOVED_SOON,
   returnsWhatItWasGiven,
   startHostedRow,
-  TOKENS,
   typesPrompt,
 } from './hosted-harness.ts';
 

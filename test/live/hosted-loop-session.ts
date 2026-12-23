@@ -1,33 +1,26 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import {
   assertNothingLeftOf,
-  type HostedTlsSite,
-  LOOP_TOOL,
-  PLACE,
-  QUEST,
-  type SiteRequest,
-  TOKENS,
   trustsTheFolder,
   typesPrompt,
   waitsInTheBackground,
 } from '../contract/hosted-harness.ts';
 import type { AgentSession, TranscriptEntry } from '../support/agent-session.ts';
-import { cameTrue } from '../support/eventually.ts';
+import { filesHolding } from '../support/files-holding.ts';
+import { type HostedTlsSite, PLACE, QUEST, TOKENS } from '../support/hosted-tls-site.ts';
 import type { OpenCall } from '../support/http-agent.ts';
+import { blockText, entryBlocks } from '../support/message-blocks.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 import { pinnedAgentVersion } from '../support/real-agent/binary.ts';
 import type { AgentApi } from '../support/real-agent/environment.ts';
-import { confinementProblem } from '../support/real-agent/guard.ts';
 import { type UsersAgent, usersAgent } from '../support/real-agent/users-agent.ts';
 import { runAll } from '../support/run-all.ts';
+import type { SiteRequest } from '../support/site-requests.ts';
 import { PROJECTS_FOLDER, readEntries } from '../support/transcript-files.ts';
 import {
-  type DialogAnswer,
-  dialogAnswer,
   type Findings,
   keepFindings,
   runStages,
@@ -36,15 +29,16 @@ import {
   type StageName,
   type Timetable,
 } from './hosted-loop.ts';
+import { answersDialogs, type DialogAnswer, dialogAnswer } from './hosted-loop-dialogs.ts';
+import { type Cause, type LoopRecord, messageOf, usageOf } from './hosted-loop-judges.ts';
 import {
-  type Cause,
-  type LoopCall,
-  type LoopRecord,
-  messageOf,
-  type Reached,
-  usageOf,
-} from './hosted-loop-judges.ts';
-import { confinedSettings, filesHolding, LIVE_MODEL } from './live-harness.ts';
+  atOf,
+  reachedOf,
+  recordedCall,
+  theCallTakenOver,
+  theReturnCut,
+} from './hosted-loop-record.ts';
+import { confinedSettings, LIVE_MODEL } from './live-harness.ts';
 
 /**
  * The session itself: an agent started as a user starts one, on the site of
@@ -108,9 +102,6 @@ export async function confinedAgent({
       home: agent.home,
       configFolder: agent.configFolder,
       certificate: agent.certificateFile,
-      interfaces: Object.values(networkInterfaces()).flatMap((addresses) =>
-        (addresses ?? []).map(({ address }) => address),
-      ),
       environment: process.env,
     });
     await writeFile(
@@ -118,17 +109,7 @@ export async function confinedAgent({
       `${JSON.stringify(settings, null, 2)}\n`,
     );
     await agent.setUp(site.commands, TOKENS.first);
-    const problem = confinementProblem({
-      ...at,
-      root: agent.root,
-      workFolder: agent.workFolder,
-      environment: {
-        HOME: agent.home,
-        CLAUDE_CONFIG_DIR: agent.configFolder,
-        NODE_EXTRA_CA_CERTS: agent.certificateFile,
-      },
-      args: [...site.commands.start.split(' ').slice(1), '--model', LIVE_MODEL],
-    });
+    const problem = await agent.confinementProblem(site.commands.start);
     if (problem !== undefined) throw new Error(`The agent is not confined: ${problem}.`);
     return agent;
   } catch (error) {
@@ -231,8 +212,8 @@ function watched({
     entries()
       .filter((entry) => entry.type === type)
       .flatMap((entry) =>
-        blocksOf(entry)
-          .map((block) => ({ at: atOf(entry) - from, text: textOf(block) }))
+        entryBlocks(entry)
+          .map((block) => ({ at: atOf(entry) - from, text: blockText(block) }))
           .filter(({ text }) => text !== ''),
       );
   const loopCalls = (): readonly SiteRequest[] =>
@@ -248,7 +229,7 @@ function watched({
       const [fault] = site.faults();
       if (fault !== undefined) ended ??= { name: 'the site failed', detail: fault };
       if (error !== undefined) {
-        ended ??= { name: 'the API erred', detail: blocksOf(error).map(textOf).join(' ') };
+        ended ??= { name: 'the API erred', detail: entryBlocks(error).map(blockText).join(' ') };
       }
       return {
         ...usageOf(transcripts()),
@@ -260,11 +241,17 @@ function watched({
       spans: times.spans,
       assignments: [...watch.assignments],
       calls: loopCalls().map((call) => recordedCall(call, from)),
-      reached: reachedOf(site, watch, from),
+      reached: reachedOf({
+        site,
+        entries: entries(),
+        assignments: watch.assignments,
+        idleCut: watch.idleCut,
+        from,
+      }),
       prompts: [...watch.prompts],
       said: texts('assistant'),
       ownTools: entries().flatMap((entry) =>
-        blocksOf(entry)
+        entryBlocks(entry)
           .filter(({ type, name }) => type === 'tool_use' && !isOfTheSite(String(name)))
           .map(({ name }) => ({ at: atOf(entry) - from, name: String(name) })),
       ),
@@ -378,152 +365,9 @@ function stagesOf(
   return times.stages.map(({ name, boundMs }) => ({
     name,
     boundMs,
-    play: plays[name as StageName],
+    play: plays[name],
   }));
 }
-
-/** The return whose answer was cut. */
-const theReturnCut = (site: HostedTlsSite): SiteRequest | undefined =>
-  site.requests().find(({ tool, cut }) => tool === 'return_check' && cut);
-
-/** The older agent's waiting call, answered once another agent called. */
-function theCallTakenOver(site: HostedTlsSite): SiteRequest | undefined {
-  const newer = site.requests().find(({ by, tool }) => by === 'another agent' && tool);
-  if (newer === undefined) return undefined;
-  return site
-    .requests()
-    .find(
-      ({ by, tool, endedAt, answer, cut }) =>
-        by === "the user's agent" &&
-        tool === 'next_assignment' &&
-        answer !== undefined &&
-        !cut &&
-        (endedAt ?? 0) >= newer.at,
-    );
-}
-
-/** What of the session's course is seen until now, by the site's requests and the transcript. */
-function reachedOf(site: HostedTlsSite, watch: Watch, from: number): Reached {
-  const waits = site
-    .requests()
-    .filter(({ by, tool }) => by === "the user's agent" && tool === 'next_assignment');
-  const [first, , third] = watch.assignments;
-  const times: Readonly<Record<keyof Reached, number | undefined>> = {
-    moved: whenMoved(waits[0], watch.entries()),
-    taken: site.statesOf(first ?? '').find(({ state }) => state === 'taken')?.at,
-    cut: watch.idleCut?.endedAt,
-    givenAgain: waits.find(
-      ({ answer, cut }) => third !== undefined && !cut && answer?.includes(third),
-    )?.endedAt,
-    answerCut: theReturnCut(site)?.endedAt,
-    takenOver: theCallTakenOver(site)?.endedAt,
-  } as const;
-  return Object.fromEntries(
-    Object.entries(times).flatMap(([name, at]) => (at === undefined ? [] : [[name, at - from]])),
-  );
-}
-
-/** When the model was told that its first call goes on in the background: it has a result, and the call was still open. */
-function whenMoved(
-  first: SiteRequest | undefined,
-  entries: readonly TranscriptEntry[],
-): number | undefined {
-  const call = entries.flatMap(blocksOf).find(({ name }) => name === LOOP_TOOL.next);
-  const told = entries.find((entry) =>
-    blocksOf(entry).some(
-      ({ type, tool_use_id }) => type === 'tool_result' && tool_use_id === call?.id,
-    ),
-  );
-  if (first === undefined || call === undefined || told === undefined) return undefined;
-  const at = atOf(told);
-  return at < (first.endedAt ?? Number.POSITIVE_INFINITY) ? at : undefined;
-}
-
-/** A call as it is judged and kept: which assignment it returns is its `id`. */
-function recordedCall(
-  { tool = '', by, at, endedAt, arguments: given = {} }: SiteRequest,
-  from: number,
-): LoopCall {
-  const { assignment, ...rest } = given;
-  return {
-    tool,
-    by,
-    arguments: assignment === undefined ? rest : { id: assignment, ...rest },
-    at: at - from,
-    ...(endedAt === undefined ? {} : { endedAt: endedAt - from }),
-  };
-}
-
-/** How many times a dialog's key is pressed before the dialog counts as one that stays. */
-const PRESSES = 3;
-
-/** What becomes of the dialogs of an agent. */
-interface DialogsTold<Answer> {
-  /** One is answered: it is gone from the screen. */
-  answered(answer: Answer): void;
-  /** One stays, whatever is pressed: no other is answered after it. */
-  stays(answer: Answer): void;
-}
-
-/**
- * Answers each dialog of an agent as it shows, until the agent is gone or
- * one stays.
- *
- * @param answerOf - The answer to the dialog a screen shows; none when it shows none.
- */
-export async function answersDialogs<
-  Answer extends { readonly key: string; readonly dialog: string },
->(
-  session: AgentSession,
-  answerOf: (screen: string) => Answer | undefined,
-  told: DialogsTold<Answer>,
-): Promise<void> {
-  const shown = async (): Promise<Answer | undefined> => answerOf(await session.screen());
-  /** Whether it went, a key the agent dropped pressed again. */
-  const goes = async ({ key, dialog }: Answer): Promise<boolean> => {
-    for (let presses = 1; presses <= PRESSES; presses++) {
-      await (key === 'Escape' ? session.press(key) : session.type(key));
-      const isGone = async () => (await shown())?.dialog !== dialog;
-      if (await cameTrue(isGone, PATIENCE.dialogAnswered)) return true;
-    }
-    return false;
-  };
-  try {
-    for (;;) {
-      const answer = await shown();
-      if (answer === undefined) {
-        await pause(POLL.dialog);
-      } else if (await goes(answer)) {
-        told.answered(answer);
-      } else {
-        told.stays(answer);
-        return;
-      }
-    }
-  } catch (error) {
-    // A terminal that is gone shows nothing, and its end is told elsewhere.
-    if (await session.isLive().catch(() => false)) {
-      throw new Error(`The dialogs could not be read: ${messageOf(error)}`);
-    }
-  }
-}
-
-type Block = Readonly<Record<string, unknown>>;
-
-/** The blocks of a message; a text alone is one block. */
-function blocksOf({ message }: TranscriptEntry): readonly Block[] {
-  const { content } = (message ?? {}) as { content?: string | readonly Block[] };
-  return typeof content === 'string' ? [{ type: 'text', text: content }] : (content ?? []);
-}
-
-/** The text of a block, its own or its result's. */
-function textOf({ text, content }: Block): string {
-  if (typeof text === 'string') return text;
-  if (typeof content === 'string') return content;
-  return Array.isArray(content) ? content.map(textOf).join('') : '';
-}
-
-const atOf = ({ timestamp }: TranscriptEntry): number => Date.parse(String(timestamp));
 
 const isOfTheSite = (tool: string): boolean => tool.startsWith(`mcp__${QUEST}__`);
 

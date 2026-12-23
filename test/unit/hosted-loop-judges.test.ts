@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentSignalError, trustFolder, useAgentVersionFrom } from '../contract/dialog-keys.ts';
 import {
   type Closer,
-  dialogAnswer,
   type Findings,
   keepFindings,
   LIMITS,
@@ -15,6 +14,7 @@ import {
   SHORT_TIMES,
   type Stage,
 } from '../live/hosted-loop.ts';
+import { dialogAnswer } from '../live/hosted-loop-dialogs.ts';
 import {
   type Cause,
   type CauseName,

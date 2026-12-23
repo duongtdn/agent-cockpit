@@ -15,8 +15,8 @@ import {
 
 /**
  * How the one session of a user's agent on the real model is run, whatever it
- * is made of: its times and limits, how it is brought to its end, how its
- * dialogs are answered, and what is kept of it. The same run is rehearsed on
+ * is made of: its times and limits, how it is brought to its end, and
+ * what is kept of it. The same run is rehearsed on
  * the scripted API.
  */
 
@@ -42,7 +42,7 @@ export const LIMITS: Limits = {
 export interface Timetable {
   readonly spans: LoopRecord['spans'];
   /** The stages, in order, each with how long it may take before the next is staged. */
-  readonly stages: readonly { readonly name: string; readonly boundMs: number }[];
+  readonly stages: readonly { readonly name: StageName; readonly boundMs: number }[];
   readonly limits: Limits;
   /** When the agent's terminal ends itself, whoever still runs then. */
   readonly terminalEndsAfterMs: number;
@@ -307,60 +307,6 @@ async function closedWithin({ name, close }: Closer, boundMs: number): Promise<v
   } finally {
     clearTimeout(bound);
   }
-}
-
-/** What a dialog of the agent is answered. */
-export interface DialogAnswer {
-  /**
-   * The option's own key: `2`, "don't ask again", for a tool of the loop's;
-   * the `No` of any other dialog, or `Escape` where it has none with a number.
-   */
-  readonly key: string;
-  readonly answer: "don't ask again" | 'no';
-  /** The dialog's own lines, and nothing of the screen above them; its options alone when no rule parts the two. */
-  readonly dialog: string;
-}
-
-/**
- * Tells how to answer the dialog a screen shows, by what the dialog names in
- * its title: whatever it cannot read is answered No.
- *
- * @param screen - What the terminal shows.
- * @param server - The name of the site's MCP server.
- * @returns The answer; none when no dialog is shown.
- */
-export function dialogAnswer(screen: string, server: string): DialogAnswer | undefined {
-  const lines = screen.split('\n').map((line) => line.trimEnd());
-  const isSelected = (line: string): boolean => /^\s*❯\s+\S/u.test(line);
-  const isOption = (line: string): boolean => isSelected(line) || /^\s*\d\.\s+\S/u.test(line);
-  const rule = lines.findLastIndex((line) => /^─+$/u.test(line));
-  // Over the rule is the conversation, and at its top the start's banner, which names the
-  // account. With no rule nothing tells them from the dialog, but for its options.
-  const own = rule === -1 ? lines.filter(isOption) : lines.slice(rule + 1).filter(Boolean);
-  if (!own.some(isSelected)) return undefined;
-  const dialog = own.join('\n');
-  const options = own.flatMap((line) => {
-    const [, digit, label] = /^\s*(?:❯\s*)?(\d)\.\s+(.+)$/u.exec(line) ?? [];
-    return digit === undefined || label === undefined ? [] : [{ digit, label }];
-  });
-  const [kind, tool] = own.map((line) => line.trim());
-  const remembers = options.find(({ digit, label }) => digit === '2' && label.startsWith('Yes,'));
-  if (kind === 'Tool use' && tool !== undefined && remembers && isOfTheLoop(tool, server)) {
-    return { key: remembers.digit, answer: "don't ask again", dialog };
-  }
-  const no = options.findLast(({ label }) => /^No\b/u.test(label));
-  return { key: no?.digit ?? 'Escape', answer: 'no', dialog };
-}
-
-/** Whether a dialog's line names a tool of the assignment loop, of this very server. */
-function isOfTheLoop(line: string, server: string): boolean {
-  const start = `${server} — `;
-  return (
-    line.startsWith(start) &&
-    /^(?:Next Assignment|Return [A-Z][A-Za-z ]*|Fail Assignment) Tool: \(MCP\)$/u.test(
-      line.slice(start.length),
-    )
-  );
 }
 
 /**
