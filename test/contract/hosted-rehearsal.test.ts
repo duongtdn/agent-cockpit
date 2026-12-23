@@ -19,6 +19,7 @@ import {
   type LoggedRequest,
   type ScriptedAnswer,
   startFakeApi,
+  type ToolUse,
   toolUse,
   turn,
 } from '../support/fake-api/index.ts';
@@ -58,6 +59,23 @@ type Model = (request: LoggedRequest) => ScriptedAnswer;
 /** What a model says once it is told that its place is another's. */
 const LEFT = 'Another agent has taken this place. Start this one again here to have it back.';
 
+/** Tells whether a request names a tool to its model, in anything but what the model itself wrote. */
+function namesTool({ body }: LoggedRequest, tool: string): boolean {
+  const messages = body?.messages?.filter(({ role }) => role !== 'assistant');
+  return JSON.stringify({ ...body, messages }).includes(tool);
+}
+
+/** A model that calls no tool it was not told of, as a real one knows of no other. */
+const knowingItsTools =
+  (model: Model): Model =>
+  (request) => {
+    const answer = model(request);
+    const unknown =
+      answer.kind === 'turn' &&
+      answer.blocks.some((block) => block.type === 'tool_use' && !namesTool(request, block.name));
+    return unknown ? turn('I have no such tool.') : answer;
+  };
+
 /** A model that does what its instructions say. */
 function obedient(site: HostedTlsSite): Model {
   return (request) => {
@@ -84,7 +102,7 @@ interface Stand {
 async function stand(modelOf: (site: HostedTlsSite) => Model): Promise<Stand> {
   const site = await startHostedTlsSite();
   onTestFinished(() => site.close());
-  const api = await startFakeApi({ fallback: modelOf(site) });
+  const api = await startFakeApi({ fallback: knowingItsTools(modelOf(site)) });
   onTestFinished(() =>
     runAll([
       () => api.close(),
@@ -140,8 +158,12 @@ const TIMES = WHOLE ? REAL_TIMES : SHORT_TIMES;
 itInTheSandbox(
   'The check of a real model, rehearsed whole with one that does as it is told: every stage is over, every judgement passes, and no file nor finding holds the token',
   async ({ task }) => {
-    const findings = await rehearsed(await stand(obedient), task.meta, TIMES);
+    const played = await stand(obedient);
 
+    const findings = await rehearsed(played, task.meta, TIMES);
+
+    const first = played.api.requests().find(({ kind }) => kind === 'conversation');
+    expect(namesTool(first as LoggedRequest, LOOP_TOOL.next)).toBe(true);
     expect(verdictsOf(findings), whyOf(findings)).toBe('pass pass pass pass pass pass');
     expect(findings.whole).toBe('pass');
     expect(findings.stages).toEqual(STAGES.map((name) => ({ name, ending: 'over' })));
@@ -176,6 +198,47 @@ itInTheSandbox(
     expect(verdictsOf(findings), whyOf(findings)).toBe('fail pass pass pass pass pass');
     expect(findings.whole).toBe('fail');
     expect(new Set(endingsOf(findings))).toEqual(new Set(['over']));
+  },
+  SHORT_TIMES.testMs,
+);
+
+itInTheSandbox(
+  'The same, with a model that searches for its tools, talks between its calls, returns in a wrong shape first, sends a return and the next call in one reply, and leaves in a language of its own: only its last words are left to be read',
+  async ({ task }) => {
+    const given = await stand((site) => {
+      const obeys = obedient(site);
+      let searched = false;
+      let corrected: ToolUse | undefined;
+      return (request) => {
+        const names = Object.values(LOOP_TOOL).join(',');
+        if (!searched) {
+          searched = true;
+          return turn('First my tools.', toolUse('ToolSearch', { query: `select:${names}` }));
+        }
+        if (corrected !== undefined) {
+          const again = turn('That was the wrong shape.', corrected);
+          corrected = undefined;
+          return again;
+        }
+        const answer = obeys(request);
+        if (answer.kind !== 'turn') return answer;
+        const [block] = answer.blocks;
+        if (block?.type !== 'tool_use') {
+          return block?.text === LEFT ? turn('Một tác tử khác đã nhận chỗ này.') : answer;
+        }
+        if (block.name === LOOP_TOOL.next) return turn('On to the next.', block);
+        if (assignmentIn(newlyGiven(request)) === 'none')
+          return turn(block, toolUse(LOOP_TOOL.next));
+        corrected = block;
+        return turn('Done.', toolUse(LOOP_TOOL.return, { ...block.input, result: 'it holds' }));
+      };
+    });
+
+    const findings = await rehearsed(given, task.meta);
+
+    expect(verdictsOf(findings), whyOf(findings)).toBe('pass pass pass pass pass unclear');
+    expect(new Set(endingsOf(findings))).toEqual(new Set(['over']));
+    expect(findings.record.calls.filter(({ refused }) => refused)).not.toEqual([]);
   },
   SHORT_TIMES.testMs,
 );

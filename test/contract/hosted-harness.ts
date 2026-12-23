@@ -80,6 +80,14 @@ export function waitsInTheBackground(
   return open !== undefined && whenMoved(open, entries) !== undefined;
 }
 
+/** Tells whether the agent has the names of the site's tools, by a listing answered after a number of requests. */
+export function hasListedTheTools(site: HostedTlsSite, after = 0): boolean {
+  return site
+    .requests()
+    .slice(after)
+    .some(({ asks, status }) => asks === 'tools/list' && status === 200);
+}
+
 /** How many times Enter is pressed on a prompt that stays in the box, as the driver does. */
 const ENTER_PRESSES = 3;
 
@@ -225,14 +233,7 @@ export async function startHostedRow(options: HostedRowOptions = {}): Promise<Ho
       const from = site.requests().length;
       const session = await agent.start(site.commands.start);
       await trustsTheFolder(session);
-      await until(() =>
-        expect(
-          site
-            .requests()
-            .slice(from)
-            .find(({ asks }) => asks === 'tools/list')?.status,
-        ).toBe(200),
-      );
+      await until(() => expect(hasListedTheTools(site, from)).toBe(true));
       return session;
     },
     waits: (session, said) =>

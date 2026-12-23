@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import {
   assertNothingLeftOf,
+  hasListedTheTools,
   trustsTheFolder,
   typesPrompt,
   waitsInTheBackground,
@@ -330,6 +331,8 @@ function stagesOf(
   const plays: Readonly<Record<StageName, Stage['play']>> = {
     'the first call moves to the background': async (signal) => {
       await trustsTheFolder(session);
+      // The model is told of the site's tools, in its first turn, only once the agent has them.
+      await until(signal, () => hasListedTheTools(site));
       watch.prompts.push(watch.now());
       await typesPrompt(session, PROMPT);
       watch.answerDialogs();
