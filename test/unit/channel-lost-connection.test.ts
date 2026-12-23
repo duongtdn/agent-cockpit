@@ -17,7 +17,8 @@ import { handshakeText } from '../support/handshake-text.ts';
 
 /**
  * Calls sent one behind another on one connection, and that is lost: Node
- * answers them in line, and tells the ones that wait nothing of its end.
+ * answers them in line, and many of its versions tell the ones that wait
+ * nothing of its end.
  */
 
 afterEach(closeServedChannels);
@@ -84,7 +85,8 @@ describe('calls in line on a connection that is lost', () => {
     const { socket } = await sendInLine(channel, [toolCall(1, 'slow'), toolCall(2, 'slow')]);
     await eventually(() => expect(checks).toBe(2));
     socket.resetAndDestroy();
-    await eventually(() => expect(channel.lost()).toBe(1));
+    // One or both: a newer Node tells the call that waits in line too.
+    await eventually(() => expect(channel.lost()).toBeGreaterThan(0));
     held.release();
     await eventually(() => expect(over).toBe(2));
     await new Promise((resolve) => setImmediate(resolve));

@@ -6,9 +6,10 @@ const TOLD_WHEN_LOST = new WeakMap<Socket, Set<() => void>>();
 
 /**
  * Tells once when a response is over: ended, or its client gone. Node
- * answers the requests of one connection in line, and tells a response that
- * waits behind another nothing of their connection's end: its own `close`
- * alone would be waited for in vain.
+ * answers the requests of one connection in line, and many of its versions
+ * (24.11, not 24.24) tell a response that waits behind another
+ * nothing of their connection's end: its own `close` alone would be waited
+ * for in vain.
  *
  * @param response - The response, its client not known to be gone.
  * @param told - Called once.
