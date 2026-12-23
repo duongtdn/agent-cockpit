@@ -1621,9 +1621,9 @@ key: `a-z`, `0-9` and `-`, 100 characters at most.
 | 408    | Its body did not come whole within 30 seconds.                                                                                                                       |
 | 500    | A body parser of the app's read its body first (above).                                                                                                              |
 
-A proxy in front that refuses a request answers 429 or 503 too, never 401 or
-403 for anything but a bad token: Claude Code takes either for a token
-rejected, and hides the text from its model.
+A proxy in front that refuses a request (a rate limit, say) should answer 429
+or 503 too, and keep 401 and 403 for a bad token: Claude Code takes those two
+for a token rejected, and its model is not given the answer's text.
 
 **One agent has the work of a place**, a place being a user and a key: the
 one that came to wait there last.
@@ -1697,13 +1697,13 @@ What does not fit throws `invalid-options`, every issue at once, no value
 repeated; so does any other option. It reads and starts nothing. The commands
 are for a POSIX shell (Linux, macOS, WSL): show them as text, escaped as any.
 
-| Command       | When the user runs it                     | What it does                                                                                                                                                                                                              |
-| ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `keepToken`   | Once a machine, and again for a new token | Asks for the token, shows nothing of it, and keeps it in `tokenFile`, which their account alone can read. What is typed before its question appears, the terminal does show. A waiting agent takes a new token by itself. |
-| `addEntry`    | Once a folder, in it                      | Adds the server to Claude Code's own configuration, for that folder alone. Where the folder has one of that name, the agent says so and changes nothing: `removeEntry` first.                                             |
-| `start`       | Each time, in the folder                  | Starts Claude Code in `default` mode.                                                                                                                                                                                     |
-| `removeEntry` | In the folder                             | Undoes `addEntry`.                                                                                                                                                                                                        |
-| `forgetToken` | Once a machine                            | Undoes `keepToken`, for every folder.                                                                                                                                                                                     |
+| Command       | When the user runs it                     | What it does                                                                                                                                                                                                           |
+| ------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keepToken`   | Once a machine, and again for a new token | Asks for the token, shows nothing of it, and keeps it in `tokenFile`, which their account alone can read. Paste only once it asks: what comes before, the terminal shows. A waiting agent takes a new token by itself. |
+| `addEntry`    | Once a folder, in it                      | Adds the server to Claude Code's own configuration, for that folder alone. Where the folder has one of that name, the agent says so and changes nothing: `removeEntry` first.                                          |
+| `start`       | Each time, in the folder                  | Starts Claude Code in `default` mode.                                                                                                                                                                                  |
+| `removeEntry` | In the folder                             | Undoes `addEntry`.                                                                                                                                                                                                     |
+| `forgetToken` | Once a machine                            | Undoes `keepToken`, for every folder.                                                                                                                                                                                  |
 
 **No command holds a token, and no option takes one**: the user types theirs
 into their own terminal, so it is in no shell's history, no folder and no
@@ -1712,6 +1712,12 @@ of `url` cannot be told from one: never put a token in `name`, `url` or `key`.
 A token is made of `A-Z a-z 0-9 . _ ~ + / = -`, and `keepToken` refuses any
 other. One token serves every key at the same name, host and port. Every
 program the user runs can read its file, the agent's commands included.
+
+**The first start in a folder asks whether to trust it**, before anything is
+sent to the site, and "No, exit" is what is selected. The dialog says that the
+folder runs a command to make its headers (`headersHelper`) and in which file
+that is declared, but not which command: tell the user on your page that it is
+`cat` of `tokenFile`, and nothing else.
 
 **`start` asks for `default` mode**, where the agent asks its person before it
 acts, the loop's own tools at their first call among it. Until that first

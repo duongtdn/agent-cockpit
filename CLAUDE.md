@@ -186,9 +186,9 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   dialog is told by its own lines, a stage that threw by its first line. The
   same body runs on the scripted API in
   `test/contract/hosted-rehearsal.test.ts`, at short times in `pnpm check`,
-  and once at the real ones with `COCKPIT_REHEARSE_WHOLE=1 pnpm test:contract
-  test/contract/hosted-rehearsal.test.ts`: both are green on the commit `L6`
-  is run on, by `COCKPIT_LIVE_TOKEN=<token> pnpm test:live -t 'L6 —'`.
+  and once at the real ones with
+  `COCKPIT_REHEARSE_WHOLE=1 pnpm test:contract test/contract/hosted-rehearsal.test.ts`:
+  both are green on the commit `L6` is run on, by `COCKPIT_LIVE_TOKEN=<token> pnpm test:live -t 'L6 —'`.
 - `pnpm test:e2e` runs `test/e2e/`: Playwright's Chromium through an
   example app of `examples/`, started as its `DEMO.md` says
   (`test/support/example-app.ts`), on the built package, against the
