@@ -16,7 +16,7 @@ import {
   SITE,
   SITE_HOST,
 } from '../support/hosted-pages.ts';
-import { ANN, BOB, hostedUser, pendingOf } from '../support/hosted-users.ts';
+import { ANN, BOB, hostedUser, pendingOf, refusalIn } from '../support/hosted-users.ts';
 import { fullPages } from '../support/hosted-weights.ts';
 import {
   type HostedWorld,
@@ -36,6 +36,7 @@ import {
 
 useHostedWorlds();
 
+const LIMIT = { code: 'refused', cause: 'limit' };
 const AGENTS_LIMITS = { callBytes: 8 * PAGES.bodyBytes, callsPerUser: 3 };
 
 const worldOf = (origins: readonly string[] = [SITE, OTHER_SITE]) =>
@@ -467,17 +468,25 @@ describe('a probe that sends the page’s own text', () => {
     expect(page.open).toBe(true);
   });
 
+  it('is told whose the page is by the refusal at the limit of the person’s pages too, which is else as it was', async () => {
+    const world = worldOf();
+    const page = await world.page(ANN, { path: PATH });
+    for (let more = 1; more < PAGES.sockets; more += 1) world.opens(ANN);
+    await settle();
+
+    const refusal = await probed(world);
+    const plain = await world.posted(ANN, FOLLOW_CHANNEL_PATH, undefined, { method: 'GET' });
+
+    expect([refusal.status, refusalIn(refusal.body)]).toEqual([403, LIMIT]);
+    expect(refusal.headers['cockpit-viewer']).toBe(page.first.viewer);
+    const { 'cockpit-viewer': _mark, ...others } = refusal.headers;
+    expect(plain.headers).not.toHaveProperty('cockpit-viewer');
+    expect([refusal.body, others]).toEqual([plain.body, plain.headers]);
+  });
+
   it.each<[string, number, PageRequest, (world: HostedWorld) => unknown]>([
     ['nobody signed in', 401, { cookie: null }, () => {}],
     ['another origin', 403, { headers: { origin: EVIL } }, () => {}],
-    [
-      'too many pages',
-      403,
-      {},
-      (world) => {
-        for (let page = 0; page < PAGES.sockets; page += 1) world.opens(ANN);
-      },
-    ],
     [
       'a lookup that fails',
       503,
