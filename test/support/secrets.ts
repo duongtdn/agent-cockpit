@@ -121,8 +121,21 @@ export function createSecrets(): Secrets {
           ),
       ];
       const found = new Set<string>();
+      // By how each begins: a day of pings makes thousands of both, too many to try each in each.
+      const begins = Math.min(...forms.map(([, form]) => form.length));
+      const byBeginning = new Map<string, [Kind, string][]>();
+      for (const [kind, form] of forms) {
+        const beginning = form.slice(0, begins);
+        const alike = byBeginning.get(beginning);
+        if (alike === undefined) byBeginning.set(beginning, [[kind, form]]);
+        else alike.push([kind, form]);
+      }
       for (const [place, text] of textsOf(shown)) {
-        for (const [kind, form] of forms) if (text.includes(form)) found.add(`${kind} in ${place}`);
+        for (let at = 0; at + begins <= text.length; at += 1) {
+          for (const [kind, form] of byBeginning.get(text.slice(at, at + begins)) ?? []) {
+            if (text.startsWith(form, at)) found.add(`${kind} in ${place}`);
+          }
+        }
       }
       return [...found];
     },

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { toolError } from '../support/channel-client.ts';
 import { assignmentIn } from '../support/channel-loop.ts';
 import {
@@ -354,5 +354,44 @@ describe('what a user settled', () => {
 
     await cancelled('ann', 'k2', 1);
     expect([await known(first), await known(second)]).toEqual(['unknown-id', 'nothing-to-cancel']);
+  });
+});
+
+describe('what a user used up', () => {
+  it('is theirs again once their agents left, were revoked or lapsed; nothing of them runs on', async () => {
+    const world = hostedWorld();
+    const { cockpit } = world;
+    const leaves = await world.connected('ann', 'k1');
+    await leaves.cancel((await leaves.wait()).rpcId);
+    const closes = await world.connected('ann', 'k2');
+    (await closes.wait()).close();
+    (await closes.ask()).close();
+    await cockpit.revoke('ann');
+    const revoked = await world.connected('ann', 'k3');
+    await revoked.wait();
+    await world.assign('ann', 'k3', 'a');
+    await revoked.wait();
+    await cockpit.revoke('ann');
+    const lapses = await world.connected('ann', 'k4');
+    await lapses.wait();
+    await world.assign('ann', 'k4', 'b');
+
+    await pass(HOSTED.keptMs + HOSTED.hourMs);
+    expect(world.linesSince(0)).toContain('lost b ann/k4');
+    // The hourly one alone.
+    expect(vi.getTimerCount()).toBe(1);
+
+    const agents: HostedAgent[] = [];
+    for (const _ of upTo(HOSTED.sessionsPerUser)) {
+      agents.push(await world.connected('ann', `k${(agents.length % HOSTED.keysPerUser) + 1}`));
+    }
+    expect((await (agents[0] as HostedAgent).send(PING)).status).toBe(200);
+    const held: HostedExchange[] = [];
+    for (const agent of agents.slice(0, HOSTED.keysPerUser)) held.push(await agent.wait());
+    expect(held.filter(isHeld)).toHaveLength(HOSTED.keysPerUser);
+    await asks(agents[0] as HostedAgent, HOSTED.callsPerUser - HOSTED.keysPerUser);
+
+    await cockpit.close();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -117,6 +117,7 @@ export class Places {
   readonly #keysPerUser: number;
   /** By user, then by the session's id, in the order they began. No user without a session is kept. */
   readonly #users = new Map<string, Map<string, AgentSession>>();
+  /** Those ended too, until all that is told of their end is. */
   readonly #byConnection = new Map<string, AgentSession>();
   /** The rank given last. */
   #ranks = 0;
@@ -167,7 +168,7 @@ export class Places {
    * Finds a session by its connection.
    *
    * @param connection - The connection, as the records name it.
-   * @returns The session, until it is ended.
+   * @returns The session, until its end was told.
    */
   of(connection: string): AgentSession | undefined {
     return this.#byConnection.get(connection);
@@ -220,19 +221,20 @@ export class Places {
   }
 
   /**
-   * Ends a session: what it holds is settled, each told, and its id is
-   * unknown from then on.
+   * Ends a session: its id is unknown from then on, and what it holds is
+   * settled, each told; all of it now, or, when a follower asks for it as it
+   * is told something, once that telling is over.
    *
    * @param session - The session; nothing happens to one ended before.
    */
   end(session: AgentSession): void {
-    // First: what is told of it names its place.
-    this.#runtime.closeConnection(session.connection);
-    this.#byConnection.delete(session.connection);
     const { user } = session.target;
     const sessions = this.#users.get(user);
     sessions?.delete(session.id);
     if (sessions?.size === 0) this.#users.delete(user);
+    this.#runtime.closeConnection(session.connection);
+    // Not before the step under way ends: what it tells yet names the session's place.
+    queueMicrotask(() => this.#byConnection.delete(session.connection));
   }
 
   /**

@@ -1,0 +1,1759 @@
+/**
+ * A hosted cockpit, whatever the order of what happens to it: a generated
+ * test of the real endpoint with its users, tokens and sessions, its
+ * requests made in memory, on fake timers. Two users, one of them with two
+ * tokens, two keys, five sessions at most, small bounds, a line of two, a
+ * grace of a second, a silence limit over three of the times an assignment
+ * is held before it is given again.
+ *
+ * After every command it holds, from what the followers were told, what each
+ * call was answered and the clock, never from a second copy of the ranks or
+ * of the machine:
+ *
+ * - (H1) the open assignments of a place are those of the connection its
+ *   last presence names, and a waiting call is held there for it alone: one,
+ *   or two while one stands by;
+ * - (H2) an assignment is told queued, then taken, then settled once; taken
+ *   again only with another connection of the same agent; told and given no
+ *   more once settled;
+ * - (H3) no assignment is given to two agents; the same one is given it
+ *   again only with the note, 2 s at the soonest after the call that began
+ *   to wait for it, and 90 s each later time;
+ * - (H4) at a place, assignments are taken in the order they were assigned,
+ *   and those in line have the places 1 to n;
+ * - (H5) nothing of the app's is written to a call open before it was due but
+ *   after its token was asked about and its agent answered, both since then;
+ * - (H6) an agent loses its place for a reason of its own, or to one that
+ *   began to wait later;
+ * - (H7) every held call that ended has its reason in what the test did;
+ * - (H8) one whose agent, known to answer, did not is over in its time;
+ * - (H9) a cancellation whose token could not be judged ends the call it was
+ *   made for, and no other;
+ * - (H10) nothing begun before `revoke` resolved is told, written or served
+ *   after, and a 401 goes to nobody else;
+ * - (H11) `assign` answers by the presence read just before, and no bound is
+ *   passed, or said to be reached when it is not;
+ * - (H12) once the bounds have passed nothing is left open but what waits,
+ *   once the agents let go nothing at all; every promise has settled, no
+ *   failure was reported but the test's own, and no secret shows.
+ *
+ * Which of two requests let go by one command comes first is left to the
+ * code. What it tries is said in `test/support/generated-tests.ts`: a fixed
+ * seed, unless its variables name another. A failure prints the shrunk
+ * sequence and the command that replays it.
+ */
+
+import fc from 'fast-check';
+import { afterEach, describe, it, vi } from 'vitest';
+import { z } from 'zod';
+import { notice } from '../../src/channel/index.ts';
+import {
+  type ChannelAssignment,
+  type ChannelPresence,
+  type HostedPlace,
+  isCockpitError,
+} from '../../src/hosted/index.ts';
+import { cancellation, type Gate, gate, QUEST, toolCall } from '../support/channel-client.ts';
+import { checkGenerated, GENERATED_TESTS, runOf, timeoutOf } from '../support/generated-tests.ts';
+import {
+  beginHostedWorlds,
+  endHostedWorlds,
+  HOSTED,
+  HOSTED_TEXT,
+  type HostedAgent,
+  type HostedExchange,
+  type HostedWorld,
+  hostedWorld,
+  INITIALIZE,
+  isHeld,
+  settle,
+  UNJUDGED_STATUS,
+} from '../support/hosted-world.ts';
+
+const LINE_LIMIT = 2;
+const KEYS_PER_USER = 1;
+const CALLS_PER_USER = 4;
+const GRACE_MS = 1000;
+const SILENCE_LIMIT_MS = 300_000;
+const MOST_SESSIONS = 5;
+/** How long after a ping an agent that answers late does. */
+const LATE_MS = 20_000;
+const SETTLED = ['done', 'failed', 'cancelled', 'lost'];
+const MARK = 'claudecode/toolUseId';
+
+const USERS = ['ann', 'bob'] as const;
+type User = (typeof USERS)[number];
+/** The tokens, each named by its user and its number. */
+const TOKENS = ['ann-1', 'ann-2', 'bob-1'] as const;
+type TokenName = (typeof TOKENS)[number];
+const KEYS = ['k1', 'k2'] as const;
+type Key = (typeof KEYS)[number];
+const userOf = (token: TokenName): User => (token.startsWith('ann') ? 'ann' : 'bob');
+
+/** A moment: its place in the one order of all that was seen, and its time. */
+interface Moment {
+  readonly seq: number;
+  readonly at: number;
+  readonly step: number;
+}
+
+/** What `authenticate` does with a token from now on. */
+type Judging = 'well' | 'fails' | 'slow' | 'nobody';
+
+/** One call of the app's `authenticate`. */
+interface Judged {
+  readonly token: TokenName;
+  readonly began: Moment;
+  outcome: 'yes' | 'no' | 'failed' | undefined;
+  ended: Moment | undefined;
+  /** Whether the server asked by itself, for no request. */
+  readonly own: boolean;
+  /** Ends a slow one. */
+  end: ((outcome: 'yes' | 'failed') => void) | undefined;
+}
+
+/** A request that reached the server. */
+interface Sent {
+  readonly session: Session | undefined;
+  readonly token: TokenName;
+  readonly came: Moment;
+  readonly exchange: HostedExchange;
+  readonly bodyHeld: boolean;
+  released: boolean;
+  /** When its body was whole. */
+  whole: Moment;
+  judged: Judged | undefined;
+  /** Whether its user was revoked while it was on its way or open. */
+  revoked: Moment | undefined;
+}
+
+/** A ping written on a call's stream, and the answers that reached the server. */
+interface Pinged {
+  readonly id: string | number;
+  readonly sent: Moment;
+  readonly answers: Sent[];
+}
+
+type Tool = 'next_assignment' | 'return_check' | 'fail_assignment' | 'say' | 'ask';
+
+/** A call of an agent's that reached the server. */
+interface Call {
+  readonly session: Session;
+  readonly tool: Tool;
+  readonly rpcId: number;
+  readonly mark: string;
+  readonly sent: Sent;
+  readonly pings: Pinged[];
+  /** What the check of its input waits for. */
+  readonly check: Gate | undefined;
+  /** What its agent did to let it go. */
+  letGo: boolean;
+  /** When it was first seen served: its status 200. */
+  served: Moment | undefined;
+  answer:
+    | { readonly written: Moment; readonly text: string; readonly isError: boolean }
+    | undefined;
+  /** When it was seen over. */
+  over: Moment | undefined;
+}
+
+/** An agent: the sessions the server can know as one, and when its first waiting call was let past the bounds. */
+interface Agent {
+  readonly ranked: number;
+}
+
+/** A session begun. */
+interface Session {
+  readonly name: string;
+  readonly token: TokenName;
+  readonly user: User;
+  readonly key: Key;
+  readonly client: HostedAgent;
+  /** Its connection, as the records name it. */
+  readonly connection: string;
+  readonly calls: Call[];
+  habit: 'at-once' | 'late' | 'never';
+  /** What waits for its line to be back; `undefined` while it is not cut. */
+  outbox: (() => void)[] | undefined;
+  agent: Agent | undefined;
+  /** Whether the server ended it, as far as the test made it so. */
+  ended: boolean;
+}
+
+/** An assignment, as the followers were told it. */
+interface Work {
+  readonly id: string;
+  readonly place: string;
+  readonly user: User;
+  readonly assigned: Moment;
+  readonly told: { readonly when: Moment; readonly record: ChannelAssignment & HostedPlace }[];
+  readonly given: {
+    readonly call: Call;
+    readonly when: Moment;
+    readonly note: string | undefined;
+  }[];
+}
+
+/** A call as a command draws it. */
+interface Drawn {
+  readonly tool: Tool;
+  readonly how?: 'whole' | 'bodyHeld' | 'checkHeld';
+  /** Which assignment a result or a failure names. */
+  readonly naming?: { readonly at: number; readonly last: boolean };
+  /** The agent's own mark of the call; a new one when left out. */
+  readonly mark?: string;
+}
+
+/** Who has each place, what each user has open and what each session is known by, before a step. */
+interface Standing {
+  readonly seq: number;
+  readonly holders: ReadonlyMap<string, ChannelPresence>;
+  readonly heldBy: ReadonlyMap<User, number>;
+  readonly receivedOf: ReadonlyMap<User, number>;
+  readonly marks: ReadonlyMap<Session, readonly string[]>;
+}
+
+/** Why a sequence broke one of the rules. */
+class Breach extends Error {
+  override readonly name = 'Breach';
+}
+
+function breach(rule: string, detail: unknown): never {
+  throw new Breach(`${rule}: ${JSON.stringify(detail)}`);
+}
+
+const placeOf = (user: string, key: string): string => `${user}/${key}`;
+const isTaken = ({ told }: Work): boolean => told.at(-1)?.record.state === 'taken';
+const isQueued = ({ told }: Work): boolean => told.at(-1)?.record.state === 'queued';
+const isSettled = ({ told }: Work): boolean => SETTLED.includes(told.at(-1)?.record.state ?? '');
+const pick = <T>(of: readonly T[], at: number): T | undefined => of[at % Math.max(of.length, 1)];
+
+/** Whether an earlier waiting call of the same session was over so, by the steps in which each was. */
+const servedBeside = (call: Call, isSo: (step: number, its: number) => boolean): boolean =>
+  call.session.calls.some(
+    (other) =>
+      other.tool === 'next_assignment' &&
+      other.served !== undefined &&
+      !wasRefused(other) &&
+      other.sent.came.seq < call.sent.came.seq &&
+      isSo(other.over?.step ?? Number.POSITIVE_INFINITY, call.over?.step ?? 0),
+  );
+
+/** Whether an answer to a ping reached the server while the ping was out, and was let in. */
+const inTime = (ping: Pinged): boolean =>
+  ping.answers.some(
+    ({ came, exchange }) =>
+      came.at <= ping.sent.at + HOSTED.pingWithinMs && exchange.status === 202,
+  );
+/**
+ * Whether one was by a moment, beyond doubt: before its time was over, and to a
+ * call still held. An answer to a ping of a call that is over may count, or not.
+ */
+const surelyInTime = (
+  { over }: Call,
+  ping: Pinged,
+  isBefore: (letIn: Moment) => boolean,
+): boolean =>
+  ping.answers.some(
+    ({ came, judged, exchange }) =>
+      came.at < ping.sent.at + HOSTED.pingWithinMs &&
+      exchange.status === 202 &&
+      judged?.ended !== undefined &&
+      isBefore(judged.ended) &&
+      (over === undefined || judged.ended.step < over.step),
+  );
+/** Whether one may still be let in, or was. */
+const maybeInTime = (ping: Pinged): boolean =>
+  inTime(ping) ||
+  ping.answers.some(
+    ({ came, exchange }) =>
+      came.at <= ping.sent.at + HOSTED.pingWithinMs && exchange.status === undefined,
+  );
+
+/** When a call was there to be served: its token judged, its body whole. */
+const openedAt = ({ whole, judged }: Sent): number =>
+  Math.max(whole.seq, judged?.ended?.seq ?? whole.seq);
+
+/** The cockpit, its users' agents and all the test saw of them. */
+class World {
+  readonly hosted: HostedWorld;
+  readonly sessions: Session[] = [];
+  readonly #tokens = new Map<TokenName, string>();
+  readonly #judging = new Map<TokenName, Judging>();
+  readonly #judged: Judged[] = [];
+  readonly #sent: Sent[] = [];
+  readonly #works = new Map<string, Work>();
+  readonly #presences = new Map<string, ChannelPresence & HostedPlace>();
+  /** Each `ask` told opened and not settled, by its id, with its connection. */
+  readonly #asked: { readonly id: string; readonly connection: string; settled: boolean }[] = [];
+  /** Each answer the app gave, by the connection whose request it is for. */
+  readonly #responses: { readonly connection: string; readonly when: Moment }[] = [];
+  readonly #promises: { readonly of: string; settled: boolean }[] = [];
+  readonly #revocations: { readonly user: User; readonly when: Moment }[] = [];
+  readonly #checks: Gate[] = [];
+  /** Those a call is at. */
+  readonly #checking = new Set<Gate>();
+  /** What was seen wrong inside a sink or a stream, where a throw would be the cockpit's to catch. */
+  readonly #breaches: Breach[] = [];
+  #posting: Sent | undefined;
+  /** The next lookup fails, whatever its token's state. */
+  #failsOnce = false;
+  #seq = 0;
+  #step = 0;
+  #count = 0;
+  #armed: 'cancelAnother' | 'revoke' | undefined;
+  /** Whether the app acted from inside a follower, or revoked a user, in this step. */
+  #appActed = false;
+  /** The assignments told taken again in this step, with the connections of both. */
+  #passes: { readonly id: string; readonly from: string; readonly to: string }[] = [];
+
+  constructor() {
+    const checked = async ({ text }: { text: string }) => {
+      const at = /^slow (\d+)$/.exec(text)?.[1];
+      const held = this.#checks[Number(at)];
+      if (held === undefined) return true;
+      this.#checking.add(held);
+      await held.wait();
+      this.#checking.delete(held);
+      return true;
+    };
+    this.hosted = hostedWorld({
+      channel: {
+        ...QUEST,
+        say: notice({
+          description: 'Say something to the person.',
+          input: z.object({ text: z.string() }).refine(checked),
+        }),
+      } as unknown as typeof QUEST,
+      assignments: { lineLimit: LINE_LIMIT, grace: '1s', silenceLimit: '300s' },
+      limits: { keysPerUser: KEYS_PER_USER, callsPerUser: CALLS_PER_USER },
+    });
+    for (const token of TOKENS) {
+      const text = this.hosted.token(userOf(token));
+      this.#tokens.set(token, text);
+      this.#judging.set(token, 'well');
+      this.hosted.lookups(text, () => this.#judge(token));
+    }
+    this.hosted.onTold = (_line, record) => this.#hear(record);
+  }
+
+  #now(): Moment {
+    this.#seq += 1;
+    return { seq: this.#seq, at: Date.now(), step: this.#step };
+  }
+
+  // --- steps
+
+  /** Runs one command to rest, then checks every rule. */
+  async step(run: () => void | Promise<void>): Promise<void> {
+    this.#step += 1;
+    this.#appActed = false;
+    this.#passes = [];
+    const before = this.#standing();
+    await run();
+    await settle();
+    this.#check(before);
+  }
+
+  /** Who has each place, and how much each user has open: read before a step. */
+  #standing(): Standing {
+    return {
+      holders: new Map(this.#presences),
+      heldBy: new Map(USERS.map((user) => [user, this.#heldOf(user).length])),
+      receivedOf: new Map(USERS.map((user) => [user, this.#receiving(user)])),
+      marks: new Map(this.sessions.map((session) => [session, this.#marksOf(session)])),
+      seq: this.#seq,
+    };
+  }
+
+  // --- the app's side
+
+  #judge(token: TokenName): unknown {
+    const judged: Judged = {
+      token,
+      began: this.#now(),
+      own: this.#posting === undefined,
+      outcome: undefined,
+      ended: undefined,
+      end: undefined,
+    };
+    this.#judged.push(judged);
+    if (this.#posting !== undefined) this.#posting.judged = judged;
+    const ends = (outcome: 'yes' | 'no' | 'failed') => {
+      if (judged.outcome !== undefined) return;
+      judged.outcome = outcome;
+      judged.ended = this.#now();
+      judged.end = undefined;
+    };
+    const failure = () => new Error('The database is away.');
+    const judging = this.#failsOnce ? 'fails' : this.#judging.get(token);
+    this.#failsOnce = false;
+    if (judging === 'nobody') {
+      ends('no');
+      return undefined;
+    }
+    if (judging === 'fails') {
+      ends('failed');
+      throw failure();
+    }
+    if (judging === 'well') {
+      ends('yes');
+      return userOf(token);
+    }
+    return new Promise((resolve, reject) => {
+      judged.end = (outcome) => {
+        ends(outcome);
+        if (outcome === 'yes') resolve(userOf(token));
+        else reject(failure());
+      };
+      // The server waits no longer: from then on it failed, whatever comes.
+      setTimeout(() => ends('failed'), HOSTED.lookupMs);
+    });
+  }
+
+  lookups(token: TokenName, judging: Judging) {
+    this.#judging.set(token, judging);
+  }
+
+  settleLookup(at: number, outcome: 'yes' | 'failed') {
+    pick(
+      this.#judged.filter(({ end }) => end !== undefined),
+      at,
+    )?.end?.(outcome);
+  }
+
+  async assign(user: User, key: Key) {
+    const { channel } = this.hosted.cockpit;
+    const place = placeOf(user, key);
+    const { state } = channel.presence({ user, key });
+    const queued = this.#lineOf(place).length;
+    // The one on its way to a waiting call is not one behind another.
+    const behind = state === 'waiting' ? Math.max(queued - 1, 0) : queued;
+    this.#count += 1;
+    const outcome = await this.hosted.assign(user, key, `w${this.#count}`).then(
+      () => 'assigned',
+      (error: unknown) => (isCockpitError(error) ? error.code : String(error)),
+    );
+    const expected =
+      state === 'absent' ? 'agent-absent' : behind >= LINE_LIMIT ? 'line-full' : 'assigned';
+    if (outcome !== expected) breach('H11 assign', { place, state, queued, outcome, expected });
+  }
+
+  cancel(at: number) {
+    const work = pick([...this.#works.values()], at);
+    if (work !== undefined) this.#promise('cancel', this.hosted.cockpit.channel.cancel(work.id));
+  }
+
+  respond(at: number) {
+    const request = pick(this.#asked, at);
+    if (request === undefined) return;
+    if (!request.settled) {
+      this.#responses.push({ connection: request.connection, when: this.#now() });
+    }
+    this.#promise(
+      'respond',
+      this.hosted.cockpit.channel.respond(request.id, { answer: 'This one.' }),
+    );
+  }
+
+  /** Notes a promise of the cockpit's: it settles in the end, whichever way. */
+  #promise(of: string, promise: Promise<unknown>): void {
+    const noted = { of, settled: false };
+    this.#promises.push(noted);
+    const settled = () => {
+      noted.settled = true;
+    };
+    promise.then(settled, settled);
+  }
+
+  async revoke(user: User) {
+    this.#appActed = true;
+    // One on its way may be refused before the revocation is over.
+    const open = this.#sent.filter(
+      ({ token, exchange }) => userOf(token) === user && !exchange.ended && !exchange.destroyed,
+    );
+    await this.hosted.cockpit.revoke(user);
+    const when = this.#now();
+    this.#revocations.push({ user, when });
+    for (const sent of open) sent.revoked = when;
+    // Those ended by it were open when it began.
+    for (const call of this.#calls()) {
+      if (call.session.user === user && call.over === undefined) call.sent.revoked ??= when;
+    }
+    for (const session of this.sessions) if (session.user === user) session.ended = true;
+  }
+
+  arm(reentry: 'cancelAnother' | 'revoke') {
+    this.#armed = reentry;
+  }
+
+  /** The app's follower, told of a settlement while the step that made it still runs. */
+  #reenter(settled: Work): void {
+    const armed = this.#armed;
+    this.#armed = undefined;
+    if (armed === undefined) return;
+    this.#appActed = true;
+    if (armed === 'revoke') {
+      this.#promise('revoke', this.revoke(settled.user));
+      return;
+    }
+    const other = [...this.#works.values()].find((work) => work !== settled && !isSettled(work));
+    if (other !== undefined) {
+      this.#promise('cancel', this.hosted.cockpit.channel.cancel(other.id));
+    }
+  }
+
+  // --- what the followers are told
+
+  #hear(record: HostedPlace): void {
+    const when = this.#now();
+    const { user, key } = record.target;
+    const place = placeOf(user, key);
+    const { connection } = record as unknown as { connection?: string };
+    const revoked = this.#revocations.find((each) => each.user === user);
+    const known = this.sessions.find((session) => session.connection === connection);
+    if (revoked !== undefined && known?.ended === true && known.user === user) {
+      this.#breaches.push(new Breach(`H10 told of a session revoked: ${JSON.stringify(record)}`));
+    }
+    if ('by' in record) {
+      const { id } = record as unknown as { id: string };
+      const asked = this.#asked.find((request) => request.id === id);
+      if (asked !== undefined) asked.settled = true;
+      return;
+    }
+    if (!('state' in record)) {
+      const { id, kind } = record as unknown as { id: string; kind: string };
+      if (kind === 'request') {
+        this.#asked.push({ id, connection: connection ?? '', settled: false });
+      }
+      return;
+    }
+    if (!('id' in record)) {
+      this.#presences.set(place, record as unknown as ChannelPresence & HostedPlace);
+      return;
+    }
+    const told = record as unknown as ChannelAssignment & HostedPlace;
+    const work: Work = this.#works.get(told.id) ?? {
+      id: told.id,
+      place,
+      user: user as User,
+      assigned: when,
+      told: [],
+      given: [],
+    };
+    this.#works.set(told.id, work);
+    this.#followLife(work, told);
+    work.told.push({ when, record: told });
+    if (SETTLED.includes(told.state)) this.#reenter(work);
+  }
+
+  /** H2 and H4, for one record of an assignment. */
+  #followLife(work: Work, now: ChannelAssignment & HostedPlace): void {
+    const last = work.told.at(-1)?.record;
+    const fits =
+      last === undefined
+        ? now.state === 'queued'
+        : last.state === 'queued'
+          ? now.state === 'queued' || now.state === 'taken' || isEnd(now.state, 'queued')
+          : last.state === 'taken' && (now.state === 'taken' || isEnd(now.state, 'taken'));
+    if (!fits) {
+      this.#breaches.push(
+        new Breach(`H2 told out of order: ${JSON.stringify({ last, now: now.state })}`),
+      );
+    }
+    if (now.state === 'taken' && last?.state === 'taken') {
+      // Whose connection it is now is known once the step is over.
+      this.#passes.push({ id: now.id, from: last.connection, to: now.connection });
+    }
+    if (now.state === 'taken' && last?.state !== 'taken') {
+      const earlier = [...this.#works.values()].filter(
+        (other) =>
+          other !== work && other.place === work.place && other.assigned.seq < work.assigned.seq,
+      );
+      if (earlier.some(isQueued)) {
+        this.#breaches.push(
+          new Breach(
+            `H4 taken before one assigned earlier: ${JSON.stringify({ taken: now.id, earlier: earlier.filter(isQueued).map(({ id }) => id) })}`,
+          ),
+        );
+      }
+    }
+  }
+
+  // --- the agents' side
+
+  /** Begins a session: `initialize`, then a notice, by which the test learns its connection. */
+  async connect(token: TokenName, key: Key): Promise<Session | undefined> {
+    if (this.sessions.length >= MOST_SESSIONS) return undefined;
+    const user = userOf(token);
+    const client = this.hosted.agent(user, key, this.#tokens.get(token));
+    client.pings = 'never';
+    const full = this.#receiving(user) >= CALLS_PER_USER;
+    /** Whether a request may have been refused: over the bound, or its token not judged good. */
+    const mayFail = ({ judged }: Sent) =>
+      full || (judged !== undefined && judged.outcome !== 'yes');
+    const begins = this.#post(token, undefined, () => client.post(INITIALIZE), false);
+    await settle();
+    const begun = begins.exchange;
+    const id = begun.status === 200 ? begun.headers['mcp-session-id'] : undefined;
+    if (id === undefined) {
+      if (!mayFail(begins)) breach('H11 a session refused', { token, key, status: begun.status });
+      return undefined;
+    }
+    client.session = id;
+    this.hosted.secrets.session(id);
+    const from = this.hosted.told.length;
+    const greets = this.#post(
+      token,
+      undefined,
+      () => client.post(toolCall('hello', 'say', { text: 'Hello.' })),
+      false,
+    );
+    await settle();
+    const hello = this.hosted.told
+      .slice(from)
+      .map(({ record }) => record as unknown as { kind?: string; connection: string })
+      .find(({ kind }) => kind === 'notice');
+    if (hello === undefined) {
+      if (!mayFail(greets)) breach('H11 a notice refused', { token, key });
+      return undefined;
+    }
+    const session: Session = {
+      name: `s${this.sessions.length + 1}`,
+      token,
+      user,
+      key,
+      client,
+      connection: hello.connection,
+      calls: [],
+      habit: 'at-once',
+      outbox: undefined,
+      agent: undefined,
+      ended: false,
+    };
+    this.sessions.push(session);
+    return session;
+  }
+
+  /** The same agent on a new connection: with a mark by which the server knows the one it left, or a new one. */
+  async reconnect(at: number, sameMark: boolean) {
+    const left = pick(
+      this.sessions.filter((session) => !session.ended && this.#marksOf(session).length > 0),
+      at,
+    );
+    if (left === undefined) return;
+    const mark = this.#marksOf(left)[0];
+    const session = await this.connect(left.token, left.key);
+    if (session === undefined) return;
+    this.#call(session, { tool: 'next_assignment', ...(sameMark && mark ? { mark } : {}) });
+  }
+
+  /** The marks a session is known by: of its waiting calls held open, or with none the last one served. */
+  #marksOf(session: Session): string[] {
+    const served = session.calls.filter(
+      (call) => call.tool === 'next_assignment' && call.served !== undefined && !wasRefused(call),
+    );
+    const held = served.filter(({ sent }) => isHeld(sent.exchange));
+    if (held.length > 0) return held.map(({ mark }) => mark);
+    // One that stood by, and was over before the call it stood by for, never had the place.
+    const hadThePlace = served.filter((call) => !servedBeside(call, (step, its) => step > its));
+    const last = hadThePlace.at(-1);
+    // Of two over in one step, which was the last to have it is the code's.
+    if (last === undefined || servedBeside(last, (step, its) => step === its)) return [];
+    // One answered at once with the end of its agent's work is not said to leave a mark, or not to.
+    return last.answer?.isError === true ? [] : [last.mark];
+  }
+
+  session(at: number): Session | undefined {
+    return pick(this.sessions, at);
+  }
+
+  /** A session that has a waiting call open, or work. */
+  busySession(at: number): Session | undefined {
+    const busy = this.sessions.filter(
+      (session) =>
+        this.#presences.get(placeOf(session.user, session.key))?.connection === session.connection,
+    );
+    return pick(busy, at);
+  }
+
+  call(
+    session: Session,
+    tool: Tool,
+    how: 'whole' | 'bodyHeld' | 'checkHeld',
+    naming: { readonly at: number; readonly last: boolean },
+  ) {
+    this.#call(session, { tool, how, naming });
+  }
+
+  #call(session: Session, drawn: Drawn): void {
+    this.#count += 1;
+    const rpcId = this.#count;
+    const mark = drawn.mark ?? `use-${rpcId}`;
+    const args = this.#argumentsOf(session, drawn);
+    const message = {
+      jsonrpc: '2.0',
+      id: rpcId,
+      method: 'tools/call',
+      params: { name: drawn.tool, arguments: args, _meta: { [MARK]: mark } },
+    };
+    const bodyHeld = drawn.how === 'bodyHeld';
+    const check =
+      drawn.tool === 'say' && drawn.how === 'checkHeld' ? this.#checks.at(-1) : undefined;
+    this.#fromAgent(session, () => {
+      const pings: Pinged[] = [];
+      const written: Pick<Call, 'answer'>[] = [];
+      let call: Call | undefined;
+      const sent = this.#post(
+        session.token,
+        session,
+        () =>
+          session.client.post(message, {
+            rpcId,
+            bodyHeld,
+            onEvent: (event) =>
+              this.#written(session, event, pings, (answer) => {
+                if (call !== undefined) call.answer = answer;
+                else written.push({ answer });
+              }),
+          }),
+        bodyHeld,
+      );
+      call = {
+        session,
+        tool: drawn.tool,
+        rpcId,
+        mark,
+        sent,
+        pings,
+        check,
+        letGo: false,
+        served: undefined,
+        answer: written[0]?.answer,
+        over: undefined,
+      };
+      session.calls.push(call);
+    });
+  }
+
+  #argumentsOf(session: Session, { tool, how, naming }: Drawn): Record<string, unknown> {
+    if (tool === 'say') {
+      if (how !== 'checkHeld') return { text: 'Hello.' };
+      this.#checks.push(gate());
+      return { text: `slow ${this.#checks.length - 1}` };
+    }
+    if (tool === 'ask') return { question: 'Which?' };
+    if (tool === 'next_assignment') return {};
+    const given = [...this.#works.values()].filter((work) => work.given.length > 0);
+    const own = given.filter((work) => work.given.at(-1)?.call.session === session);
+    const work = naming?.last === true ? own.at(-1) : pick(given, naming?.at ?? 0);
+    const assignment = work?.id ?? 'an-id-never-given';
+    return tool === 'return_check'
+      ? { assignment, result: { passed: true } }
+      : { assignment, reason: 'It cannot be done.' };
+  }
+
+  /** Sends for an agent: now, or once its line is back. */
+  #fromAgent(session: Session, send: () => void): void {
+    if (session.outbox === undefined) send();
+    else session.outbox.push(send);
+  }
+
+  /** Hands a request to the server, its lookup noted with it. */
+  #post(
+    token: TokenName,
+    session: Session | undefined,
+    post: () => HostedExchange,
+    bodyHeld: boolean,
+  ): Sent {
+    const came = this.#now();
+    const sent = {
+      session,
+      token,
+      came,
+      bodyHeld,
+      released: !bodyHeld,
+      whole: came,
+      judged: undefined as Judged | undefined,
+      revoked: undefined as Moment | undefined,
+    };
+    this.#posting = sent as unknown as Sent;
+    const exchange = post();
+    this.#posting = undefined;
+    const whole: Sent = Object.assign(sent, { exchange });
+    this.#sent.push(whole);
+    return whole;
+  }
+
+  /** Reads what is written on a call's stream, inside the server's step. */
+  #written(
+    session: Session,
+    event: unknown,
+    pings: Pinged[],
+    answered: (answer: NonNullable<Call['answer']>) => void,
+  ): void {
+    const { method, id, result } = event as {
+      method?: string;
+      id?: string | number;
+      result?: { isError?: boolean; content: [{ text: string }] };
+    };
+    const when = this.#now();
+    if (result !== undefined) {
+      answered({ written: when, text: result.content[0].text, isError: result.isError === true });
+      return;
+    }
+    if (method !== 'ping' || id === undefined) return;
+    const ping: Pinged = { id, sent: when, answers: [] };
+    pings.push(ping);
+    const answer = () => this.#answer(session, ping);
+    if (session.habit === 'at-once') process.nextTick(answer);
+    if (session.habit === 'late') setTimeout(answer, LATE_MS);
+  }
+
+  #answer(session: Session, ping: Pinged): void {
+    this.#fromAgent(session, () => {
+      ping.answers.push(
+        this.#post(
+          session.token,
+          session,
+          () => session.client.post({ jsonrpc: '2.0', id: ping.id, result: {} }),
+          false,
+        ),
+      );
+    });
+  }
+
+  /** Answers a ping that is out, by hand. */
+  answer(at: number) {
+    const out = this.#calls().flatMap((call) =>
+      isHeld(call.sent.exchange)
+        ? call.pings.filter(({ answers }) => answers.length === 0).map((ping) => ({ call, ping }))
+        : [],
+    );
+    const one = pick(out, at);
+    if (one !== undefined) this.#answer(one.call.session, one.ping);
+  }
+
+  /**
+   * An agent that answers a ping of a call just after its 30 s, while a
+   * lookup of its token begun before their end is still under way.
+   */
+  async answerLate(at: number) {
+    const session = this.busySession(at);
+    if (session === undefined || session.outbox !== undefined) return;
+    session.habit = 'never';
+    const outOn = () =>
+      session.calls
+        .filter(isOpen)
+        .flatMap(({ pings }) => pings)
+        .find(({ answers }) => answers.length === 0);
+    if (outOn() === undefined) await this.pass(HOSTED.askEveryMs);
+    const ping = outOn();
+    if (ping === undefined) return;
+    const left = ping.sent.at + HOSTED.pingWithinMs - Date.now();
+    if (left < 1) return;
+    await this.pass(left - 1);
+    const judging = this.#judging.get(session.token) ?? 'well';
+    this.lookups(session.token, 'slow');
+    const beside = this.#post(
+      session.token,
+      session,
+      () => session.client.post({ jsonrpc: '2.0', id: 'beside', method: 'ping' }),
+      false,
+    );
+    await this.pass(2);
+    this.lookups(session.token, 'well');
+    this.#answer(session, ping);
+    await settle();
+    beside.judged?.end?.('yes');
+    this.lookups(session.token, judging);
+  }
+
+  cut(session: Session) {
+    session.outbox ??= [];
+  }
+
+  back(session: Session) {
+    const held = session.outbox ?? [];
+    session.outbox = undefined;
+    for (const send of held) send();
+  }
+
+  release(at: number) {
+    const sent = pick(
+      this.#sent.filter(({ released }) => !released),
+      at,
+    );
+    if (sent !== undefined) this.#release(sent);
+  }
+
+  #release(sent: Sent) {
+    sent.released = true;
+    sent.whole = this.#now();
+    sent.exchange.release();
+  }
+
+  releaseCheck(at: number) {
+    pick(this.#checks, at)?.release();
+  }
+
+  agentCancels(at: number) {
+    const call = pick(this.#calls().filter(isOpen), at);
+    if (call !== undefined) this.#cancelCall(call);
+  }
+
+  #cancelCall(call: Call): void {
+    this.#fromAgent(call.session, () => {
+      call.letGo = true;
+      this.#post(
+        call.session.token,
+        call.session,
+        () => call.session.client.post(cancellation(call.rpcId)),
+        false,
+      );
+    });
+  }
+
+  streamCloses(at: number) {
+    const call = pick(this.#calls().filter(isOpen), at);
+    if (call === undefined) return;
+    call.letGo = true;
+    call.sent.exchange.close();
+  }
+
+  /** H9: a cancellation sent with a token whose lookup fails, for a call that may be another's. */
+  async cancelUnjudged(token: TokenName, sessionAt: number, callAt: number) {
+    const held = this.#calls().filter(isOpen);
+    const call = pick(held, callAt);
+    const session = pick(
+      sessionAt === 0 && call !== undefined ? [call.session] : this.sessions,
+      sessionAt,
+    );
+    if (call === undefined || session === undefined) return;
+    const its = call.session === session && call.session.token === token;
+    const hears = its && this.#receiving(session.user) < CALLS_PER_USER;
+    const told = this.hosted.told.length;
+    if (hears) call.letGo = true;
+    this.#failsOnce = true;
+    const sent = this.#post(
+      token,
+      undefined,
+      () =>
+        this.hosted
+          .agent(userOf(token), session.key, this.#tokens.get(token))
+          .post(cancellation(call.rpcId), { sessionId: String(session.client.session) }),
+      false,
+    );
+    this.#failsOnce = false;
+    await settle();
+    const seen = { token, session: session.name, of: call.session.name, hears };
+    if (sent.exchange.status !== UNJUDGED_STATUS) {
+      breach('H9 answered otherwise', { ...seen, status: sent.exchange.status });
+    }
+    if (isHeld(call.sent.exchange) === hears) breach('H9 the call it names', seen);
+    if (hears) return;
+    const others = held.filter((each) => !isHeld(each.sent.exchange)).map(({ rpcId }) => rpcId);
+    if (others.length > 0) breach('H9 ended a call not its own', { ...seen, others });
+    if (this.hosted.told.length > told) breach('H9 told something', seen);
+  }
+
+  async pass(ms: number) {
+    await vi.advanceTimersByTimeAsync(ms);
+  }
+
+  // --- the end
+
+  /** Lets every bound pass with all well, then has the agents let go what is still open. */
+  async drain(): Promise<void> {
+    this.#armed = undefined;
+    // One by one: which of several comes first is the code's.
+    for (const token of TOKENS) this.lookups(token, 'well');
+    for (const judged of this.#judged.filter(({ end }) => end !== undefined))
+      await this.step(() => judged.end?.('yes'));
+    for (const check of this.#checks) await this.step(() => check.release());
+    for (const session of this.sessions) {
+      session.habit = 'at-once';
+      await this.step(() => this.back(session));
+    }
+    for (const sent of this.#sent.filter(({ released }) => !released)) {
+      await this.step(() => this.#release(sent));
+    }
+    // The longest bound, then a round of questions with its answer and a lookup's 10 s, twice.
+    await this.step(() => this.pass(SILENCE_LIMIT_MS + 2 * 80_000));
+    const open = this.#calls().filter(isOpen);
+    const waiting = new Map<string, number>();
+    for (const { tool, session, rpcId } of open) {
+      const place = placeOf(session.user, session.key);
+      if (tool === 'next_assignment') waiting.set(place, (waiting.get(place) ?? 0) + 1);
+      const pending = this.#asked.some(
+        (request) => request.connection === session.connection && !request.settled,
+      );
+      if (tool === 'next_assignment' ? waiting.get(place) !== 1 : !(tool === 'ask' && pending)) {
+        breach('H12 a call left open', { tool, rpcId, place });
+      }
+    }
+    await this.step(() => {
+      for (const call of open) this.#cancelCall(call);
+    });
+    const left = this.#sent.filter(({ exchange }) => !exchange.ended && !exchange.destroyed);
+    if (left.length > 0) {
+      breach(
+        'H12 a request that never ended',
+        left.map(({ session, exchange }) => [session?.name, exchange.status]),
+      );
+    }
+    const unsettled = this.#promises.filter(({ settled }) => !settled).map(({ of }) => of);
+    if (unsettled.length > 0) breach('H12 a promise that never settled', unsettled);
+  }
+
+  // --- the rules
+
+  #calls(): Call[] {
+    return this.sessions.flatMap(({ calls }) => calls);
+  }
+
+  #heldOf(user: User): Call[] {
+    return this.#calls().filter((call) => call.session.user === user && isOpen(call));
+  }
+
+  /**
+   * How many requests of a user's are being received: the app asked about
+   * their token, their body not whole or its check held, though its answer
+   * was ended meanwhile. One whose token could not be judged is among them
+   * while its body is read: it may cancel.
+   */
+  #receiving(user: User): number {
+    const checked = new Set(
+      this.#calls()
+        .filter(({ check }) => check !== undefined && this.#checking.has(check))
+        .map(({ sent }) => sent),
+    );
+    return this.#sent.filter(
+      (sent) =>
+        userOf(sent.token) === user &&
+        sent.judged?.outcome !== undefined &&
+        (checked.has(sent) || (!sent.released && sent.exchange.status === undefined)),
+    ).length;
+  }
+
+  /** The assignments in a place's line, in the order they were assigned. */
+  #lineOf(place: string): Work[] {
+    return [...this.#works.values()].filter((work) => work.place === place && isQueued(work));
+  }
+
+  /** The lookups of a token that failed since a moment. */
+  #failedSince(token: TokenName, isSince: (ended: Moment) => boolean): boolean {
+    return this.#judged.some(
+      (judged) =>
+        judged.token === token &&
+        judged.outcome === 'failed' &&
+        judged.ended !== undefined &&
+        isSince(judged.ended),
+    );
+  }
+
+  #check(before: Standing): void {
+    this.#seeCalls(before);
+    if (this.#breaches[0] !== undefined) throw this.#breaches[0];
+    this.#checkPasses();
+    this.#checkFailures();
+    this.#checkPlaces();
+    this.#checkHolders(before);
+    this.#checkEndings();
+    this.#checkRevoked();
+    this.#checkBounds(before);
+  }
+
+  /** Notes which calls were served, answered and ended, and whose agent each session is. */
+  #seeCalls(before: Standing): void {
+    for (const call of this.#calls()) {
+      const { exchange } = call.sent;
+      if (exchange.status === 200 && call.served === undefined) call.served = this.#now();
+      if (call.tool === 'next_assignment' && call.served !== undefined) {
+        this.#rank(call.session, before.marks);
+      }
+      if (call.over !== undefined || !(exchange.ended || exchange.destroyed)) continue;
+      call.over = this.#now();
+      const { answer } = call;
+      if (answer === undefined || answer.written.seq <= before.seq) continue;
+      if (call.tool === 'next_assignment' && !answer.isError) this.#checkGiven(call, answer);
+      if (call.tool === 'ask' && !answer.isError) this.#checkAnswered(call, answer.written);
+    }
+  }
+
+  /**
+   * Whose agent a session is, found at its first waiting call let past the
+   * bounds: another session's, by a mark that one was known by; or its own.
+   */
+  #rank(session: Session, marks: Standing['marks']): void {
+    if (session.agent !== undefined) return;
+    const first = session.calls.find(
+      (call) =>
+        call.tool === 'next_assignment' && call.sent.exchange.status === 200 && !isOverABound(call),
+    );
+    if (first === undefined) return;
+    const known = this.sessions.find(
+      (other) =>
+        other !== session &&
+        !other.ended &&
+        other.user === session.user &&
+        other.key === session.key &&
+        other.agent !== undefined &&
+        marks.get(other)?.includes(first.mark),
+    );
+    session.agent = known?.agent ?? { ranked: this.#step };
+  }
+
+  /** H2, H3 and H5, for an assignment a waiting call was just given. */
+  #checkGiven(call: Call, { written, text }: NonNullable<Call['answer']>): void {
+    const { id, note } = JSON.parse(text) as { id: string; note?: string };
+    const work = this.#works.get(id);
+    if (work === undefined) breach('H2 given one never told', { id });
+    const settled = work.told.find(({ record }) => SETTLED.includes(record.state));
+    if (settled !== undefined && settled.when.seq < written.seq) {
+      breach('H2 given after it was settled', { id, state: settled.record.state });
+    }
+    const already = work.given.length;
+    const stranger = work.given.find((each) => each.call.session.agent !== call.session.agent);
+    if (stranger !== undefined) {
+      breach('H3 given to two agents', { id, to: [stranger.call.session.name, call.session.name] });
+    }
+    if (note !== (already === 0 ? undefined : HOSTED_TEXT.note)) {
+      breach('H3 the note', { id, already, note });
+    }
+    work.given.push({ call, when: written, note });
+    if (already === 0) {
+      const due = work.assigned;
+      if (openedAt(call.sent) < due.seq) this.#checkAsked(call, written, (at) => at.seq > due.seq);
+      return;
+    }
+    const wait = already === 1 ? HOSTED.giveAgainFirstMs : HOSTED.giveAgainMs;
+    const began = this.#holdBegan(call);
+    if (written.at - began < wait) {
+      breach('H3 given again too soon', { id, already, afterMs: written.at - began });
+    }
+    this.#checkAsked(call, written, (at) => at.at >= began + wait);
+  }
+
+  /** When the wait of a call began: its own, or that of the call of its agent whose place it took. */
+  #holdBegan(call: Call): number {
+    const came = call.served?.at ?? call.sent.came.at;
+    const before = this.#calls().filter(
+      (other) =>
+        other !== call &&
+        other.tool === 'next_assignment' &&
+        other.session.agent === call.session.agent &&
+        other.served !== undefined &&
+        other.sent.came.seq < call.sent.came.seq &&
+        (other.over === undefined || other.over.step >= call.sent.came.step) &&
+        !wasRefused(other),
+    );
+    return Math.min(call.sent.came.at, came, ...before.map((other) => this.#holdBegan(other)));
+  }
+
+  /** H5, for an answer of the app's a request was just given. */
+  #checkAnswered(call: Call, written: Moment): void {
+    const due = this.#responses.find(
+      ({ connection, when }) =>
+        connection === call.session.connection && when.seq > call.sent.came.seq,
+    );
+    if (due === undefined) breach('H5 answered with nothing the app gave', { rpcId: call.rpcId });
+    this.#checkAsked(call, written, (at) => at.seq > due.when.seq);
+  }
+
+  /** H5: since it was due, the call's token was judged good, and its agent answered, or never does. */
+  #checkAsked(call: Call, written: Moment, isSince: (at: Moment) => boolean): void {
+    const { session, pings } = call;
+    const seen = { session: session.name, tool: call.tool, at: written.at };
+    const good = this.#judged.some(
+      ({ token, began, ended, outcome }) =>
+        token === session.token &&
+        outcome === 'yes' &&
+        isSince(began) &&
+        ended !== undefined &&
+        ended.seq < written.seq,
+    );
+    if (!good) breach('H5 written with its token not asked about since', seen);
+    const answered = pings.some((ping) =>
+      ping.answers.some(
+        ({ came, judged, exchange }) =>
+          came.at <= ping.sent.at + HOSTED.pingWithinMs &&
+          exchange.status === 202 &&
+          judged?.ended !== undefined &&
+          isSince(judged.ended) &&
+          judged.ended.seq < written.seq,
+      ),
+    );
+    if (answered) return;
+    const everAnswers = session.calls.some((each) =>
+      each.pings.some(
+        (ping) =>
+          ping.sent.seq < written.seq && surelyInTime(each, ping, ({ seq }) => seq < written.seq),
+      ),
+    );
+    const waited = pings.some(({ sent }) => written.at >= sent.at + HOSTED.pingWithinMs);
+    if (everAnswers || !waited) breach('H5 written with its agent not heard since', seen);
+  }
+
+  /** H2: taken again is a pass, to another connection of the same agent. */
+  #checkPasses(): void {
+    for (const { id, from, to } of this.#passes) {
+      const [left, has] = [from, to].map((each) =>
+        this.sessions.find(({ connection }) => connection === each),
+      );
+      const same = left?.agent !== undefined && left.agent === has?.agent;
+      if (from === to || !same)
+        breach('H2 told taken again', { id, from: left?.name, to: has?.name });
+    }
+  }
+
+  /** H1 and H4, place by place. */
+  #checkPlaces(): void {
+    for (const user of USERS) {
+      for (const key of KEYS) {
+        const place = placeOf(user, key);
+        const told = this.#presences.get(place);
+        const read = this.hosted.cockpit.channel.presence({ user, key });
+        if (read?.state !== (told?.state ?? 'absent')) {
+          breach('H1 presence read otherwise than told', { place, read, told });
+        }
+        const holder = told?.state === 'absent' ? undefined : told?.connection;
+        const open = [...this.#works.values()].filter(
+          (work) => work.place === place && !isSettled(work),
+        );
+        const astray = open.filter(({ told: of }) => of.at(-1)?.record.connection !== holder);
+        if (astray.length > 0) {
+          breach('H1 work open for another than has the place', {
+            place,
+            holder,
+            astray: astray.map(({ id, told: of }) => [id, of.at(-1)?.record.connection]),
+          });
+        }
+        const waiting = this.#calls().filter(
+          ({ tool, session, sent }) =>
+            tool === 'next_assignment' &&
+            placeOf(session.user, session.key) === place &&
+            isHeld(sent.exchange),
+        );
+        if (waiting.length > 2 || waiting.some(({ session }) => session.connection !== holder)) {
+          breach('H1 waiting calls held', {
+            place,
+            holder,
+            waiting: waiting.map(({ session, rpcId }) => [session.name, rpcId]),
+          });
+        }
+        if (open.filter(isTaken).length > 1) breach('H1 two assignments taken', { place });
+        const places = this.#lineOf(place).map(
+          ({ told: of }) => (of.at(-1)?.record as { place?: number } | undefined)?.place,
+        );
+        if (places.some((at, index) => at !== index + 1)) {
+          breach('H4 the places last told are not 1 to n', { place, places });
+        }
+      }
+    }
+  }
+
+  /** H6: whoever had a place and has it no more lost it for a reason of its own, or to one that began later. */
+  #checkHolders(before: Standing): void {
+    for (const [place, had] of before.holders) {
+      const has = this.#presences.get(place);
+      if (had.state === 'absent') continue;
+      const same = has?.connection === had.connection && has?.state !== 'absent';
+      if (same) continue;
+      const older = this.sessions.find(({ connection }) => connection === had.connection);
+      const newer =
+        has?.state === 'absent'
+          ? undefined
+          : this.sessions.find(({ connection }) => connection === has?.connection);
+      if (older === undefined || this.#hadAReason(older, had, before)) continue;
+      const seen = { place, from: older.name, to: newer?.name };
+      if (newer === undefined) breach('H6 a place lost for no reason', seen);
+      const [from, to] = [older.agent, newer.agent];
+      if (from === undefined || to === undefined) breach('H6 a place with an agent unranked', seen);
+      // Of two let go by one command, neither is the later.
+      if (from !== to && to.ranked < from.ranked) breach('H6 lost to an older agent', seen);
+    }
+  }
+
+  /** Whether an agent may have left its place in this step by itself, by the clock or by its app. */
+  #hadAReason(session: Session, had: ChannelPresence, before: Standing): boolean {
+    if (this.#appActed || session.ended) return true;
+    const letGo = session.calls.some(
+      ({ tool, over, answer, letGo: did }) =>
+        tool === 'next_assignment' && over?.step === this.#step && (answer === undefined || did),
+    );
+    // One ended with no answer has its reason, or H7 says so.
+    if (letGo) return true;
+    const now = Date.now();
+    const waited = had.state === 'waiting';
+    // One work of an agent's may have ended on the connection it left, and be told it on this one.
+    const agents = this.sessions
+      .filter((each) => each === session || (each.agent && each.agent === session.agent))
+      .map(({ connection }) => connection);
+    // What an agent that waited took in this very step, it may have left in it too.
+    const its = [...this.#works.values()]
+      .flatMap(({ told }) => told)
+      .filter(
+        ({ record, when }) =>
+          agents.includes(record.connection) &&
+          'takenAt' in record &&
+          (!waited || when.seq > before.seq),
+      );
+    const ended = its.filter(({ record }) => SETTLED.includes(record.state));
+    if (ended.some(({ when }) => now - when.at >= GRACE_MS)) return true;
+    if (waited) return its.some(({ when }) => now - when.at >= SILENCE_LIMIT_MS);
+    const silentSince = Date.parse(String(had.silentSince ?? had.since));
+    return now - silentSince >= SILENCE_LIMIT_MS || this.#judgedNobodys(session.token, had);
+  }
+
+  #judgedNobodys(token: TokenName, had?: { readonly since: string }): boolean {
+    return this.#judged.some(
+      (judged) =>
+        judged.token === token &&
+        judged.outcome === 'no' &&
+        (had === undefined || (judged.ended?.at ?? 0) >= Date.parse(had.since)),
+    );
+  }
+
+  /** H7 and H8, call by call. */
+  #checkEndings(): void {
+    const now = Date.now();
+    for (const call of this.#calls()) {
+      const { session, sent, over, answer, pings, served } = call;
+      if (served === undefined) continue;
+      const seen = { session: session.name, tool: call.tool, rpcId: call.rpcId };
+      if (over?.step === this.#step && answer === undefined && !hasBody(call)) {
+        const ever = session.calls.some((each) =>
+          each.pings.some(({ answers }) => answers.some(({ exchange }) => exchange.status === 202)),
+        );
+        const missed = pings.filter((ping) => {
+          const { seq, at } = ping.sent;
+          const ends = at + HOSTED.pingWithinMs;
+          const answered = ping.answers.some(
+            ({ came, exchange }) => came.at < ends && exchange.status === 202,
+          );
+          const voided = this.#failedSince(
+            session.token,
+            (ended) => ended.seq > seq && ended.at < ends,
+          );
+          return now >= ends && !answered && !voided;
+        });
+        const nobodys = this.#judged.some(
+          ({ token, outcome, ended }) =>
+            token === session.token &&
+            outcome === 'no' &&
+            ended !== undefined &&
+            ended.seq > sent.came.seq,
+        );
+        if (!call.letGo && sent.revoked === undefined && !nobodys && !(ever && missed.length > 0)) {
+          breach('H7 a held call ended for no reason', { ...seen, ever, missed: missed.length });
+        }
+        // The server's own question was answered with nobody: it ended the whole session, unless
+        // the call was over for its ping before, and the question another call's.
+        const overAt = ever ? Math.min(...missed.map(({ sent }) => sent.at)) : Infinity;
+        session.ended ||= this.#judged.some(
+          ({ token, own, outcome, ended }) =>
+            own &&
+            token === session.token &&
+            outcome === 'no' &&
+            ended?.step === this.#step &&
+            ended.at < overAt + HOSTED.pingWithinMs &&
+            this.#mayBeAbout(call, ended.at),
+        );
+      }
+      if (over !== undefined || !isHeld(sent.exchange)) continue;
+      const overdue = pings.find((ping) => {
+        const ends = ping.sent.at + HOSTED.pingWithinMs;
+        const known = session.calls.some((each) =>
+          each.pings.some(
+            (other) =>
+              other.sent.seq < ping.sent.seq && surelyInTime(each, other, ({ at }) => at < ends),
+          ),
+        );
+        const underWay = this.#judged.some(
+          ({ token, began, ended }) =>
+            token === session.token &&
+            began.at <= ends &&
+            (ended === undefined || ended.at >= ends),
+        );
+        const by = underWay ? ends + HOSTED.lookupMs : ends;
+        return (
+          known &&
+          now >= by &&
+          !maybeInTime(ping) &&
+          !this.#failedSince(session.token, (ended) => ended.at >= ping.sent.at && ended.at <= by)
+        );
+      });
+      if (overdue !== undefined) breach('H8 a call held past a missed ping', seen);
+    }
+  }
+
+  /**
+   * Whether a question of the server's own at a time may be about a call:
+   * at a round of its, or, for something to be written, when more were asked
+   * of its token than the rounds of others make.
+   */
+  #mayBeAbout(call: Call, at: number): boolean {
+    const isRoundOf = ({ sent }: Call) => {
+      const since = at - Math.max(sent.whole.at, sent.judged?.ended?.at ?? 0);
+      return since > 0 && since % HOSTED.askEveryMs === 0;
+    };
+    if (isRoundOf(call)) return true;
+    const isItsTokens = ({ token }: { readonly token: TokenName }) => token === call.session.token;
+    const rounds = this.#calls().filter(
+      (other) =>
+        isItsTokens(other.session) &&
+        (isOpen(other) || other.over?.step === this.#step) &&
+        isRoundOf(other),
+    );
+    const asked = this.#judged.filter(
+      (judged) => judged.own && isItsTokens(judged) && judged.began.at === at,
+    );
+    return asked.length > rounds.length;
+  }
+
+  /** H10: nothing begun before a revocation goes on after, and a 401 has its reason. */
+  #checkRevoked(): void {
+    for (const { session, token, judged, revoked, exchange } of this.#sent) {
+      const seen = { session: session?.name, token, status: exchange.status };
+      if (exchange.status === 401 && revoked === undefined && judged?.outcome !== 'no') {
+        breach('H10 a 401 with no reason', seen);
+      }
+      if (revoked === undefined) continue;
+      if (exchange.events.some(({ at }) => at > revoked.at)) {
+        breach('H10 written after the revocation', seen);
+      }
+      if (isHeld(exchange)) breach('H10 held after the revocation', seen);
+    }
+    for (const { session, answer, sent } of this.#calls()) {
+      if (
+        sent.revoked !== undefined &&
+        answer !== undefined &&
+        answer.written.seq > sent.revoked.seq
+      ) {
+        breach('H10 answered after the revocation', { session: session.name });
+      }
+    }
+  }
+
+  /** H11, for the bounds on what one user holds. */
+  #checkBounds(before: Standing): void {
+    for (const user of USERS) {
+      const held = this.#heldOf(user).length;
+      if (held > CALLS_PER_USER) breach('H11 too many calls held', { user, held });
+      const inLoop = [...this.#presences].filter(
+        ([place, { state }]) => place.startsWith(`${user}/`) && state !== 'absent',
+      );
+      if (inLoop.length > KEYS_PER_USER) {
+        breach('H11 too many keys in the loop', { user, places: inLoop.map(([place]) => place) });
+      }
+      const here = this.#calls().filter(
+        (call) => call.session.user === user && call.answer?.written.step === this.#step,
+      );
+      const servedHere = this.#calls().filter(
+        (call) => call.session.user === user && call.served?.step === this.#step,
+      ).length;
+      for (const { answer, session, tool } of here) {
+        const seen = { session: session.name, tool };
+        if (answer?.text === HOSTED_TEXT.tooManyCalls) {
+          const most = (before.heldBy.get(user) ?? 0) + servedHere - 1;
+          if (most < CALLS_PER_USER) breach('H11 refused under the bound on calls', seen);
+        }
+        if (answer?.text === HOSTED_TEXT.tooManyKeys(KEYS_PER_USER)) {
+          const another = (places: ReadonlyMap<string, ChannelPresence>) =>
+            [...places].some(
+              ([place, { state }]) =>
+                place.startsWith(`${user}/`) &&
+                place !== placeOf(user, session.key) &&
+                state !== 'absent',
+            );
+          if (!another(before.holders) && !another(this.#presences)) {
+            breach('H11 refused under the bound on keys', seen);
+          }
+        }
+      }
+    }
+    for (const { came, token, exchange } of this.#sent) {
+      if (came.step !== this.#step || exchange.status !== 403) continue;
+      const user = userOf(token);
+      const most = (before.receivedOf.get(user) ?? 0) + this.#receivedInStep(user);
+      if (most < CALLS_PER_USER) breach('H11 refused unread under the bound', { token });
+    }
+  }
+
+  #receivedInStep(user: User): number {
+    return (
+      this.#sent.filter(({ token, came }) => userOf(token) === user && came.step === this.#step)
+        .length - 1
+    );
+  }
+
+  /** H12: what was reported is what the test had fail, and nothing else. */
+  #checkFailures(): void {
+    const made = this.#judged.filter(({ outcome }) => outcome === 'failed').length;
+    const { errors } = this.hosted;
+    const others = errors.filter(({ where }) => where !== 'authenticate');
+    if (others.length > 0 || errors.length > made) {
+      breach('H12 reported', {
+        made,
+        errors: errors.map(({ where, cause }) => [where, `${cause}`]),
+      });
+    }
+  }
+}
+
+/** Whether a call is one the server holds for its agent: a waiting call or a request, open. */
+const isOpen = ({ tool, sent }: Call): boolean =>
+  (tool === 'next_assignment' || tool === 'ask') && isHeld(sent.exchange);
+
+/** Whether an assignment last told so may be told settled as this. */
+const isEnd = (state: string, from: 'queued' | 'taken'): boolean =>
+  (from === 'taken' ? SETTLED : ['cancelled', 'lost']).includes(state);
+
+const isOverABound = ({ answer }: Call): boolean =>
+  answer?.text === HOSTED_TEXT.tooManyCalls ||
+  answer?.text === HOSTED_TEXT.tooManyKeys(KEYS_PER_USER);
+
+/** Whether a waiting call was refused: it leaves no mark. */
+const wasRefused = (call: Call): boolean =>
+  isOverABound(call) ||
+  call.answer?.text === HOSTED_TEXT.alreadyOpen ||
+  // Told to stop at once, not after it was held.
+  (call.answer?.text === HOSTED_TEXT.stop &&
+    call.answer.written.step === (call.served?.step ?? call.answer.written.step));
+
+/** Whether a call was answered with a body of its own, not on a stream. */
+const hasBody = ({ sent }: Call): boolean => sent.exchange.body !== undefined;
+
+type Command = fc.AsyncCommand<object, World>;
+
+/** A command: what it does to the world, and how a shrunk sequence prints it. */
+function command(title: string, run: (world: World) => void | Promise<void>): Command {
+  return {
+    check: () => true,
+    run: (_model, world) => world.step(() => run(world)),
+    toString: () => title,
+  };
+}
+
+/** A command of one session, which does nothing while there is none. */
+const ofSession = (title: string, at: number, run: (world: World, session: Session) => void) =>
+  command(`${title}(session ${at})`, (world) => {
+    const session = world.session(at);
+    if (session !== undefined) run(world, session);
+  });
+
+const at = fc.nat({ max: 7 });
+const user = fc.constantFrom(...USERS);
+const token = fc.constantFrom(...TOKENS);
+// Mostly one place: what the agents do to each other they do there.
+const key = fc.constantFrom<Key>('k1', 'k1', 'k1', 'k2');
+const mostly = fc.oneof(
+  { weight: 4, arbitrary: fc.constant(true) },
+  { weight: 1, arbitrary: fc.constant(false) },
+);
+const TIMES = [GRACE_MS, 2000, 10_000, 30_000, 40_000, 90_000, SILENCE_LIMIT_MS];
+
+const weighted = (weight: number, arbitrary: fc.Arbitrary<Command>) => ({ weight, arbitrary });
+
+/** Every command: a feature that adds an event of a hosted cockpit adds its command here. */
+const COMMANDS: readonly fc.WeightedArbitrary<Command>[] = [
+  weighted(
+    6,
+    fc.record({ token, key, waits: mostly }).map(({ token, key, waits }) =>
+      command(`connect(${token}, ${key}${waits ? ', and waits' : ''})`, async (world) => {
+        const session = await world.connect(token, key);
+        if (session === undefined || !waits) return;
+        world.call(session, 'next_assignment', 'whole', { at: 0, last: true });
+      }),
+    ),
+  ),
+  weighted(
+    4,
+    fc
+      .record({ at, sameMark: mostly })
+      .map(({ at, sameMark }) =>
+        command(`reconnect(${at}, ${sameMark ? 'sameMark' : 'noMark'})`, (world) =>
+          world.reconnect(at, sameMark),
+        ),
+      ),
+  ),
+  weighted(
+    8,
+    fc
+      .record({ user, key })
+      .map(({ user, key }) =>
+        command(`assign(${user}, ${key})`, (world) => world.assign(user, key)),
+      ),
+  ),
+  weighted(
+    12,
+    fc
+      .record({
+        session: at,
+        tool: fc.constantFrom<Tool>(
+          'next_assignment',
+          'next_assignment',
+          'next_assignment',
+          'return_check',
+          'return_check',
+          'fail_assignment',
+          'say',
+          'ask',
+        ),
+        how: fc.constantFrom<'whole' | 'bodyHeld' | 'checkHeld'>(
+          'whole',
+          'whole',
+          'whole',
+          'bodyHeld',
+          'checkHeld',
+        ),
+        naming: fc.record({ at, last: mostly }),
+      })
+      .map(({ session, tool, how, naming }) =>
+        ofSession(`call ${tool} ${how} ${JSON.stringify(naming)} `, session, (world, of) =>
+          world.call(of, tool, how, naming),
+        ),
+      ),
+  ),
+  weighted(
+    5,
+    at.map((at) =>
+      command(`waitAgain(${at})`, (world) => {
+        const session = world.busySession(at);
+        if (session === undefined) return;
+        world.call(session, 'next_assignment', 'whole', { at: 0, last: true });
+      }),
+    ),
+  ),
+  weighted(
+    3,
+    at.map((at) => command(`releaseBody(${at})`, (world) => world.release(at))),
+  ),
+  weighted(
+    2,
+    at.map((at) => command(`releaseCheck(${at})`, (world) => world.releaseCheck(at))),
+  ),
+  weighted(
+    2,
+    at.map((at) => command(`cancel(${at})`, (world) => world.cancel(at))),
+  ),
+  weighted(
+    3,
+    at.map((at) => command(`respond(${at})`, (world) => world.respond(at))),
+  ),
+  weighted(
+    1,
+    at.map((at) => command(`agentCancels(${at})`, (world) => world.agentCancels(at))),
+  ),
+  weighted(
+    1,
+    at.map((at) => command(`streamCloses(${at})`, (world) => world.streamCloses(at))),
+  ),
+  weighted(
+    4,
+    fc
+      .record({ at, habit: fc.constantFrom<Session['habit']>('at-once', 'late', 'never') })
+      .map(({ at, habit }) =>
+        ofSession(`pings ${habit} `, at, (_world, session) => {
+          session.habit = habit;
+        }),
+      ),
+  ),
+  weighted(
+    3,
+    at.map((at) => command(`answer(${at})`, (world) => world.answer(at))),
+  ),
+  weighted(
+    1,
+    at.map((at) => command(`answerLate(${at})`, (world) => world.answerLate(at))),
+  ),
+  weighted(
+    2,
+    at.map((at) => ofSession('cut', at, (world, session) => world.cut(session))),
+  ),
+  weighted(
+    3,
+    at.map((at) => ofSession('back', at, (world, session) => world.back(session))),
+  ),
+  weighted(
+    4,
+    fc
+      .record({
+        token,
+        judging: fc.constantFrom<Judging>('well', 'well', 'fails', 'slow', 'nobody'),
+      })
+      .map(({ token, judging }) =>
+        command(`lookups(${token}, ${judging})`, (world) => world.lookups(token, judging)),
+      ),
+  ),
+  weighted(
+    3,
+    fc
+      .record({ at, well: mostly })
+      .map(({ at, well }) =>
+        command(`settleLookup(${at}, ${well ? 'well' : 'fails'})`, (world) =>
+          world.settleLookup(at, well ? 'yes' : 'failed'),
+        ),
+      ),
+  ),
+  weighted(
+    3,
+    fc
+      .record({ token, session: fc.constantFrom(0, 0, 1, 2), call: at })
+      .map(({ token, session, call }) =>
+        command(`cancelUnjudged(${token}, session ${session}, call ${call})`, (world) =>
+          world.cancelUnjudged(token, session, call),
+        ),
+      ),
+  ),
+  weighted(
+    1,
+    user.map((user) => command(`revoke(${user})`, (world) => world.revoke(user))),
+  ),
+  weighted(
+    1,
+    fc
+      .constantFrom<'cancelAnother' | 'revoke'>('cancelAnother', 'revoke')
+      .map((reentry) => command(`atTheNextSettlement(${reentry})`, (world) => world.arm(reentry))),
+  ),
+  weighted(
+    8,
+    fc
+      .constantFrom(1, ...TIMES, ...TIMES.map((ms) => ms - 1))
+      .map((ms) => command(`pass(${ms})`, (world) => world.pass(ms))),
+  ),
+];
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('a hosted cockpit, whatever the order of what happens to it', () => {
+  it(
+    'keeps each place with one agent (H1, H6), tells and gives each assignment as it is (H2 to H4), writes to none unheard (H5), ends a call for a reason and in its time (H7 to H9), leaves nothing to the revoked (H10), holds its bounds (H11) and leaves nothing behind (H12)',
+    async () => {
+      const { replayPath } = runOf(GENERATED_TESTS.hostedLoop);
+      await checkGenerated(
+        GENERATED_TESTS.hostedLoop,
+        fc.asyncProperty(
+          fc.commands([fc.oneof(...COMMANDS)], {
+            size: 'medium',
+            ...(replayPath === undefined ? {} : { replayPath }),
+          }),
+          async (commands) => {
+            beginHostedWorlds();
+            try {
+              const world = new World();
+              await fc.asyncModelRun(() => ({ model: {}, real: world }), commands);
+              await world.drain();
+            } finally {
+              await endHostedWorlds();
+            }
+          },
+        ),
+      );
+    },
+    timeoutOf(GENERATED_TESTS.hostedLoop),
+  );
+});

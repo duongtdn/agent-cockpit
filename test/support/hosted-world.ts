@@ -138,32 +138,38 @@ export const consoleSaid = (): readonly (readonly unknown[])[] => consoleLines;
  * no token, header, body, session id or digest showed anywhere.
  */
 export function useHostedWorlds(): void {
-  beforeEach(() => {
-    vi.useFakeTimers({ now: CLOCK_START });
-    noteDigests();
-    consoleLines = watchConsole();
-  });
-  afterEach(async () => {
-    const worlds = watched.splice(0);
-    const found = worlds.flatMap(({ world, answers, resolved }) =>
-      world.secrets.foundIn({
-        records: [...world.told.map(({ record }) => record), ...resolved],
-        errors: world.errors,
-        answers,
-        console: consoleLines,
-      }),
-    );
-    // A mark of a held call's token made in a way the search does not see would go unnoticed.
-    const unseen = worlds.filter(
-      ({ world, heldACall }) => heldACall && world.secrets.digests() === 0,
-    );
-    for (const { world } of worlds) await world.cockpit.close();
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    stopNotingDigests();
-    expect(found).toEqual([]);
-    expect(unseen).toEqual([]);
-  });
+  beforeEach(beginHostedWorlds);
+  afterEach(endHostedWorlds);
+}
+
+/** What {@link useHostedWorlds} does before a test: for a test that runs many of them. */
+export function beginHostedWorlds(): void {
+  vi.useFakeTimers({ now: CLOCK_START });
+  noteDigests();
+  consoleLines = watchConsole();
+}
+
+/** What {@link useHostedWorlds} does after a test: every cockpit closed, and the search made. */
+export async function endHostedWorlds(): Promise<void> {
+  const worlds = watched.splice(0);
+  const found = worlds.flatMap(({ world, answers, resolved }) =>
+    world.secrets.foundIn({
+      records: [...world.told.map(({ record }) => record), ...resolved],
+      errors: world.errors,
+      answers,
+      console: consoleLines,
+    }),
+  );
+  // A mark of a held call's token made in a way the search does not see would go unnoticed.
+  const unseen = worlds.filter(
+    ({ world, heldACall }) => heldACall && world.secrets.digests() === 0,
+  );
+  for (const { world } of worlds) await world.cockpit.close();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  stopNotingDigests();
+  expect(found).toEqual([]);
+  expect(unseen).toEqual([]);
 }
 
 /** Creates a hosted cockpit on `QUEST`, whose users are those the test's tokens name. */

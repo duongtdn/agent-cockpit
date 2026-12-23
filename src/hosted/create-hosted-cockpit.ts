@@ -273,7 +273,11 @@ export function createHostedCockpit<const C extends ChannelShape>(
       if (!isUserId(user)) {
         throw new TypeError("Expected a user's id, a text of 1 to 256 characters.");
       }
+      // First: one of theirs that a handler told of the end lets through would begin anew.
+      admission.revoke(user);
       const known = places.endAllOf(user);
+      // Called by a follower, it waits for the step that tells it: what is lost then is forgotten too.
+      await undefined;
       for (const each of [runtime, calls, work]) each.forget(user);
       return { action: known ? 'revoked' : 'nothing-to-revoke' };
     },
