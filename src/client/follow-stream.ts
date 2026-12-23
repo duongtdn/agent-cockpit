@@ -17,10 +17,12 @@ export interface Stream {
   /** Stops following, and closes the socket. */
   stop(): void;
   /**
-   * Closes the connection there is, of which nothing more is delivered, and
-   * makes another after the wait of a first failure: for a page that
-   * learned otherwise that it is refused.
+   * Closes the connection there is, of which nothing more is delivered, for a
+   * page that learned otherwise that it is refused. None is made until
+   * {@link Stream.reconnectLater}.
    */
+  disconnect(): void;
+  /** Makes another after {@link Stream.disconnect}, once the wait of a first failure has passed. */
   reconnectLater(): void;
 }
 
@@ -107,13 +109,13 @@ export function followStream<Message>(
       clearTimeout(retry);
       socket?.close();
     },
-    reconnectLater() {
+    disconnect() {
       const closed = socket;
-      // No longer the stream's before it closes: its close, however late, sets no second attempt.
+      // No longer the stream's before it closes: its close, however late, sets no attempt.
       socket = undefined;
       closed?.close();
-      reconnectLater();
     },
+    reconnectLater,
   };
 }
 

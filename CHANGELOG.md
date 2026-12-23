@@ -108,6 +108,9 @@ may break.
 
 ### Fixed
 
+- A live stream or a terminal whose connection was refused no longer waits for
+  as long as the browser does on a server, or a proxy, that goes silent when asked
+  why: after 15 seconds `on('error')` is told `unreachable`, and it is tried again.
 - A bare `Cockpit` or `CockpitClient` takes one of any declaration, or of
   none, as the reference says: the compiler refused each but those of the
   very same declaration.

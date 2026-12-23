@@ -11,6 +11,7 @@ import {
 import type { ChannelServerMessage } from '../../src/shared/wire.ts';
 import { CLOCK_START, QUEST } from './channel-client.ts';
 import { FakeWebSocket } from './fake-web-socket.ts';
+import { unendingBody } from './hanging-fetch.ts';
 import { ANN, BOB } from './hosted-users.ts';
 import { openShownPage, type ShownPage } from './shown-page.ts';
 
@@ -39,6 +40,8 @@ export type Reply =
   | {
       readonly status: number;
       readonly body?: string;
+      /** Whether its body never ends, unless the page gives it up. */
+      readonly hangs?: boolean;
       readonly headers?: Readonly<Record<string, string>>;
     }
   | 'no network';
@@ -61,6 +64,15 @@ export const whose = (user: string | undefined): Reply => {
     headers: { upgrade: 'websocket', ...(mark === undefined ? {} : { 'cockpit-viewer': mark }) },
   };
 };
+
+/** The refusal of a page whose person has as many open as may be: whose it is, too. */
+export const limitOf = (user: string): Reply => ({
+  status: 403,
+  body: JSON.stringify({
+    error: { name: 'CockpitError', code: 'refused', message: 'Too many.', cause: 'limit' },
+  }),
+  headers: { 'content-type': 'application/json', 'cockpit-viewer': markOf(user) as string },
+});
 
 export const NOBODY_SAID = 'The app knows no user here.';
 /** Nobody is signed in: as the cockpit says it, and as others do. */
@@ -445,8 +457,9 @@ export class FollowedPage {
       const answer = (reply: Reply): void => {
         if (reply === 'no network') reject(new TypeError('fetch failed'));
         else {
-          const { status, body: text = null, headers = {} } = reply;
-          resolve(new Response(status === 204 ? null : text, { status, headers }));
+          const { status, body: text = null, hangs = false, headers = {} } = reply;
+          const body = hangs ? unendingBody(signal) : status === 204 ? null : text;
+          resolve(new Response(body, { status, headers }));
         }
       };
       const request: PageRequest = {

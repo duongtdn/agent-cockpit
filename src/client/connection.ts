@@ -6,6 +6,7 @@ import {
   WIRE_SUBPROTOCOL,
   wireSubprotocols,
 } from '../shared/wire.js';
+import { boundAnswer } from './answer-bound.js';
 import type { TokenKeeper } from './token.js';
 import { UPGRADE_REQUIRED } from './whose.js';
 import { failureOfAnswer, unreachable } from './wire-error.js';
@@ -46,11 +47,11 @@ export interface Connection {
    * refuse the same way, and which is answered 426 when they pass.
    *
    * @param path - The socket's path, relative to the mount, its query included.
-   * @param signal - Gives the question up.
+   * @param signal - Gives the question up, its answer's body included.
    * @returns The answer, whatever its status.
-   * @throws `CockpitError` `unreachable` when there is none.
+   * @throws `CockpitError` `unreachable` when there is none, or it was given up.
    */
-  ask(path: string, signal?: AbortSignal): Promise<Response>;
+  ask(path: string, signal: AbortSignal): Promise<Response>;
   /**
    * Says what an answer to {@link Connection.ask} tells of a WebSocket that
    * was not opened, as {@link Connection.explainFailedSocket} says it.
@@ -73,11 +74,11 @@ export interface Connection {
    *
    * @param path - The socket's path, relative to the mount.
    * @returns The server's refusal; `unreachable` when there is none to
-   * read: no answer, an answer not the cockpit's or broken off, or the
-   * checks passing though no WebSocket opened; `undefined` when the server
-   * asks for the handshake to be made again (a renewal of the app's token
-   * overlapped it): no failure, a drop to reconnect after. It never
-   * rejects.
+   * read: no answer, or no whole one in 15 seconds, an answer not the
+   * cockpit's or broken off, or the checks passing though no WebSocket
+   * opened; `undefined` when the server asks for the handshake to be made
+   * again (a renewal of the app's token overlapped it): no failure, a drop
+   * to reconnect after. It never rejects.
    */
   explainFailedSocket(path: string): Promise<CockpitError | undefined>;
   /**
@@ -156,7 +157,15 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
     );
   };
 
-  const ask: Connection['ask'] = (path, signal) => send(path, undefined, signal);
+  const ask: Connection['ask'] = (path, signal) => {
+    // Its caller is held no longer than the signal says, whatever the request does with it.
+    const givenUp = new Promise<never>((_resolve, reject) => {
+      signal.addEventListener('abort', () =>
+        reject(unreachable(`The cockpit at ${mount} did not answer.`, signal.reason)),
+      );
+    });
+    return Promise.race([send(path, undefined, signal), givenUp]);
+  };
 
   const explain: Connection['explain'] = async (path, answer) => {
     if (answer.status !== UPGRADE_REQUIRED) {
@@ -184,13 +193,14 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
       );
     },
     explainFailedSocket: async (path) => {
-      let answer: Response;
+      const bound = boundAnswer();
       try {
-        answer = await ask(path);
+        return await explain(path, await ask(path, bound.signal));
       } catch (error) {
         return error as CockpitError;
+      } finally {
+        bound.over();
       }
-      return await explain(path, answer);
     },
     onLinkedToken: (listener) => token.onLinked(listener),
   };

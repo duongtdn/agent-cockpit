@@ -14,6 +14,7 @@ import {
   firstMessage,
   followedPage,
   holdsBob,
+  limitOf,
   liveMessages,
   MINUTE,
   NOBODIES,
@@ -22,6 +23,7 @@ import {
   OF_ANN,
   type PageRequest,
   pass,
+  QUESTION_MS,
   type Reply,
   SECOND,
   SOCKET,
@@ -331,14 +333,77 @@ describe('a socket that does not open', () => {
     }
   });
 
-  it('ends the page when the answer that explains it carries another’s mark', async () => {
+  it.each([
+    ['the answer', whose(BOB)],
+    ['the refusal at the limit of pages', limitOf(BOB)],
+  ])('ends the page when %s that explains it carries another’s mark', async (_what, why) => {
     const page = await connectedPage();
     await page.drops();
 
-    await page.cannotOpen(whose(BOB));
+    await page.cannotOpen(why);
 
     expect(page.errors).toEqual(['no-user']);
     await expectEnded(page);
+  });
+
+  it('is told of as refused at the limit of the person’s own pages, and tried again', async () => {
+    const page = await connectedPage();
+    await page.drops();
+
+    await page.cannotOpen(limitOf(ANN));
+
+    expect(errorsOf(page.told)).toEqual([
+      ['error', expect.objectContaining({ code: 'refused', cause: 'limit' })],
+    ]);
+    await page.retries(DELAYS_MS[1]);
+    await page.connects(ANN);
+    expect(page.connections).toBe(2);
+  });
+
+  it.each<[string, Reply | undefined, string]>([
+    ['no answer', undefined, 'unreachable'],
+    ['a body that never ends', { status: 403, hangs: true }, 'unreachable'],
+    ['a 401 whose body never ends', { status: 401, hangs: true }, 'no-user'],
+  ])('is explained for 15 seconds at most, then tried again: %s', async (_what, why, code) => {
+    const page = await connectedPage();
+    await page.drops();
+    const explains = await page.cannotOpen(why);
+    await pass(QUESTION_MS - 1);
+    expect([page.errors, page.opened, explains.aborted]).toEqual([[], 2, false]);
+
+    await pass(1);
+
+    expect([page.errors, page.opened, explains.aborted]).toEqual([[code], 2, true]);
+    await page.retries(DELAYS_MS[1]);
+    await page.connects(ANN);
+    expect(page.connections).toBe(2);
+  });
+
+  it('has every call rejected as a 401 arrives, its body still to come', async () => {
+    const page = await connectedPage();
+    await page.drops();
+
+    await page.cannotOpen({ status: 401, hangs: true });
+
+    const sent = page.sends('respond');
+    await settled();
+    expect(sent.outcome).toBe('no-user');
+    expect(page.posted).toEqual([]);
+  });
+
+  it.each<[string, Reply | undefined]>([
+    ['unanswered', undefined],
+    ['its body still to come', { status: 401, hangs: true }],
+  ])('leaves no timer once the last follower stops: %s', async (_where, why) => {
+    const page = await connectedPage();
+    await page.drops();
+    const explains = await page.cannotOpen(why);
+
+    page.stops();
+
+    expect([explains.aborted, vi.getTimerCount()]).toEqual([true, 0]);
+    await pass(QUESTION_MS);
+    expect([page.errors, page.opened]).toEqual([[], 2]);
   });
 
   it('is `unreachable` with the page’s own mark, and tried again', async () => {

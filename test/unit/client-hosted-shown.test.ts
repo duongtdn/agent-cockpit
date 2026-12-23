@@ -12,6 +12,7 @@ import {
   type FollowedPage,
   firstMessage,
   followedPage,
+  limitOf,
   liveMessages,
   MINUTE,
   NOBODIES,
@@ -105,6 +106,7 @@ describe('a page shown again', () => {
   it.each<[string, Reply]>([
     ['its own mark', whose(ANN)],
     ['no mark, by a server that gives none', whose(undefined)],
+    ['its own mark, at the limit of the person’s pages', limitOf(ANN)],
   ])('goes on as it was when it is answered %s', async (_what, reply) => {
     const page = await connectedPage();
     const told = page.told.length;
@@ -117,21 +119,27 @@ describe('a page shown again', () => {
     expect(page.opened).toBe(1);
   });
 
-  it('is ended by another’s mark: told `no-user` once, its socket closed, for good', async () => {
-    const page = await connectedPage();
-    const told = page.told.length;
+  it.each([
+    ['', whose(BOB)],
+    [', at the limit of that person’s pages', limitOf(BOB)],
+  ])(
+    'is ended by another’s mark%s: told `no-user` once, its socket closed, for good',
+    async (_at, reply) => {
+      const page = await connectedPage();
+      const told = page.told.length;
 
-    await (await asks(page)).answers(whose(BOB));
+      await (await asks(page)).answers(reply);
 
-    expect(page.told.slice(told).map(([handler]) => handler)).toEqual(['error']);
-    for (const message of [firstMessage(BOB), ...liveMessages(BOB), firstMessage(ANN)]) {
-      page.socket.deliver(message);
-    }
-    await expectEnded(page);
-    const late = page.follows();
-    expect(late).toEqual([]);
-    expect(page.opened).toBe(1);
-  });
+      expect(page.told.slice(told).map(([handler]) => handler)).toEqual(['error']);
+      for (const message of [firstMessage(BOB), ...liveMessages(BOB), firstMessage(ANN)]) {
+        page.socket.deliver(message);
+      }
+      await expectEnded(page);
+      const late = page.follows();
+      expect(late).toEqual([]);
+      expect(page.opened).toBe(1);
+    },
+  );
 });
 
 describe('an event while a question is on its way', () => {
@@ -265,6 +273,68 @@ describe('a question answered that nobody is signed in', () => {
 
     expect(page.posted).toEqual([]);
     expect(page.follows()).toEqual([]);
+  });
+});
+
+describe('a 401 whose body never ends', () => {
+  const UNENDING: Reply = { status: 401, hangs: true };
+
+  it('counts as it arrives: the socket is closed and calls reject at once, `no-user` is told once the question is given up, then the stream is tried again', async () => {
+    const page = await connectedPage();
+    const { socket } = page;
+    const told = page.told.length;
+    const asked = await asks(page);
+    await pass(QUESTION_MS - SECOND);
+
+    await asked.answers(UNENDING);
+
+    expect(socket.closedByPage).toBe(true);
+    for (const message of liveMessages(ANN)) socket.deliver(message);
+    for (const what of ['respond', 'cancel'] as const) {
+      const sent = page.sends(what);
+      await settled();
+      expect(sent.outcome).toBe('no-user');
+    }
+    expect(page.posted).toEqual([]);
+    await pass(SECOND - 1);
+    expect(page.told).toHaveLength(told);
+    await pass(1);
+    expect(page.errors).toEqual(['no-user']);
+    expect(page.told).toHaveLength(told + 1);
+    expect(asked.aborted).toBe(true);
+    expect(page.opened).toBe(1);
+    await page.retries(DELAYS_MS[0]);
+    await page.connects(ANN);
+    expect(page.connections).toBe(2);
+    await expectNoneAsked(page);
+  });
+
+  it('tells nothing, and leaves no timer, once the last follower stopped', async () => {
+    const page = await connectedPage();
+    const asked = await asks(page);
+    await asked.answers(UNENDING);
+    const told = page.told.length;
+
+    page.stops();
+
+    expect([asked.aborted, vi.getTimerCount()]).toEqual([true, 0]);
+    await expectNoneAsked(page);
+    expect(page.told).toHaveLength(told);
+    expect(page.opened).toBe(1);
+  });
+
+  it('has a look meanwhile remembered: one question right after the next first message', async () => {
+    const page = await connectedPage();
+    await (await asks(page)).answers(UNENDING);
+    page.shown.focuses();
+    await pass(QUESTION_MS);
+    await page.retries(DELAYS_MS[0]);
+    expect(page.asked).toHaveLength(1);
+
+    await page.connects(ANN);
+
+    expect(page.asked).toHaveLength(2);
+    await question(page).answers(whose(ANN));
   });
 });
 

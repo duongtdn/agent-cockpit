@@ -1,13 +1,11 @@
 import { CockpitError } from '../shared/cockpit-error.js';
 import { followChannelPathOf } from '../shared/wire.js';
+import { type AnswerBound, boundAnswer } from './answer-bound.js';
 import type { Connection, Pause } from './connection.js';
 import type { ChannelStream, ChannelStreamMessage } from './follow-channel.js';
 import { followStream, type Stream, type StreamReader } from './follow-stream.js';
 import { isShown, watchLooks } from './page-looks.js';
 import { nobody, type Whose, whoseOf } from './whose.js';
-
-/** How long a question may go unanswered: over the 10 seconds the app's lookup has. */
-const ANSWERED_WITHIN_MS = 15_000;
 
 /** The first wait before a question no answer told is asked again; it doubles each time. */
 const FIRST_WAIT_MS = 1000;
@@ -40,8 +38,10 @@ interface Following {
   connections: number;
   /** Whether the page was looked at, and not hidden, since the last question was asked: one is asked as soon as may be. */
   isDue: boolean;
-  /** The question on its way: whose the page is by now. */
+  /** The question on its way: whose the page is by now. A `401` ends it once its words were read. */
   question: Question | undefined;
+  /** What is left of the time to say why a socket did not open. */
+  explanation: AnswerBound | undefined;
   /** The wait before it is asked again, once its answer did not tell. */
   wait: ReturnType<typeof setTimeout> | undefined;
   /** How many such waits there were, one after the other. */
@@ -52,8 +52,8 @@ interface Following {
 interface Question {
   /** The connection it was asked beside. */
   readonly connection: number;
-  /** Gives up what is left of it: its request and its bound. */
-  over(): void;
+  /** The time it has. */
+  readonly bound: AnswerBound;
 }
 
 /**
@@ -104,7 +104,12 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
     now.stream.stop();
     now.stopWatching();
     clearTimeout(now.wait);
-    now.question?.over();
+    now.explanation?.giveUp();
+    if (now.question !== undefined) isOver(now, now.question);
+  };
+
+  const isOver = (now: Following, question: Question): void => {
+    question.bound.giveUp();
     now.question = undefined;
   };
 
@@ -154,19 +159,10 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
   const asks = (now: Following): void => {
     clearTimeout(now.wait);
     now.isDue = false;
-    const aborts = new AbortController();
-    // A question that hangs would hold back every other.
-    const bound = setTimeout(() => answered(now, question, { is: 'untold' }), ANSWERED_WITHIN_MS);
-    const question: Question = {
-      connection: now.connections,
-      over() {
-        clearTimeout(bound);
-        aborts.abort();
-      },
-    };
+    const question: Question = { connection: now.connections, bound: boundAnswer() };
     now.question = question;
     connection
-      .ask(path, aborts.signal)
+      .ask(path, question.bound.signal)
       .then(whoseOf, (): Whose => ({ is: 'untold' }))
       .then((whose) => answered(now, question, whose));
   };
@@ -174,24 +170,21 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
   const answered = (now: Following, question: Question, whose: Whose): void => {
     // Given up, or of before the last follower stopped.
     if (now.question !== question) return;
-    question.over();
-    now.question = undefined;
+    const isOfThisConnection = now.isConnected && question.connection === now.connections;
     if (whose.is !== 'untold') now.waits = 0;
+    if (whose.is === 'nobody' && isOfThisConnection) {
+      void refuses(now, question, whose.said);
+      return;
+    }
+    isOver(now, question);
     if (isAnothers(whose)) {
       ends();
       return;
     }
     // The stream tells what is so of a page that is down.
     if (!now.isConnected) return;
-    const isOfThisConnection = question.connection === now.connections;
-    if (whose.is === 'nobody') {
-      if (isOfThisConnection) {
-        refuses(now, whose.error);
-        return;
-      }
-      // It was so before this connection, which somebody was let in by: asked anew.
-      now.isDue = true;
-    }
+    // Nobody was signed in before this connection, which somebody was let in by: asked anew.
+    if (whose.is === 'nobody') now.isDue = true;
     if (now.isDue) asks(now);
     else if (whose.is === 'untold' && isOfThisConnection && isShown()) waits(now);
   };
@@ -202,10 +195,22 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
     now.wait = setTimeout(() => asks(now), ms);
   };
 
-  /** Nobody is signed in, though the socket is open: the page is as after a socket refused. */
-  const refuses = (now: Following, error: CockpitError): void => {
+  /**
+   * Nobody is signed in, though the socket is open: the page is as after a
+   * socket refused, from the answer's head on. The stream is tried again
+   * once that was told, so that it is never told of a later connection.
+   */
+  const refuses = async (
+    now: Following,
+    question: Question,
+    said: () => Promise<CockpitError>,
+  ): Promise<void> => {
     close('refused');
     wentDown(now);
+    now.stream.disconnect();
+    const error = await said();
+    if (now.question !== question) return;
+    isOver(now, question);
     now.stream.reconnectLater();
     events.report(error);
   };
@@ -213,21 +218,24 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
   /** Why a socket did not open: its answer may say that the page's user is gone. */
   const explainFailedSocket: Connection['explainFailedSocket'] = async (asked) => {
     const now = following;
-    let answer: Response;
+    const bound = boundAnswer();
+    if (now !== undefined) now.explanation = bound;
     try {
-      answer = await connection.ask(asked);
+      const answer = await connection.ask(asked, bound.signal);
+      const whose = whoseOf(answer);
+      if (following !== now) return undefined;
+      if (isAnothers(whose)) {
+        ends();
+        return undefined;
+      }
+      if (whose.is !== 'nobody') return await connection.explain(asked, answer);
+      close('refused');
+      return await whose.said();
     } catch (error) {
       return error as CockpitError;
+    } finally {
+      bound.over();
     }
-    const whose = await whoseOf(answer);
-    if (following !== now) return undefined;
-    if (isAnothers(whose)) {
-      ends();
-      return undefined;
-    }
-    if (whose.is !== 'nobody') return await connection.explain(asked, answer);
-    close('refused');
-    return whose.error;
   };
 
   const follow = (reader: StreamReader<ChannelStreamMessage>): (() => void) => {
@@ -237,6 +245,7 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
       connections: 0,
       isDue: false,
       question: undefined,
+      explanation: undefined,
       wait: undefined,
       waits: 0,
       stream: followStream(

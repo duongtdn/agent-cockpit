@@ -1808,11 +1808,13 @@ An open socket is judged by the cookie it came with, which may stay good though 
 browser has another by now. So **a page looked at again asks whose it is**: as it
 becomes visible and as its window gets the focus, the client asks its socket's path
 by a plain `GET`, with the browser's cookie of that moment, one question at a time.
-Another user's mark, or a `401`, is as above. Where the answer does not tell (`403`,
-`429`, `5xx`, the network, none in 15 seconds) it asks again after 1 second, then
-longer up to 30, while the page is visible; `on('error')` is told nothing of it. While
-whoever is signed in has 32 pages open, as many as may be, no answer tells. Where
-there is no `document` it never asks. A page nobody looks at may go on showing its
+Another user's mark, or a `401`, is as above: a `401` acts as it arrives, and is told
+`no-user` once its body was read, 15 seconds after the question at the latest. Where
+the answer carries no mark (a proxy's `403` or `429`, a `5xx`, the network, none in 15
+seconds) it asks again after 1 second, then longer up to 30, while the page is visible;
+`on('error')` is told nothing of it. The refusal at the limit of a user's open pages
+carries the mark, so a page is told whose it is there too. Where there is no
+`document` it never asks. A page nobody looks at may go on showing its
 first user's work: for 40 seconds where the app ended their sign-in (below), else
 until it connects again or is looked at.
 
@@ -1985,7 +1987,8 @@ a failed request as it does in a session before the call rejects; a
   `console.error`, and the launch goes on.
 - `client.on('error', handler)` and `terminal.on('error', handler)`: why a
   live stream or a terminal could not connect (`no-token`, `refused` with
-  its `cause`, `unreachable`), once per failed attempt.
+  its `cause`, `unreachable`), once per failed attempt. Where the server does not
+  say why within 15 seconds it is `unreachable`, and the next attempt follows.
 - A client's or a terminal's handler that throws stops neither the other
   handlers nor what the cockpit does next, a reconnection among them: what
   it threw goes to `console.error`.

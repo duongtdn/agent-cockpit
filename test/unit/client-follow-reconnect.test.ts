@@ -7,6 +7,7 @@ import {
 } from '../../src/client/index.ts';
 import { loadAfresh, openPage } from '../support/browser-page.ts';
 import { FakeWebSocket } from '../support/fake-web-socket.ts';
+import { hangingFetch } from '../support/hanging-fetch.ts';
 
 const token = 'kq3J_x-9Zt0aPbXw2eYc8vRm4nLs6uHd1oQiGfAjK7E';
 const idle: Session = { key: 'explain-a', state: 'idle', since: '2026-11-26T10:00:05.000Z' };
@@ -42,6 +43,9 @@ function brokenOffAnswer(): Response {
   });
   return new Response(body, { status: 401 });
 }
+
+/** The longest an explaining request may take. */
+const EXPLAINED_WITHIN_MS = 15_000;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -166,6 +170,32 @@ describe('sessions.follow, across drops', () => {
 
     expect(errors.map((error) => error.code)).toEqual(['unreachable']);
     expect(await socketsAfter(FIRST_DELAY_MS)).toBe(2);
+  });
+
+  it.each([
+    ['no answer', false],
+    ['an answer whose body never ends', true],
+  ])(
+    'gives up an explaining request that hangs after 15 seconds, reports unreachable and tries again: %s',
+    async (_what, isAnswered) => {
+      vi.stubGlobal('fetch', hangingFetch(isAnswered));
+
+      await refuseHandshake();
+
+      expect(await socketsAfter(EXPLAINED_WITHIN_MS - 1)).toBe(1);
+      expect(errors).toEqual([]);
+      expect(await socketsAfter(1)).toBe(1);
+      expect(errors.map((error) => error.code)).toEqual(['unreachable']);
+      expect(await socketsAfter(FIRST_DELAY_MS - 1)).toBe(1);
+      expect(await socketsAfter(1)).toBe(2);
+    },
+  );
+
+  it('keeps no bound of an explaining request that was answered', async () => {
+    await refuseHandshake();
+
+    // The next attempt alone.
+    expect(vi.getTimerCount()).toBe(1);
   });
 
   it('reports nothing for a handshake the server asked to be made again (a renewal of the token overlapped it): it only reconnects', async () => {

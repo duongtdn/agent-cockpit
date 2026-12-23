@@ -9,6 +9,7 @@ import {
 import { loadAfresh, openPage, RefusedStorage } from '../support/browser-page.ts';
 import { FakeWebSocket } from '../support/fake-web-socket.ts';
 import { FakeFitAddon, FakeResizeObserver, FakeTerminal } from '../support/fake-xterm.ts';
+import { hangingFetch } from '../support/hanging-fetch.ts';
 
 vi.mock('@xterm/xterm', async () => ({
   Terminal: (await import('../support/fake-xterm.ts')).FakeTerminal,
@@ -580,6 +581,20 @@ describe('errors', () => {
     await refuseHandshake();
 
     expect(errors.map((error) => error.code)).toEqual(['unreachable']);
+  });
+
+  it('gives unreachable, and tries again, when the explaining request hangs for 15 seconds', async () => {
+    vi.stubGlobal('fetch', hangingFetch(false));
+    mountReporting();
+
+    await refuseHandshake();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(errors).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(errors.map((error) => error.code)).toEqual(['unreachable']);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(FakeWebSocket.created).toHaveLength(2);
   });
 
   it('gives unreachable, and tries again, when the explaining answer breaks off as it is read', async () => {
