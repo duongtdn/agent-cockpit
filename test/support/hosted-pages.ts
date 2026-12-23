@@ -154,7 +154,6 @@ const LIVE_TYPES: Readonly<Record<Exclude<ChannelServerMessage['type'], 'channel
 /** The members of the first message: the same. */
 const FIRST_MEMBERS: Readonly<Record<keyof ChannelMessage, true>> = {
   type: true,
-  epoch: true,
   viewer: true,
   at: true,
   pending: true,

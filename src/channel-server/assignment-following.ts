@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import type { ChannelAssignment, ChannelPresence } from '../shared/channel.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
 import type { ChannelMessage } from '../shared/wire.js';
@@ -62,13 +61,13 @@ export interface AssignmentFollowing {
    *
    * @param owner - Whose settlements alone, as `ownerOf` gives it;
    * everybody's without it. What is open and present is everybody's.
-   * @returns This following's epoch, the time, the open assignments in the
+   * @returns The time, the open assignments in the
    * runtime's order, the settlements remembered oldest first, and the
    * presence of each agent in the loop.
    */
   snapshot(
     owner?: string,
-  ): Pick<ChannelMessage, 'epoch' | 'at' | 'assignments' | 'assignmentsSettled' | 'presence'>;
+  ): Pick<ChannelMessage, 'at' | 'assignments' | 'assignmentsSettled' | 'presence'>;
   /**
    * Watches every record and every presence the followers are told,
    * whatever the message, in the same order: the wire's.
@@ -127,7 +126,6 @@ export function createAssignmentFollowing({
   tellings,
   clock = () => new Date(),
 }: AssignmentFollowingOptions): AssignmentFollowing {
-  const epoch = randomBytes(6).toString('hex');
   /** The public record of each record the runtime told, for as long as the runtime's is held. */
   const told = new WeakMap<RuntimeAssignment, ChannelAssignment>();
   /** The place of each connection in the loop, read once: `undefined` kept too. */
@@ -303,7 +301,6 @@ export function createAssignmentFollowing({
     },
     snapshot(owner) {
       return {
-        epoch,
         at: clock().toISOString(),
         assignments: openNow(),
         assignmentsSettled: settled.all(owner),

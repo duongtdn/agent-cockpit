@@ -64,8 +64,8 @@ export class PageViews {
   viewOf(user: string): FollowedChannel {
     return {
       snapshot: () => {
-        const { epoch, at, ...lists } = this.#source.snapshot(user);
-        return { epoch, at, ...this.#listsOf(lists, user) };
+        const { at, ...lists } = this.#source.snapshot(user);
+        return { at, ...this.#listsOf(lists, user) };
       },
       watch: (watcher) => {
         const pages = this.#watchers.get(user) ?? new Set<ChannelWatcher>();

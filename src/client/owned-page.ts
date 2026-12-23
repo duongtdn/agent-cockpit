@@ -1,8 +1,8 @@
 import { CockpitError } from '../shared/cockpit-error.js';
-import { followChannelPathOf } from '../shared/wire.js';
+import { type ChannelServerMessage, followChannelPathOf } from '../shared/wire.js';
 import { type AnswerBound, boundAnswer } from './answer-bound.js';
 import type { Connection, Pause } from './connection.js';
-import type { ChannelStream, ChannelStreamMessage } from './follow-channel.js';
+import type { ChannelStream } from './follow-channel.js';
 import { followStream, type Stream, type StreamReader } from './follow-stream.js';
 import { isShown, watchLooks } from './page-looks.js';
 import { nobody, type Whose, whoseOf } from './whose.js';
@@ -238,7 +238,7 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
     }
   };
 
-  const follow = (reader: StreamReader<ChannelStreamMessage>): (() => void) => {
+  const follow = (reader: StreamReader<ChannelServerMessage>): (() => void) => {
     if (access === 'ended') return () => {};
     const now: Following = {
       isConnected: false,

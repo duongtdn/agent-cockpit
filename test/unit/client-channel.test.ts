@@ -161,7 +161,6 @@ function first(
     readonly assignments?: readonly ChannelAssignment[];
     readonly assignmentsSettled?: readonly ChannelAssignment[];
     readonly presence?: readonly ChannelPresence[];
-    readonly epoch?: string;
     readonly at?: string;
   } = {},
 ): string {
@@ -169,7 +168,6 @@ function first(
     type: 'channel',
     pending: given.pending ?? [],
     settled: given.settled ?? [],
-    epoch: given.epoch ?? '0123456789ab',
     at: given.at ?? FIRST_AT,
     assignments: given.assignments ?? [],
     assignmentsSettled: given.assignmentsSettled ?? [],
@@ -621,21 +619,21 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
         { ...untargeted(handed('a-1')), state: 'lost', takenAt: TAKEN_AT, settledAt: LATER_AT },
       ],
     ] as const)(
-      "tells an assignment it holds %s lost when a first message of another server's epoch lists it nowhere: once, with no place, whatever restarts follow",
+      'tells an assignment it holds %s lost when a first message lists it nowhere: once, with no place, whatever restarts follow',
       async (_state, held, lost) => {
         const given = followingChecks();
-        connectedWith(first({ assignments: [held], epoch: 'aaaaaaaaaaaa' }));
+        connectedWith(first({ assignments: [held] }));
         const neverGaveIt: ChannelAssignment[] = [];
 
         await droppedAndReconnected();
-        connectedWith(first({ epoch: 'bbbbbbbbbbbb', at: LATER_AT }));
+        connectedWith(first({ at: LATER_AT }));
         stops.push(
           client.channel.followAssignments('check', (each) => void neverGaveIt.push(each)),
         );
         await droppedAndReconnected();
-        connectedWith(first({ epoch: 'bbbbbbbbbbbb' }));
+        connectedWith(first());
         await droppedAndReconnected();
-        connectedWith(first({ epoch: 'cccccccccccc' }));
+        connectedWith(first());
 
         expect(given).toStrictEqual([held, lost]);
         expect(given[1]).not.toHaveProperty('place');
@@ -643,7 +641,7 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
       },
     );
 
-    it('tells an assignment it holds that a first message of the same epoch lists nowhere lost, and gives no later settlement of it', async () => {
+    it('gives no later settlement of an assignment it told lost, as a first message listed it nowhere', async () => {
       const given = followingChecks();
       connectedWith(first({ assignments: [taken('a-1')] }));
 
@@ -708,36 +706,30 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
       ]);
     });
 
-    it.each([
-      ['the same epoch', '0123456789ab'],
-      ['another epoch', 'bbbbbbbbbbbb'],
-    ])(
-      'tells a connection it was told in the loop absent, once, when a first message of %s does not list it',
-      async (_title, epoch) => {
-        const given = followingPresence();
-        const bare = untargeted({ ...working, connection: 'c-2' });
-        connectedWith(first({ presence: [working, bare] }));
+    it('tells a connection it was told in the loop absent, once, when a first message does not list it', async () => {
+      const given = followingPresence();
+      const bare = untargeted({ ...working, connection: 'c-2' });
+      connectedWith(first({ presence: [working, bare] }));
 
-        await droppedAndReconnected();
-        connectedWith(first({ epoch, at: LATER_AT }));
-        await droppedAndReconnected();
-        connectedWith(first({ epoch, at: LATER_AT }));
+      await droppedAndReconnected();
+      connectedWith(first({ at: LATER_AT }));
+      await droppedAndReconnected();
+      connectedWith(first({ at: LATER_AT }));
 
-        const absent = {
-          state: 'absent',
-          since: LATER_AT,
-          connection: 'c-1',
-          session: { key: 'explain-a' },
-          target: { key: 'explain-a' },
-        };
-        expect(given).toStrictEqual([
-          working,
-          bare,
-          absent,
-          untargeted({ ...absent, connection: 'c-2' }),
-        ]);
-      },
-    );
+      const absent = {
+        state: 'absent',
+        since: LATER_AT,
+        connection: 'c-1',
+        session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
+      };
+      expect(given).toStrictEqual([
+        working,
+        bare,
+        absent,
+        untargeted({ ...absent, connection: 'c-2' }),
+      ]);
+    });
 
     it('gives a subscriber that joins a stream already told the open assignments of its message and the presences the stream last held, at once, then what follows', () => {
       stops.push(client.channel.on('say', () => {}));
@@ -815,11 +807,6 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
 
   describe('what a follower holds, after a gap', () => {
     type Stands = Parameters<typeof first>[0];
-    const EPOCH = '0123456789ab';
-    const SERVERS = [
-      ['the same server', EPOCH],
-      ['a server started anew', 'bbbbbbbbbbbb'],
-    ] as const;
     let client: EitherClient<typeof ASKING>;
     let stops: (() => void)[];
 
@@ -866,12 +853,6 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
       return given;
     }
 
-    /** A client of its own, for the second case of one test. */
-    function another(): void {
-      for (const stop of stops.splice(0)) stop();
-      client = create({ baseUrl: '/cockpit', channel: ASKING });
-    }
-
     /** A request as it is told lost: what it was given with, and no input. */
     function lostRequest(held: ChannelRequest): ChannelSettled {
       const { id, message, connection, session, target } = held;
@@ -907,18 +888,15 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
       ],
       ['listed nowhere, held with neither: lost', withNeither, {}, [lostRequest(withNeither)]],
     ])('is told of a request once, as it stands: %s', async (_how, held, stands, told) => {
-      for (const [server, epoch] of SERVERS) {
-        another();
-        const settled = followingSettled('awaitReview');
-        connectedWith(first({ pending: [held], epoch: EPOCH }));
-        const back = first({ ...stands, epoch, at: LATER_AT });
+      const settled = followingSettled('awaitReview');
+      connectedWith(first({ pending: [held] }));
+      const back = first({ ...stands, at: LATER_AT });
 
-        await backWith(back);
-        expect(settled, server).toStrictEqual(told);
-        await backWith(back);
+      await backWith(back);
+      expect(settled).toStrictEqual(told);
+      await backWith(back);
 
-        expect(settled, server).toStrictEqual(told);
-      }
+      expect(settled).toStrictEqual(told);
     });
 
     const queuedLost: ChannelAssignment = { ...handed('a-1'), state: 'lost', settledAt: LATER_AT };
@@ -944,18 +922,15 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, follows, sends 
       ['taken, listed nowhere: lost', taken('a-1'), {}, [takenLost]],
       ['queued, listed nowhere: lost, with no place', queuedAt(1, 'a-1'), {}, [queuedLost]],
     ])('is told of an assignment once, as it stands: %s', async (_how, held, stands, told) => {
-      for (const [server, epoch] of SERVERS) {
-        another();
-        const given = followingChecks();
-        connectedWith(first({ assignments: [held], epoch: EPOCH }));
-        const back = first({ ...stands, epoch, at: LATER_AT });
+      const given = followingChecks();
+      connectedWith(first({ assignments: [held] }));
+      const back = first({ ...stands, at: LATER_AT });
 
-        await backWith(back);
-        expect(given, server).toStrictEqual([held, ...told]);
-        await backWith(back);
+      await backWith(back);
+      expect(given).toStrictEqual([held, ...told]);
+      await backWith(back);
 
-        expect(given, server).toStrictEqual([held, ...told]);
-      }
+      expect(given).toStrictEqual([held, ...told]);
     });
 
     it('is told lost to each follow of the message, once each; to no `on`, no follow of another message, and none that asked for no settlement', async () => {

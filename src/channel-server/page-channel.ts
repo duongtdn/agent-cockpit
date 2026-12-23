@@ -30,8 +30,8 @@ export interface FollowedChannel {
   /**
    * Where the channel stands: the requests pending, in the order they
    * opened, and the settlements remembered, oldest first; the open
-   * assignments, the settled ones remembered, each agent in the assignment
-   * loop, and this process's epoch.
+   * assignments, the settled ones remembered, and each agent in the
+   * assignment loop.
    */
   snapshot(): Omit<ChannelMessage, 'type'>;
   /**

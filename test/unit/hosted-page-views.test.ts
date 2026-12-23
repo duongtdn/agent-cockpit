@@ -95,7 +95,7 @@ describe('the views, on a source of the test’s own', () => {
     watchers = new Set();
     lists = { pending: [], settled: [], assignments: [], assignmentsSettled: [], presence: [] };
     source = {
-      snapshot: () => ({ epoch: '0123456789ab', at: AT, ...lists }),
+      snapshot: () => ({ at: AT, ...lists }),
       watch: vi.fn((watcher: ChannelWatcher) => {
         watchers.add(watcher);
         return () => {
@@ -296,15 +296,13 @@ describe('the pages of two users with the same keys, messages and call ids', () 
       await asks(user, world);
     }
 
-    const [first, other] = [await firstOf(world, ANN), await firstOf(world, BOB)];
+    const first = await firstOf(world, ANN);
 
     expect(first).toStrictEqual({
       type: 'channel',
-      epoch: expect.stringMatching(/^[0-9a-f]{12}$/),
       at: new Date().toISOString(),
       ...standingAfter(messagesFor(world.told, ANN)),
     });
-    expect(other.epoch).toBe(first.epoch);
     expect(first.pending.map(({ connection }) => connection)).toEqual([
       await connectionOf(world, before),
       await connectionOf(world, ann.works),

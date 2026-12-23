@@ -98,11 +98,10 @@ may break.
   [`lost` on a page](docs/api.md#lost-on-a-page).
 - `ChannelCall` has `assignment?`: the id of the assignment the agent held
   when the call was taken.
-- The first message of `/follow/channel` carries `epoch`, `at`,
-  `assignments`, `assignmentsSettled` and `presence` beside `pending` and
-  `settled`; the socket also sends `channel-assignment` and
-  `channel-presence` messages. A client of an earlier version ignores
-  them.
+- The first message of `/follow/channel` carries `at`, `assignments`,
+  `assignmentsSettled` and `presence` beside `pending` and `settled`; the
+  socket also sends `channel-assignment` and `channel-presence` messages. A
+  client of an earlier version ignores them.
 - The message of the client's `unreachable` for a request the server asked
   for again both times says so, and no longer names a renewal of the token.
 - `cockpitFastify` takes what has `handle` and `upgrade` (the type

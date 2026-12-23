@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { z } from 'zod';
@@ -946,12 +945,10 @@ async function readAgentVersion(
 
 /** The wire's follower of a cockpit with no channel: nothing pending, nobody in the loop, nothing ever told. */
 function noFollowedChannel(): FollowedChannel {
-  const epoch = randomBytes(6).toString('hex');
   return {
     snapshot: () => ({
       pending: [],
       settled: [],
-      epoch,
       at: new Date().toISOString(),
       assignments: [],
       assignmentsSettled: [],

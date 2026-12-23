@@ -89,12 +89,6 @@ interface Standing {
   readonly presence: Map<string, ChannelPresence>;
 }
 
-/** The first message of a connection, as a client reads it: which process of the server's sent it is nothing to it. */
-type FirstMessage = Omit<ChannelMessage, 'epoch'>;
-
-/** What the stream tells. */
-export type ChannelStreamMessage = Exclude<ChannelServerMessage, ChannelMessage> | FirstMessage;
-
 /** The stream the client's channel is followed by. */
 export interface ChannelStream {
   /**
@@ -103,7 +97,7 @@ export interface ChannelStream {
    * @param reader - Given each of its messages.
    * @returns A function that closes it.
    */
-  follow(reader: StreamReader<ChannelStreamMessage>): () => void;
+  follow(reader: StreamReader<ChannelServerMessage>): () => void;
   /**
    * Told of each subscriber that joins, the stream open.
    *
@@ -148,7 +142,7 @@ export function createChannelFollowing(
    */
   let standing: Standing | undefined;
 
-  const receive = (message: ChannelStreamMessage): void => {
+  const receive = (message: ChannelServerMessage): void => {
     if (message.type === 'channel') clock.heard(message.at);
     standing = standingAfter(standing, message);
     for (const subscriber of [...subscribers]) take(subscriber, message);
@@ -215,7 +209,7 @@ export function createChannelFollowing(
 }
 
 /** Gives a subscriber what a message of the stream holds for it. */
-function take(subscriber: Subscriber, message: ChannelStreamMessage): void {
+function take(subscriber: Subscriber, message: ChannelServerMessage): void {
   switch (subscriber.follows) {
     case 'calls':
       if (message.type === 'channel') takeSnapshot(subscriber, message);
@@ -234,7 +228,7 @@ function take(subscriber: Subscriber, message: ChannelStreamMessage): void {
 }
 
 /** Where the channel stands, as the first message a subscriber that joins now would have been sent. */
-function firstMessageOf(standing: Standing, now: Date): FirstMessage {
+function firstMessageOf(standing: Standing, now: Date): ChannelMessage {
   return {
     type: 'channel',
     pending: [...standing.pending.values()],
@@ -252,7 +246,7 @@ function firstMessageOf(standing: Standing, now: Date): FirstMessage {
  * of each it was given; and `lost` for each it was given that is listed
  * neither way.
  */
-function takeSnapshot(subscriber: CallSubscriber, { pending, settled, at }: FirstMessage): void {
+function takeSnapshot(subscriber: CallSubscriber, { pending, settled, at }: ChannelMessage): void {
   for (const request of pending) takeCall(subscriber, request);
   for (const each of settled) takeSettled(subscriber, each);
   const open = new Set(pending.map(({ id }) => id));
@@ -264,7 +258,7 @@ function takeSnapshot(subscriber: CallSubscriber, { pending, settled, at }: Firs
 /** Where the channel stands once a message of the stream is taken. */
 function standingAfter(
   before: Standing | undefined,
-  message: ChannelStreamMessage,
+  message: ChannelServerMessage,
 ): Standing | undefined {
   if (message.type === 'channel') {
     return {
@@ -313,7 +307,7 @@ function isOpen(assignment: ChannelAssignment): boolean {
  * hold as listed (another state, another place); and `lost` for each it
  * holds that is listed neither way.
  */
-function takeAssignments(subscriber: AssignmentSubscriber, message: FirstMessage): void {
+function takeAssignments(subscriber: AssignmentSubscriber, message: ChannelMessage): void {
   const listed = new Set<string>();
   // The settlements first: what ended while the stream was down is told before what stands now.
   for (const each of message.assignmentsSettled) {
@@ -378,7 +372,7 @@ function takeAssignment(subscriber: AssignmentSubscriber, assignment: ChannelAss
  * down has another connection, and a page that keeps one presence for each
  * key ends on the agent that is there.
  */
-function takePresences(subscriber: PresenceSubscriber, message: FirstMessage): void {
+function takePresences(subscriber: PresenceSubscriber, message: ChannelMessage): void {
   const listed = new Set(message.presence.map(({ connection }) => connection));
   for (const [connection, told] of [...subscriber.told]) {
     if (listed.has(connection)) continue;
@@ -441,7 +435,7 @@ function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void 
 }
 
 /** A message of the channel's socket; `undefined` for anything else, which is skipped. */
-function channelMessageOf(data: unknown, clock: ServerClock): ChannelStreamMessage | undefined {
+function channelMessageOf(data: unknown, clock: ServerClock): ChannelServerMessage | undefined {
   const message = typedMessageOf(data);
   switch (message?.type) {
     case 'channel':
@@ -450,19 +444,19 @@ function channelMessageOf(data: unknown, clock: ServerClock): ChannelStreamMessa
         : undefined;
     case 'channel-call':
       return typeof message.call === 'object' && message.call !== null
-        ? (message as unknown as ChannelStreamMessage)
+        ? (message as unknown as ChannelServerMessage)
         : undefined;
     case 'channel-settled':
       return typeof message.id === 'string'
-        ? (message as unknown as ChannelStreamMessage)
+        ? (message as unknown as ChannelServerMessage)
         : undefined;
     case 'channel-assignment':
       return typeof message.assignment === 'object' && message.assignment !== null
-        ? (message as unknown as ChannelStreamMessage)
+        ? (message as unknown as ChannelServerMessage)
         : undefined;
     case 'channel-presence':
       return typeof message.presence === 'object' && message.presence !== null
-        ? (message as unknown as ChannelStreamMessage)
+        ? (message as unknown as ChannelServerMessage)
         : undefined;
     default:
       return undefined;
@@ -470,10 +464,10 @@ function channelMessageOf(data: unknown, clock: ServerClock): ChannelStreamMessa
 }
 
 /** The first message, the assignment loop's part read as empty where it carries none. */
-function firstMessageRead(message: Record<string, unknown>, clock: ServerClock): FirstMessage {
+function firstMessageRead(message: Record<string, unknown>, clock: ServerClock): ChannelMessage {
   const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   return {
-    ...(message as unknown as FirstMessage),
+    ...(message as unknown as ChannelMessage),
     at: typeof message.at === 'string' ? message.at : clock.now().toISOString(),
     assignments: listOf(message.assignments) as ChannelAssignment[],
     assignmentsSettled: listOf(message.assignmentsSettled) as ChannelAssignment[],

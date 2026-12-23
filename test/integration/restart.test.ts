@@ -341,16 +341,12 @@ async function channelAtConnection(served: NodeHttpApp, app: App) {
     type: string;
     pending: unknown[];
     settled: ChannelSettled[];
-    epoch: string;
     at: string;
     assignments: ChannelAssignment[];
     assignmentsSettled: ChannelAssignment[];
     presence: ChannelPresence[];
   };
 }
-
-/** The channel's epoch, as its first message names the process that serves it. */
-const EPOCH = /^[0-9a-f]{12}$/;
 
 /** The channel of an app that declared {@link QUEST}. */
 function questOf(app: App) {
@@ -551,7 +547,6 @@ describe('a live session, after the server restarts on its state folder', () => 
     );
     await recordedAt(app, await recordedConversation(app), isCall);
 
-    const epochs: string[] = [];
     for (let restarts = 1; restarts <= 2; restarts += 1) {
       await restart(app);
       const served = await servedApp(app);
@@ -560,13 +555,10 @@ describe('a live session, after the server restarts on its state folder', () => 
       const standing = await channelAtConnection(served, app);
       expect(standing.pending).toEqual([]);
       expect(standing).toMatchObject({
-        epoch: expect.stringMatching(EPOCH),
         assignments: [],
         assignmentsSettled: [],
         presence: [],
       });
-      expect(epochs).not.toContain(standing.epoch);
-      epochs.push(standing.epoch);
       expect(standing.settled.filter((settled) => settled.id === request.id)).toEqual([
         expect.objectContaining({ id: request.id, message: 'awaitReview', by: 'lost' }),
       ]);
@@ -579,7 +571,7 @@ describe('a live session, after the server restarts on its state folder', () => 
     expect(await inState(app, 'idle')).not.toHaveProperty('pending');
   });
 
-  it('keeps no assignment: one taken and one queued before it are in no list of the new first message, whose epoch is another; the new cockpit replays none to a follower and refuses a cancel of either unknown-id, 404 over HTTP; the session is `busy`, listing no wait for work', async () => {
+  it('keeps no assignment: one taken and one queued before it are in no list of the new first message; the new cockpit replays none to a follower and refuses a cancel of either unknown-id, 404 over HTTP; the session is `busy`, listing no wait for work', async () => {
     const app = await startApp(claudeCode(), { channel: QUEST } as Partial<CockpitOptions>);
     void runScript(app, [{ do: 'stay-busy' }]);
     await inState(app, 'busy');
@@ -601,12 +593,10 @@ describe('a live session, after the server restarts on its state folder', () => 
 
     const after = await channelAtConnection(served, app);
     expect(after).toMatchObject({
-      epoch: expect.stringMatching(EPOCH),
       assignments: [],
       assignmentsSettled: [],
       presence: [],
     });
-    expect(after.epoch).not.toBe(before.epoch);
     for (const { id } of [taken, queued]) {
       await expect(questOf(app).cancel(id)).rejects.toMatchObject({ code: 'unknown-id', id });
       const overHttp = await post(

@@ -138,7 +138,6 @@ async function serve(
       snapshot: () => ({
         pending: [],
         settled: [],
-        epoch: '0123456789ab',
         at: '2026-11-29T10:00:00.000Z',
         assignments: [],
         assignmentsSettled: [],

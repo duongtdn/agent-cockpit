@@ -549,7 +549,7 @@ describe('following the presence', () => {
 });
 
 describe('its part of the first message', () => {
-  it('is an epoch of this following, the time, the open assignments in the runtime’s order, the settlements remembered oldest first, each agent in the loop', () => {
+  it('is the time, the open assignments in the runtime’s order, the settlements remembered oldest first, each agent in the loop', () => {
     const told: ChannelAssignment[] = [];
     following.followAssignments('check', (assignment) => told.push(assignment));
     take(runtime('a-0'));
@@ -564,8 +564,6 @@ describe('its part of the first message', () => {
 
     const first = following.snapshot();
 
-    expect(first.epoch).toMatch(/^[0-9a-f]{12}$/);
-    expect(following.snapshot().epoch).toBe(first.epoch);
     expect(first.at).toBe(NOW);
     expect(first.assignments.map(({ id, state }) => [id, state])).toEqual([
       ['a-2', 'taken'],

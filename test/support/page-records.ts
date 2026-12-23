@@ -85,7 +85,6 @@ export function firstMessage(user: string, given: FirstMessage = {}): string {
     type: 'channel',
     pending: restarted ? [] : [request],
     settled: [],
-    epoch: restarted ? 'bbbbbbbbbbbb' : 'aaaaaaaaaaaa',
     at: given.at ?? FIRST_AT,
     assignments: restarted ? [] : [work],
     assignmentsSettled: [],

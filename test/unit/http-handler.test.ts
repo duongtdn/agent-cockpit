@@ -101,7 +101,6 @@ let channelAssignmentsSettled: ChannelAssignment[];
 let channelPresence: ChannelPresence[];
 /** Thrown as the handler reads where the channel stands, when set. */
 let snapshotThrows: Error | undefined;
-const CHANNEL_EPOCH = '0123456789ab';
 const CHANNEL_AT = '2026-11-29T10:00:00.000Z';
 
 const explainJob: JobDescription = {
@@ -196,7 +195,6 @@ beforeEach(async () => {
         return {
           pending: channelPending,
           settled: channelSettled,
-          epoch: CHANNEL_EPOCH,
           at: CHANNEL_AT,
           assignments: channelAssignments,
           assignmentsSettled: channelAssignmentsSettled,
@@ -1252,7 +1250,6 @@ describe("the channel's wire", () => {
         type: 'channel',
         pending: [request],
         settled: [settled],
-        epoch: CHANNEL_EPOCH,
         at: CHANNEL_AT,
         assignments: [taken, queued],
         assignmentsSettled: [done],
@@ -1306,7 +1303,7 @@ describe("the channel's wire", () => {
       await opened.next(() => opened.messages.length >= 3);
 
       expect(parsed(opened)).toEqual([
-        expect.objectContaining({ type: 'channel', pending: [request], epoch: CHANNEL_EPOCH }),
+        expect.objectContaining({ type: 'channel', pending: [request] }),
         { type: 'channel-call', call: notice },
         { type: 'channel-settled', ...settled, id: 'r-big' },
       ]);

@@ -717,9 +717,6 @@ describe('creating and closing the cockpit', () => {
   });
 });
 
-/** The channel's epoch, as its first message names the process that serves it. */
-const EPOCH = /^[0-9a-f]{12}$/;
-
 /** A grace short enough to run out well within a condition's patience. */
 const GRACE_MS = Math.round(PATIENCE.condition / 5);
 
@@ -846,7 +843,6 @@ describe("the channel's endpoint, on real sockets", () => {
       type: 'channel',
       pending: [],
       settled: [],
-      epoch: expect.stringMatching(EPOCH),
       at: expect.stringMatching(ISO_TIME),
       assignments: [],
       assignmentsSettled: [],
@@ -957,7 +953,6 @@ describe("the channel's endpoint, on real sockets", () => {
       type: 'channel',
       pending: [],
       settled: [],
-      epoch: expect.stringMatching(EPOCH),
       at: expect.stringMatching(ISO_TIME),
       assignments: [],
       assignmentsSettled: [],

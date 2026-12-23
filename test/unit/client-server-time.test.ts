@@ -23,7 +23,7 @@ const LISTS = { pending: [], settled: [], assignments: [], assignmentsSettled: [
 /** The first message, telling a time; none for a server that told none. */
 function snapshot(at?: number): string {
   const time = at === undefined ? {} : { at: new Date(at).toISOString() };
-  return JSON.stringify({ type: 'channel', epoch: '0123456789ab', ...time, ...LISTS });
+  return JSON.stringify({ type: 'channel', ...time, ...LISTS });
 }
 
 describe.each(CHANNEL_CLIENTS)("the server's time, by $name", ({ create, page }) => {

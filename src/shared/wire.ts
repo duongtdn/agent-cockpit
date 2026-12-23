@@ -589,12 +589,6 @@ export interface ChannelMessage {
   readonly pending: readonly ChannelRequest[];
   readonly settled: readonly ChannelSettled[];
   /**
-   * This process's channel: another after a restart of the app's server,
-   * which keeps no assignment. For a page an older version of the client
-   * opened, which tells `lost` by it: this one does without.
-   */
-  readonly epoch: string;
-  /**
    * Whose the connection is, by a mark for this page alone: a hosted
    * cockpit's, to a page that sent its own text ({@link followChannelPathOf}).
    */
@@ -605,7 +599,8 @@ export interface ChannelMessage {
   readonly assignments: readonly ChannelAssignment[];
   /**
    * The settled assignments the cockpit remembers, oldest first: its 1,000
-   * most recent, as far as they fit in 1 MiB together.
+   * most recent, of a hosted one the user's 200, as far as they fit in 1 MiB
+   * together.
    */
   readonly assignmentsSettled: readonly ChannelAssignment[];
   /** The presence of each agent in the assignment loop, waiting or working. */
