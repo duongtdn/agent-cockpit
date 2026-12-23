@@ -2,9 +2,9 @@
 // with a channel (`channel.js`) of assignments: work the app hands the
 // person's agent, a question to answer or an attempt to check, whose
 // result comes back to the page. A page hands nothing itself: it posts to
-// the app's own routes, below, which decide what the agent is given. The
-// server keeps the results (`work.js`): the cockpit does not. It prints
-// the link to open and how to reach the agent's terminal.
+// the app's own routes (`handing.js`), which decide what the agent is
+// given. The server keeps the results (`work.js`): the cockpit does not. It
+// prints the link to open and how to reach the agent's terminal.
 //
 //   node examples/study-desk/server.js            the scripted agent (no model, no login)
 //   node examples/study-desk/server.js --real     your own `claude` and its login
@@ -13,18 +13,15 @@
 // See DEMO.md. It imports the package by its name, as an app does: run
 // `pnpm build` first.
 
-import { readdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { dirname, extname, join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createCockpit, isCockpitError } from '@duongtdn/agent-cockpit';
+import { createCockpit } from '@duongtdn/agent-cockpit';
 import { claudeCode } from '@duongtdn/agent-cockpit/claude-code';
 import { cockpitFastify } from '@duongtdn/agent-cockpit/fastify';
 import Fastify from 'fastify';
 import { channel } from './channel.js';
+import { addHandingRoutes } from './handing.js';
 import { DESK, jobs } from './jobs.js';
-import { exerciseOf } from './lesson.js';
+import { servePage } from './page-files.js';
 import { createWork } from './work.js';
 
 /** The app's name: its tmux socket (`agent-cockpit-study-desk`), its state folder, its lock, its channel's server. */
@@ -35,17 +32,6 @@ const TMUX_SOCKET = `agent-cockpit-${APP_NAME}`;
 
 /** Whom the app hands work to: the agent of the desk's session. */
 const TARGET = { key: DESK };
-
-/** What a route that hands work reads at most: more than the longest input the declaration takes. */
-const HANDING = { bodyLimit: 8 * 1024 };
-
-const here = dirname(fileURLToPath(import.meta.url));
-
-/** The page's own files, beside `index.html`: its style sheet and its modules. */
-const PAGE_FILES = ['page.css', 'page.js', 'line-view.js', 'presence-view.js', 'explain.js'];
-
-/** The app's modules the page imports too: the very files the server imports. */
-const SHARED_FILES = ['channel.js', 'jobs.js', 'lesson.js', 'work.js'];
 
 const { values: options } = parseArgs({
   options: {
@@ -117,19 +103,11 @@ async function start() {
   app = Fastify();
   await app.register(cockpitFastify(cockpit), { prefix: '/cockpit' });
   await app.register(theApi, { prefix: '/api' });
-  for (const [path, file] of pageFiles()) {
-    app.get(path, async (_request, reply) =>
-      reply.type(CONTENT_TYPES[extname(file)]).send(await readFile(file)),
-    );
-  }
+  servePage(app, 'page/index.html', ['page/page.js', 'jobs.js']);
   await app.listen({ host: '127.0.0.1', port: Number(options.port) });
 }
 
-/**
- * The app's own API: a route per kind of work a page may ask for. There is
- * none that takes a message's name, or whom it is for, from the page: what
- * is handed to an agent is a prompt by another way, so the app decides it.
- */
+/** The app's own API: its store, and the routes that hand work (`handing.js`). */
 async function theApi(api) {
   // Before a body is read: the caller has the app's token (`cockpitHeaders()`
   // on the page), and, since these routes put text before an agent, is no
@@ -148,43 +126,8 @@ async function theApi(api) {
 
   api.get('/work', async () => work.list());
 
-  api.post('/questions', HANDING, async (request, reply) => {
-    const question = request.body?.question;
-    return handedOrRefused(reply, cockpit.channel.assign(TARGET, 'answer', { question }));
-  });
-
-  api.post('/checks', HANDING, async (request, reply) => {
-    const exercise = exerciseOf(request.body?.exercise);
-    if (exercise === undefined) {
-      return reply
-        .code(404)
-        .send({ error: 'unknown-exercise', message: 'The app has no such exercise.' });
-    }
-    // The task is the app's own; the page gives the attempt alone.
-    const input = { task: exercise.task, attempt: request.body.attempt };
-    return handedOrRefused(reply, cockpit.channel.assign(TARGET, 'check', input));
-  });
-}
-
-/**
- * Answers with the assignment as handed, `taken` or `queued`, or with why
- * it was refused. Its result comes later, to those who follow it.
- */
-async function handedOrRefused(reply, handing) {
-  try {
-    return await handing;
-  } catch (error) {
-    if (!isCockpitError(error)) throw error;
-    switch (error.code) {
-      case 'invalid-input':
-        return reply.code(400).send({ error: error.code, issues: error.issues });
-      case 'agent-absent':
-      case 'line-full':
-        return reply.code(409).send({ error: error.code, message: error.message });
-      default:
-        throw error;
-    }
-  }
+  const assign = (_request, message, input) => cockpit.channel.assign(TARGET, message, input);
+  addHandingRoutes(api, assign);
 }
 
 /** The origins of the app's own pages: the loopback, at the port it listens on. */
@@ -234,43 +177,4 @@ async function scriptedAgent() {
     driver: (driver) => scripted.driver(driver),
     close: () => scripted.close(),
   };
-}
-
-const CONTENT_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-};
-
-/**
- * The files the page loads, by the path it asks for: the page itself, the
- * app's modules it shares with the server, and the browser modules it
- * imports through its import map — the package's `client` and `channel`
- * entries (and the `shared` modules they import) as the package built them,
- * and zod's ES modules, since the declaration's schemas are zod's. An exact
- * map, built at start: no bundler, no folder served as a whole.
- */
-function pageFiles() {
-  const cockpitBuild = dirname(
-    dirname(fileURLToPath(import.meta.resolve('@duongtdn/agent-cockpit/client'))),
-  );
-  const cockpitModules = ['client', 'shared', 'channel'].flatMap((folder) =>
-    readdirSync(join(cockpitBuild, folder))
-      .filter((file) => file.endsWith('.js'))
-      .map((file) => [
-        `/modules/agent-cockpit/${folder}/${file}`,
-        join(cockpitBuild, folder, file),
-      ]),
-  );
-  const zodFolder = dirname(fileURLToPath(import.meta.resolve('zod')));
-  const zodModules = readdirSync(zodFolder, { recursive: true })
-    .filter((file) => file.endsWith('.js'))
-    .map((file) => [`/modules/zod/${file.split(sep).join('/')}`, join(zodFolder, file)]);
-  return new Map([
-    ['/', join(here, 'page', 'index.html')],
-    ...PAGE_FILES.map((file) => [`/${file}`, join(here, 'page', file)]),
-    ...SHARED_FILES.map((file) => [`/${file}`, join(here, file)]),
-    ...cockpitModules,
-    ...zodModules,
-  ]);
 }

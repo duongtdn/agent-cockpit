@@ -10,14 +10,16 @@ const SECOND = 1000;
  * Creates the view of an agent's presence, `absent` until told otherwise.
  *
  * @param element - Where it is written, the state kept as data (`data-state`).
+ * @param serverTime - The client's: `silentSince` is by the server's clock,
+ * whatever this machine's says.
  * @returns `show(presence)`, for each presence the cockpit tells.
  */
-export function createPresenceView(element) {
+export function createPresenceView(element, serverTime) {
   let presence = { state: 'absent' };
 
   function draw() {
     element.dataset.state = presence.state;
-    element.textContent = wordsOf(presence);
+    element.textContent = wordsOf(presence, serverTime());
   }
 
   draw();
@@ -30,12 +32,12 @@ export function createPresenceView(element) {
   };
 }
 
-function wordsOf({ state, silentSince }) {
+function wordsOf({ state, silentSince }, now) {
   if (state === 'waiting') return 'waiting for work';
   if (state === 'absent') return 'absent';
   // At work with no silence to count: a request of the agent's is open.
   if (silentSince === undefined) return 'working — waits for your reply';
-  return `working — silent for ${lengthOf(Date.now() - Date.parse(silentSince))}`;
+  return `working — silent for ${lengthOf(now - Date.parse(silentSince))}`;
 }
 
 /** A length of time in minutes and seconds: `1 min 12 s`. */

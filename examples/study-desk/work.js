@@ -22,11 +22,17 @@ export function createWork() {
   const kept = new Map();
 
   return {
-    /** Takes a record. A settled one is final: whatever comes late for its assignment is dropped. */
+    /**
+     * Takes a record. A settled one is final, and whatever comes late for
+     * its assignment is dropped; `lost` alone gives way to another settled
+     * one. On a page it may only say that the cockpit no longer knows how
+     * the assignment ended: the app's store then does.
+     */
     told(assignment) {
       const before = kept.get(assignment.id);
-      if (before !== undefined && !isOpen(before)) return;
-      kept.set(assignment.id, assignment);
+      const givesWay =
+        before === undefined || isOpen(before) || (before.state === 'lost' && !isOpen(assignment));
+      if (givesWay) kept.set(assignment.id, assignment);
     },
     list() {
       return [...kept.values()].sort(byWhenHanded);

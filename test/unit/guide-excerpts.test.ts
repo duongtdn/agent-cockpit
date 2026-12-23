@@ -26,13 +26,15 @@ const TAUGHT: readonly {
   {
     section: 'Assignments',
     example: 'study-desk',
-    // The declaration, the prompt that enters the loop, the routes and follows, the store, the page.
+    // The declaration, the prompt that enters the loop, who may hand work and the follows, the routes, the store, the page.
     excerpted: [
       'channel.js',
       'jobs.js',
       'server.js',
+      'handing.js',
       'work.js',
       'page/page.js',
+      'page/desk.js',
       'page/line-view.js',
       'page/presence-view.js',
     ],

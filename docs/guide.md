@@ -1064,7 +1064,7 @@ bounded twice, by the route (`HANDING` holds a `bodyLimit`) and by the
 lengths the declaration gives, which `assign` checks. `TARGET` is whom the
 work is for: `{ key }`, the session whose agent takes it.
 
-From [examples/study-desk/server.js](../examples/study-desk/server.js):
+From [examples/study-desk/handing.js](../examples/study-desk/handing.js):
 
 ```js
 api.post('/checks', HANDING, async (request, reply) => {
@@ -1076,8 +1076,19 @@ api.post('/checks', HANDING, async (request, reply) => {
   }
   // The task is the app's own; the page gives the attempt alone.
   const input = { task: exercise.task, attempt: request.body.attempt };
-  return handedOrRefused(reply, cockpit.channel.assign(TARGET, 'check', input));
+  return handedOrRefused(reply, assign(request, 'check', input));
 });
+```
+
+The routes know nothing of who asked: each server gives them `assign`, which
+hands the work to the agent of whoever did. Here that is always the one
+person's.
+
+From [examples/study-desk/server.js](../examples/study-desk/server.js):
+
+```js
+const assign = (_request, message, input) => cockpit.channel.assign(TARGET, message, input);
+addHandingRoutes(api, assign);
 ```
 
 `assign` resolves with the assignment as handed, never with its result:
@@ -1088,7 +1099,7 @@ the declaration; `agent-absent` when the target's agent is not in the loop
 puts it there); `line-full` when its line is full (16 by default). The
 example answers each with a status of its own:
 
-From [examples/study-desk/server.js](../examples/study-desk/server.js):
+From [examples/study-desk/handing.js](../examples/study-desk/handing.js):
 
 ```js
 async function handedOrRefused(reply, handing) {
@@ -1129,16 +1140,17 @@ cockpit.channel.followAssignments('check', work.told);
 The cockpit keeps assignments in memory, and gives a page that opens late
 the open ones only: the app keeps the results its pages need. Two rules
 make a store that takes records from more than one source, as the page's
-does below: a settled record is final, and the order is by when each was
-handed, whichever record came first.
+does below: a settled record is final, but for a page's `lost`, and the
+order is by when each was handed, whichever record came first.
 
 From [examples/study-desk/work.js](../examples/study-desk/work.js):
 
 ```js
     told(assignment) {
       const before = kept.get(assignment.id);
-      if (before !== undefined && !isOpen(before)) return;
-      kept.set(assignment.id, assignment);
+      const givesWay =
+        before === undefined || isOpen(before) || (before.state === 'lost' && !isOpen(assignment));
+      if (givesWay) kept.set(assignment.id, assignment);
     },
 // …
 function byWhenHanded(a, b) {
@@ -1157,9 +1169,10 @@ A page follows the same way: the open assignments first, as they stand,
 then each change. It reads what settled earlier back from the app's route,
 at each delivery of `client.sessions.follow`, and takes only the settled
 records from it: the cockpit alone says what is open, so that an answer
-that comes late cannot reopen a row.
+that comes late cannot reopen a row. A read that fails is tried again until
+one goes through: nothing else would bring those rows back.
 
-From [examples/study-desk/page/page.js](../examples/study-desk/page/page.js):
+From [examples/study-desk/page/desk.js](../examples/study-desk/page/desk.js):
 
 ```js
 function told(assignment) {
@@ -1171,8 +1184,9 @@ client.channel.followAssignments('answer', told);
 client.channel.followAssignments('check', told);
 client.channel.follow('clarify', line.asked, line.settled);
 // …
-const settled = (await answer.json()).filter((assignment) => !isOpen(assignment));
-for (const assignment of settled) work.told(assignment);
+const answer = await askApp('/api/work');
+if (!answer.ok) throw new Error(`status ${answer.status}`);
+return (await answer.json()).filter((assignment) => !isOpen(assignment));
 ```
 
 An agent's result fits the output schema and is otherwise text a model
@@ -1203,17 +1217,19 @@ button.addEventListener('click', async () => {
 `followPresence` tells where each agent stands in the loop, read from its
 calls alone: `waiting`, `working` or `absent`; on the server,
 `presence({ key })` reads one now. An agent at work has `silentSince`, when
-its last call came, but not while a request of its waits for an answer.
+its last call came, but not while a request of its waits for an answer. It is
+by the server's clock, and so is measured against `client.serverTime()`, the
+`now` of these lines.
 
 From [examples/study-desk/page/presence-view.js](../examples/study-desk/page/presence-view.js):
 
 ```js
-function wordsOf({ state, silentSince }) {
+function wordsOf({ state, silentSince }, now) {
   if (state === 'waiting') return 'waiting for work';
   if (state === 'absent') return 'absent';
   // At work with no silence to count: a request of the agent's is open.
   if (silentSince === undefined) return 'working — waits for your reply';
-  return `working — silent for ${lengthOf(Date.now() - Date.parse(silentSince))}`;
+  return `working — silent for ${lengthOf(now - Date.parse(silentSince))}`;
 }
 ```
 

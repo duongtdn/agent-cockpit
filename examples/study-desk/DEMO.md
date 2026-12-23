@@ -11,12 +11,15 @@ before it answers. There is no terminal in the page: the cockpit's
 terminal is off (`terminal: 'off'`), so the app needs no `node-pty`.
 
 - `server.js` — the app: the cockpit with the channel, the Fastify
-  server, the app's own routes and the page's files. A page cannot hand an
-  assignment, so there is a route for each kind of work it may ask for,
-  `POST /api/questions` and `POST /api/checks`: each checks who asks,
-  takes from the page only what a person may give, adds the app's own data
-  and calls `cockpit.channel.assign`. The server follows both assignments
-  and keeps their records; `GET /api/work` gives them.
+  server, and who may ask its own routes. The server follows both
+  assignments and keeps their records; `GET /api/work` gives them.
+- `handing.js` — the routes that hand work. A page cannot hand an
+  assignment, so there is one for each kind of work it may ask for,
+  `POST /api/questions` and `POST /api/checks`: each takes from the page
+  only what a person may give, adds the app's own data and hands it by
+  `cockpit.channel.assign`.
+- `page-files.js` — the files the page loads: exactly those, the
+  package's browser modules and zod's among them.
 - `channel.js` — the declaration, imported by the server and by the page:
   `answer` (an assignment: a question in, an answer out), `check` (an
   assignment: a task and an attempt in, `{ passed, note }` out, so that an
@@ -28,17 +31,18 @@ terminal is off (`terminal: 'off'`), so the app needs no `node-pty`.
 - `lesson.js` — the app's own content: one exercise. Its task is handed
   from here, never from what a page sent.
 - `work.js` — what is kept of each assignment, in memory: the last record
-  told, a settled one never changed after, in the order they were handed.
-  The server's store and the page both use it.
-- `page/` — the page: plain HTML and JavaScript. `page.js` posts the
-  forms, follows the assignments, the agent's question, its presence and
-  its session, reads the settled assignments back from the app, and
-  decides when to offer _Put the agent to work_; `line-view.js` draws the
-  line, a cancel on each open row, the agent's question under the row it
-  belongs to; `presence-view.js` the agent's presence and its silence. The
-  browser loads the package's `client` and `channel` entries as built, the
-  app's modules it shares with the server, and zod's ES modules through an
-  import map; the app serves exactly those files. No bundler.
+  told, a settled one never changed after (`lost` alone gives way to
+  another), in the order they were handed. The server's store and the page
+  both use it.
+- `page/` — the page: plain HTML and JavaScript. `desk.js` posts the
+  forms, follows the assignments and the agent's question, and reads the
+  settled assignments back from the app; `page.js` follows the agent's
+  presence and its session, and decides when to offer _Put the agent to
+  work_; `line-view.js` draws the line, a cancel on each open row, the
+  agent's question under the row it belongs to; `presence-view.js` the
+  agent's presence and its silence. The browser loads the package's
+  `client` and `channel` entries as built, the app's modules it shares with
+  the server, and zod's ES modules through an import map. No bundler.
 - The default agent is the repository's `test/support/scripted-agent.ts`:
   the Claude Code this repository pins, against a scripted fake of
   Anthropic's API (no model, no login, no network). Its work for the desk

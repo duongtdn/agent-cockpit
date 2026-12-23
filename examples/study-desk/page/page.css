@@ -3,6 +3,10 @@
   font-family: system-ui, sans-serif;
   --rule: color-mix(in srgb, currentColor 20%, transparent);
 }
+/* Over the "display" of what is hidden, such as a form's. */
+[hidden] {
+  display: none;
+}
 body {
   margin: 0 auto;
   max-width: 48rem;
