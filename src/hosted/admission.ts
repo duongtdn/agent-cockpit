@@ -3,10 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { Caller, RefusedCaller, ServedCaller } from '../channel-server/index.js';
 import { isSessionKey } from '../shared/session.js';
 import type { AgentSession, HostedTarget } from './places.js';
-import { type Judged, UserLookup } from './user-lookup.js';
-
-/** How long another lookup of the same token is waited for. */
-const LOOKUP_MS = 10_000;
+import { type Judged, LOOKUP_MS, UserLookup } from './user-lookup.js';
 
 const UNJUDGED =
   'The app could not check your token just now, and nothing was done. Make the same call again in a minute.';

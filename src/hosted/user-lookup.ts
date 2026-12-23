@@ -1,7 +1,7 @@
 import { isUserId } from './places.js';
 
 /** How long a function of the app's may take to say whose a request is. */
-const LOOKUP_MS = 10_000;
+export const LOOKUP_MS = 10_000;
 
 /** What came of asking whose a request is. */
 export type Judged =
