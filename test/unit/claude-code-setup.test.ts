@@ -10,6 +10,7 @@ import {
 } from '../../src/claude-code/index.ts';
 import type { CockpitError } from '../../src/server/index.ts';
 import { readModuleReferences } from '../support/module-references.ts';
+import { PATIENCE } from '../support/patience.ts';
 
 const valid = () => ({ name: 'quest', url: 'https://learn.example/agent', key: 'rust' });
 
@@ -328,7 +329,9 @@ describe('the module that makes the commands', () => {
     return { files: [...files].map((file) => relative(SOURCE_ROOT, file)), others: [...others] };
   }
 
-  it('reaches none of Node’s own modules: it reads and starts nothing', () => {
+  it('reaches none of Node’s own modules: it reads and starts nothing', {
+    timeout: PATIENCE.integrationTest,
+  }, () => {
     const { files, others } = reachedFrom(join(SOURCE_ROOT, 'claude-code/setup.ts'));
 
     expect(files).toContain('shared/session.ts');

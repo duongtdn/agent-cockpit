@@ -109,7 +109,7 @@ export const PATIENCE = {
    * test that shows it does: time for the agent to be seen running before.
    */
   terminalsOwnEnd: scaled(1_000),
-  /** A test of real tmux, processes or sockets, whole. */
+  /** A test of real tmux, processes or sockets, or of source files the compiler parses, whole. */
   integrationTest: scaled(15_000),
   /** A generated test but for its sequences: its start-up, and the shrinking of a failure. */
   generatedTest: scaled(15_000),
