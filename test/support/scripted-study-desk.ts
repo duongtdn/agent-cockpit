@@ -1,5 +1,7 @@
 import {
   type LoggedRequest,
+  type PacedTurn,
+  pacedTurn,
   type RequestMessage,
   type Turn,
   toolCallIn,
@@ -15,6 +17,11 @@ import {
  * before it is answered; one that says it "cannot be answered" is failed;
  * an attempt passes when it is a palindrome. It reads the conversation's
  * history for the assignment it holds.
+ *
+ * An agent a user starts on the hosted example is another matter in three
+ * things, and does what the cockpit's instructions say of each: its waiting
+ * call goes to the background, and the work comes by a notice; a wait that
+ * failed is made again; and it stops where another agent took its place.
  */
 
 /** The example's app name, which names its channel's server: its tools are `mcp__<name>__<tool>`. */
@@ -25,8 +32,12 @@ const RETURN_CHECK = `mcp__${APP}__return_check`;
 const FAIL = `mcp__${APP}__fail_assignment`;
 const CLARIFY = `mcp__${APP}__clarify`;
 
-/** The prompt that puts the agent in the loop, at the start of its text block. */
-const LOOP_PROMPT = /^Work for the study desk\b/;
+/**
+ * What puts the agent in the loop, at the start of its text block: the prompt
+ * of the example's job, or the sentence its hosted page has a user type.
+ */
+const ENTERS_THE_LOOP =
+  /^(?:Work for the study desk\b|Call next_assignment and keep the loop going\b)/;
 
 // The cockpit's words in a tool's error, looked for inside it: the agent
 // may add a note of its own after them.
@@ -35,12 +46,38 @@ const LOOP_PROMPT = /^Work for the study desk\b/;
 const STILL_HOLDS_ONE = 'You hold the assignment ';
 /** The assignment held is no longer the agent's: it was cancelled, or given up as lost. */
 const WAIT_FOR_THE_NEXT = 'Call next_assignment to wait for the next one.';
+/** Another agent of the same user and key has the work. */
+const ANOTHER_TOOK_ITS_PLACE = 'Another agent, started later, now takes the work of this place.';
+/** The waiting call was refused: one of the agent's is open. */
+const WAITS_ALREADY = 'A call of next_assignment is already open on this connection.';
+
+// The agent's own words.
+
+/** The result of a call it moved to the background, in place of the tool's. */
+const MOVED = /^MCP tool "\S+" is still running after /;
+/** The message it sends itself as such a call ends: how, of which tool, and its result, whole. */
+const NOTICE =
+  /^(?:<system-reminder>\n)?\[SYSTEM NOTIFICATION\b.*?<status>(\w+)<\/status>\n<summary>MCP task \S+ \(([\w-]+)\/(\w+)\).*?<result>\n(.*)\n<\/result>/s;
+
+/** How many times in a row a wait that failed is made again. */
+const TRIES = 5;
+
+/** What the agent says before it does: written over some 10 seconds, in which a server starts again or a new token is kept. */
+const CALLS_AGAIN = 'The connection dropped: I call again.';
+const CALLS_AGAIN_PACE = { pieceLength: 1, gapMs: 270 } as const;
 
 /** An assignment, as the waiting call's result gives it. */
 type Handed = { readonly id: string } & (
   | { readonly kind: 'answer'; readonly input: { readonly question: string } }
   | { readonly kind: 'check'; readonly input: { readonly attempt: string } }
 );
+
+/** What came of a call of the model's: as its result, or by the notice of one moved to the background. */
+interface Outcome {
+  readonly tool: unknown;
+  readonly text: string;
+  readonly isError: boolean;
+}
 
 /**
  * What the scripted API answers a question.
@@ -54,39 +91,71 @@ export function answerTextTo(question: string): string {
 
 /**
  * The scripted API's turn in the study desk's conversation, read from its
- * last user message: the loop's prompt in it first (the agent sends a
- * prompt typed after an interrupted call with that call's result), else a
- * channel tool's result.
+ * last user message: what puts the agent in the loop first (the agent sends
+ * a prompt typed after an interrupted call with that call's result), else
+ * what came of a channel tool's call.
  *
  * @param request - The conversation request.
  * @returns The turn; `undefined` when the conversation never entered the
  * desk's loop, or its last message is another prompt.
  */
-export function studyDeskAnswer(request: LoggedRequest): Turn | undefined {
+export function studyDeskAnswer(request: LoggedRequest): Turn | PacedTurn | undefined {
   const messages = request.body?.messages ?? [];
   if (!messages.some(entersTheLoop)) return undefined;
   const last = messages.findLast(({ role }) => role === 'user');
   if (entersTheLoop(last)) return turn(toolUse(NEXT));
-  const result = toolResultIn(last);
-  if (result === undefined) return undefined;
-  const { text, isError } = result;
+  const outcome = outcomeIn(messages, last);
+  return outcome && turnAfter(outcome, messages);
+}
+
+function turnAfter(
+  { tool, text, isError }: Outcome,
+  messages: readonly RequestMessage[],
+): Turn | PacedTurn {
+  if (MOVED.test(text)) return turn(tool === NEXT ? 'I wait for work.' : 'I wait for your reply.');
+  if (isError && text.includes(ANOTHER_TOOK_ITS_PLACE)) {
+    return turn(
+      'This terminal no longer receives work: another agent does. To have it back, close this one and start it again.',
+    );
+  }
   // Whatever was called: the assignment held ended, and the call is told so.
   if (isError && text.includes(WAIT_FOR_THE_NEXT)) return turn(toolUse(NEXT));
   const stopped = turn(`The loop stopped: ${text}`);
   const held = lastHanded(messages);
-  switch (toolCallIn(messages, result.callId)?.name) {
+  switch (tool) {
     case RETURN_ANSWER:
     case RETURN_CHECK:
     case FAIL:
       return turn(toolUse(NEXT));
     case NEXT:
-      if (held === undefined) return stopped;
-      return !isError || text.includes(STILL_HOLDS_ONE) ? workOn(held) : stopped;
+      if (isError && text.includes(WAITS_ALREADY)) return turn('I wait for work.');
+      if (isError && !text.includes(STILL_HOLDS_ONE)) return waitAgain(messages);
+      return held === undefined ? stopped : workOn(held);
     case CLARIFY:
       return isError || held === undefined ? stopped : answerAfterReply(held, text);
     default:
       return stopped;
   }
+}
+
+/** A wait that failed, made again, unless as many before it failed too. */
+function waitAgain(messages: readonly RequestMessage[]): Turn | PacedTurn {
+  return failedWaits(messages) > TRIES
+    ? turn('The connection is down. Once it is back, tell me again to take assignments.')
+    : pacedTurn(turn(CALLS_AGAIN, toolUse(NEXT)), CALLS_AGAIN_PACE);
+}
+
+/** How many waits failed since the agent was last handed work, or last told to enter the loop. */
+function failedWaits(messages: readonly RequestMessage[]): number {
+  let failed = 0;
+  for (const message of messages.toReversed()) {
+    if (entersTheLoop(message)) break;
+    const outcome = outcomeIn(messages, message);
+    if (outcome?.tool !== NEXT || MOVED.test(outcome.text)) continue;
+    if (!outcome.isError) break;
+    failed += 1;
+  }
+  return failed;
 }
 
 /** The work of an assignment: the call that returns it, fails it, or asks the person first. */
@@ -126,18 +195,39 @@ function checkOf(attempt: string): { readonly passed: boolean; readonly note: st
 /** The last assignment the conversation was handed. */
 function lastHanded(messages: readonly RequestMessage[]): Handed | undefined {
   for (const message of messages.toReversed()) {
-    const result = toolResultIn(message);
-    if (result === undefined || result.isError) continue;
-    if (toolCallIn(messages, result.callId)?.name === NEXT) {
-      return JSON.parse(result.text) as Handed;
-    }
+    const outcome = outcomeIn(messages, message);
+    if (outcome?.tool !== NEXT || outcome.isError || MOVED.test(outcome.text)) continue;
+    return JSON.parse(outcome.text) as Handed;
   }
   return undefined;
 }
 
-/** Whether a message holds the loop's prompt: in a text block of its own, beside the agent's reminders. */
+/** What a message tells came of a call. */
+function outcomeIn(
+  messages: readonly RequestMessage[],
+  message: RequestMessage | undefined,
+): Outcome | undefined {
+  const result = toolResultIn(message);
+  if (result !== undefined) {
+    const { text, isError, callId } = result;
+    return { tool: toolCallIn(messages, callId)?.name, text, isError };
+  }
+  for (const text of textsIn(message)) {
+    const [, status, server, tool, outcome = ''] = NOTICE.exec(text) ?? [];
+    if (status === undefined) continue;
+    return { tool: `mcp__${server}__${tool}`, text: outcome, isError: status !== 'completed' };
+  }
+  return undefined;
+}
+
+/** Whether a message puts the agent in the loop: in a text block of its own, beside the agent's reminders. */
 function entersTheLoop(message: RequestMessage | undefined): boolean {
-  if (message?.role !== 'user') return false;
-  if (typeof message.content === 'string') return LOOP_PROMPT.test(message.content);
-  return message.content.some(({ text }) => typeof text === 'string' && LOOP_PROMPT.test(text));
+  return message?.role === 'user' && textsIn(message).some((text) => ENTERS_THE_LOOP.test(text));
+}
+
+/** The texts of a message's own blocks, a tool's result not among them. */
+function textsIn(message: RequestMessage | undefined): string[] {
+  if (message === undefined) return [];
+  if (typeof message.content === 'string') return [message.content];
+  return message.content.flatMap(({ text }) => (typeof text === 'string' ? [text] : []));
 }
