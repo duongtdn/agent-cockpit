@@ -43,9 +43,9 @@ may break.
 - Assignments: work the app hands an agent through the channel, and whose
   result the agent returns. `assignment({ description, input, output })`
   declares one beside the notices and the requests
-  (`@duongtdn/agent-cockpit/channel`, with the types `AssignmentNames`,
-  `AssignInput` and `AssignmentResult`). The agent waits for work on the
-  tool `next_assignment` and returns it with `return_<name>` or
+  (`@duongtdn/agent-cockpit/channel`, with the types `Assignment`,
+  `AssignmentNames`, `AssignInput` and `AssignmentResult`). The agent waits
+  for work on the tool `next_assignment` and returns it with `return_<name>` or
   `fail_assignment`. On the server, `cockpit.channel.assign({ key },
   message, input)` hands one (refused `invalid-input`, `agent-absent` or
   `line-full`), `presence({ key })` reads where the agent stands in the
@@ -57,9 +57,10 @@ may break.
   Assignments are kept in memory: a restart of the app's server keeps
   none.
 - An error code, `no-user` (401): a hosted cockpit's page whose browser is
-  signed in to no account. `refused.cause` has a new value, `'limit'`, and
-  `internal-failure.where` `'browserUser'`, both of a hosted cockpit alone: an
-  app that switches on either handles them.
+  signed in to no account, or to another than the page is of. `refused.cause`
+  has a new value, `'limit'`, and `internal-failure.where` three,
+  `'agent-endpoint'`, `'authenticate'` and `'browserUser'`, all of a hosted
+  cockpit alone: an app that switches on either handles them.
 - `CockpitClient.serverTime()`: the time by the server's clock, as the
   channel's stream last told it. A page measures a presence's `silentSince`
   against it, whatever its own clock says.
