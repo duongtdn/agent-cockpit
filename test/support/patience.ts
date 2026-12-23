@@ -151,6 +151,14 @@ export const PATIENCE = {
   liveTurn: scaled(180_000),
   /** A check of the live suite, whole: several real turns. */
   liveTest: scaled(900_000),
+  /**
+   * The live check of an agent a user starts, whole: past the check's own
+   * limit and past the end its agent's terminal gives itself, so that no
+   * runner cuts it before its record is written.
+   */
+  liveLoopTest: scaled(1_200_000),
+  /** How long each judgement of that check gives what is to come, when it is rehearsed on the scripted API. */
+  rehearsalSpan: scaled(10_000),
   /** A measure of what a sandboxed command reaches in a mode, whole. */
   measureTest: scaled(90_000),
   /** A test in a real browser, whole. */

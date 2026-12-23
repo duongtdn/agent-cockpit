@@ -173,6 +173,35 @@ export const ALLOWED_LITERALS: readonly AllowedLiteral[] = [
       'a pause longer than the grain of the file system’s clock, so that a change shows: nothing is waited for',
   },
   {
+    file: 'live/hosted-loop.ts',
+    literal: 'runMs: 900_000',
+    reason:
+      'the limit past which the run on the real model is ended, a budget: the test’s own time outlasts it',
+  },
+  {
+    file: 'live/hosted-loop.ts',
+    literal: 'REAL_SPAN_MS = 60_000',
+    reason:
+      'how long each judgement gives the real model, part of what is judged: a slower machine does not change it',
+  },
+  {
+    file: 'live/hosted-loop.ts',
+    literal: 'terminalEndsAfterMs: 1_080_000',
+    reason:
+      'when the terminal ends an agent left on the real model, whatever became of the test: nothing waits on it',
+  },
+  {
+    file: 'live/hosted-loop.ts',
+    literal: 'quietMs: 20_000',
+    reason:
+      'how long the real model is watched for a call it is not to make, part of what is judged',
+  },
+  {
+    file: 'live/hosted-loop.ts',
+    literal: 'WATCH_EVERY_MS = 100',
+    reason: 'how often a run looks at what it has come to: an interval, not a bound',
+  },
+  {
     file: 'support/agent-session.ts',
     literal: 'pauseMs: 5',
     reason: 'typing pacing: an interval between two writes, not a bound',

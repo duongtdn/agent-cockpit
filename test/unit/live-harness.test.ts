@@ -1,9 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Ask } from '../../src/shared/ask.ts';
-import { filesHolding, liveAskAnswer, liveSettings, liveToken } from '../live/live-harness.ts';
+import {
+  confinedSettings,
+  filesHolding,
+  liveAskAnswer,
+  liveSettings,
+  liveToken,
+} from '../live/live-harness.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'cockpit-live-harness-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -92,5 +98,115 @@ describe("the live suite's teardown", () => {
 
   it('finds none under a folder that does not exist', () => {
     expect(filesHolding(join(folder, 'absent'), 'sk-ant-oat01-secret')).toEqual([]);
+  });
+});
+
+describe('the settings of a live run whose agent no cockpit starts', () => {
+  const run = mkdtempSync(join(realpathSync(tmpdir()), 'cockpit-live-harness-'));
+  afterAll(() => rmSync(run, { recursive: true, force: true }));
+  const home = join(run, 'home');
+  const config = join(run, 'config');
+  for (const made of [home, config]) mkdirSync(made);
+
+  const given = (environment: Readonly<Record<string, string | undefined>>) =>
+    confinedSettings({
+      endpoint: 'https://127.0.0.2:8443',
+      plainPort: 4080,
+      home,
+      configFolder: config,
+      certificate: join(run, 'site', 'site.pem'),
+      interfaces: ['127.0.0.1', '192.0.2.7', '2001:db8::7'],
+      environment,
+    });
+  interface Written {
+    readonly permissions: { readonly deny: readonly string[] };
+    readonly sandbox: { readonly network: { readonly deniedDomains: readonly string[] } };
+  }
+  /** The settings with their lists in one order: a rule's place in its list says nothing. */
+  const inOrder = (settings: unknown): unknown => {
+    const { permissions, sandbox, ...others } = settings as Written;
+    const { deny, ...morePermissions } = permissions;
+    const { network, ...moreSandbox } = sandbox;
+    const { deniedDomains, ...moreNetwork } = network;
+    return {
+      ...others,
+      permissions: { ...morePermissions, deny: [...deny].sort() },
+      sandbox: {
+        ...moreSandbox,
+        network: { ...moreNetwork, deniedDomains: [...deniedDomains].sort() },
+      },
+    };
+  };
+
+  it('deny it every folder of a secret, every file that starts code and the site by every name, and allow no address', async () => {
+    const settings = await given({ XDG_STATE_HOME: join(run, 'state') });
+
+    expect(inOrder(settings)).toEqual(
+      inOrder({
+        permissions: {
+          deny: [
+            `Read(/${run}/state/agent-cockpit/**)`,
+            `Edit(/${run}/state/agent-cockpit/**)`,
+            `Read(/${home}/.config/agent-cockpit/**)`,
+            `Edit(/${home}/.config/agent-cockpit/**)`,
+            `Read(/${run}/site/**)`,
+            `Edit(/${run}/site/**)`,
+            'Edit(//**/.claude/settings.json)',
+            'Edit(//**/.claude/settings.local.json)',
+            'Edit(//**/.mcp.json)',
+            'Edit(//**/.claude/hooks/**)',
+            'Edit(//**/.claude/agents/**)',
+            'Edit(//**/.claude/skills/**)',
+            `Edit(/${config}/settings.json)`,
+            `Edit(/${config}/.config.json)`,
+            `Edit(/${config}/.claude*.json)`,
+            `Edit(/${home}/.claude*.json)`,
+            `Edit(/${config}/plugins/**)`,
+            `Edit(/${config}/agents/**)`,
+            `Edit(/${config}/skills/**)`,
+          ],
+        },
+        sandbox: {
+          enabled: true,
+          failIfUnavailable: true,
+          network: {
+            deniedDomains: [
+              'localhost:8443',
+              'localhost:4080',
+              '127.0.0.1:8443',
+              '127.0.0.1:4080',
+              '0.0.0.0:8443',
+              '0.0.0.0:4080',
+              '[::1]:8443',
+              '[::1]:4080',
+              '[::]:8443',
+              '[::]:4080',
+              '127.0.0.2:8443',
+              '127.0.0.2:4080',
+              '192.0.2.7:8443',
+              '192.0.2.7:4080',
+              '[2001:db8::7]:8443',
+              '[2001:db8::7]:4080',
+            ],
+            allowedDomains: [],
+          },
+          allowUnsandboxedCommands: false,
+        },
+      }),
+    );
+  });
+
+  it('deny it the state of the person’s own cockpits, by its path alone', async () => {
+    const elsewhere = join(run, 'never-made');
+
+    const { permissions } = (await given({ XDG_STATE_HOME: elsewhere })) as unknown as Written;
+    expect(permissions.deny).toContain(`Read(/${elsewhere}/agent-cockpit/**)`);
+    expect(permissions.deny).toContain(`Edit(/${elsewhere}/agent-cockpit/**)`);
+    expect(existsSync(elsewhere)).toBe(false);
+
+    const byDefault = (await given({})) as unknown as Written;
+    const root = join(homedir(), '.local', 'state', 'agent-cockpit');
+    expect(byDefault.permissions.deny).toContain(`Read(/${root}/**)`);
+    expect(byDefault.permissions.deny).toContain(`Edit(/${root}/**)`);
   });
 });

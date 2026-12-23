@@ -1,8 +1,17 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
+import {
+  sandboxLines,
+  startUpFileDenies,
+  stateRootDenies,
+} from '../../src/claude-code/confinement-lines.ts';
 import type { ClaudeCodeOptions } from '../../src/claude-code/index.ts';
+import { personsStartUpFiles } from '../../src/claude-code/persons-files.ts';
+import { appAddresses } from '../../src/server/app-addresses.ts';
+import { givenAndRealPaths } from '../../src/server/confinement.ts';
+import { cockpitStateRoot } from '../../src/server/state/state-root.ts';
 import type { Ask, AskAnswer } from '../../src/shared/ask.ts';
 import type { ChannelShape } from '../../src/shared/channel-shape.ts';
 import {
@@ -48,6 +57,66 @@ export function liveToken(environment: Readonly<Record<string, string | undefine
  */
 export function liveSettings(): Readonly<Record<string, unknown>> {
   return PERSONS_SANDBOX;
+}
+
+/** What the settings of an agent a user starts are made of, for a live run. */
+export interface ConfinedRun {
+  /** The origin of the run's own site over TLS, a loopback address by number. */
+  readonly endpoint: string;
+  /** The port the site also listens on in plain `http:`. */
+  readonly plainPort: number;
+  /** The agent's `HOME`, a folder of the run's. */
+  readonly home: string;
+  /** The agent's `CLAUDE_CONFIG_DIR`, a folder of the run's. */
+  readonly configFolder: string;
+  /** The file of the site's certificate, whose folder holds its key too. */
+  readonly certificate: string;
+  /** The addresses of this machine's interfaces. */
+  readonly interfaces: readonly string[];
+  /** The variables of the test's process, which say where a local cockpit of the person's keeps its state: a path named, never opened. */
+  readonly environment: Readonly<Record<string, string | undefined>>;
+}
+
+/**
+ * The user's settings of a live run in which no cockpit starts the agent:
+ * the sandbox on, and the lines that confine a session of the cockpit's,
+ * by the driver's own functions, with no address allowed.
+ *
+ * @param run - See {@link ConfinedRun}.
+ * @returns What `settings.json` of the run's configuration folder holds.
+ */
+export async function confinedSettings({
+  endpoint,
+  plainPort,
+  home,
+  configFolder,
+  certificate,
+  interfaces,
+  environment,
+}: ConfinedRun): Promise<Readonly<Record<string, unknown>>> {
+  const { hostname: host, port } = new URL(endpoint);
+  const ports = [Number(port), plainPort];
+  const secrets = await givenAndRealPaths([
+    cockpitStateRoot(environment),
+    join(home, '.config', 'agent-cockpit'),
+    dirname(certificate),
+  ]);
+  const persons = await personsStartUpFiles({ HOME: home, CLAUDE_CONFIG_DIR: configFolder });
+  const { network, ...lines } = sandboxLines({
+    stateRoots: secrets,
+    // No interface lists the endpoint's own address.
+    appAddresses: [...appAddresses(ports, interfaces), ...ports.map((of) => ({ host, port: of }))],
+    listener: { host, port: Number(port) },
+  });
+  return {
+    permissions: { deny: [...stateRootDenies(secrets), ...startUpFileDenies(persons)] },
+    sandbox: {
+      ...PERSONS_SANDBOX.sandbox,
+      ...lines,
+      // A session of the cockpit's is allowed its listener: this agent has none to post to.
+      network: { ...network, allowedDomains: [] },
+    },
+  };
 }
 
 /** What a check's denial tells the model. */
@@ -103,7 +172,7 @@ export interface LiveCockpitOptions<C extends ChannelShape = typeof HOUSE>
 }
 
 /** The test-results folder of the package, which a run's files go to. */
-const RESULTS_FOLDER = fileURLToPath(new URL('../../test-results/', import.meta.url));
+export const RESULTS_FOLDER = fileURLToPath(new URL('../../test-results/', import.meta.url));
 
 /**
  * Starts the cockpit of a live check, on Anthropic's API, and ends it when
