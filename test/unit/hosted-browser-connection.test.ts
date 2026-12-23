@@ -22,8 +22,8 @@ import { uncaughtIn } from '../support/uncaught.ts';
 /**
  * What a page's requests leave behind when their connection, or the app
  * itself, ends them in a way of its own. Over a real loopback socket: Node
- * answers the requests of one connection in line, and tells the ones that
- * wait nothing of its end.
+ * answers the requests of one connection in line, and many of its versions
+ * tell the ones that wait nothing of its end.
  */
 
 useHostedWorlds();

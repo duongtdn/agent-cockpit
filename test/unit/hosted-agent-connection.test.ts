@@ -19,8 +19,8 @@ import { type Loopback, type LoopbackConnection, startLoopback } from '../suppor
  * What an agent's requests leave behind when they came one behind another on
  * one connection, and that is lost; and what one leaves whose agent does not
  * read its answer. Over a real loopback socket: Node answers the requests of
- * a connection in line, and tells the ones that wait nothing of its end; and
- * only a real one is full.
+ * a connection in line, and many of its versions tell the ones that wait
+ * nothing of its end; and only a real one is full.
  */
 
 useHostedWorlds();
