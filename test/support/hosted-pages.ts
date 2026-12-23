@@ -84,6 +84,8 @@ export interface HostedPage {
   pongs(pongs: boolean | number): void;
   /** How many pings it was sent. */
   readonly pinged: number;
+  /** When it last answered one, by the clock. */
+  readonly pongedAt: number | undefined;
   /** Goes: with the closing of its socket, or by a reset of its connection. */
   leaves(how: 'closed' | 'reset'): void;
   /** Never answers the closing of its socket: the browser froze. */
@@ -160,19 +162,20 @@ const FIRST_MEMBERS: Readonly<Record<keyof ChannelMessage, true>> = {
  * its way would count as none.
  *
  * @param ms - How long; what is due at its very end has happened too.
+ * @param turns - How many turns of the loop each stop is given, as `settle` takes them.
  */
-export async function pass(ms: number): Promise<void> {
+export async function pass(ms: number, turns?: number): Promise<void> {
   let over = false;
   setTimeout(() => {
     over = true;
   }, ms);
   while (!over) {
     await vi.advanceTimersToNextTimerAsync();
-    await settle();
+    await settle(turns);
   }
   // Those due then that were set after this one.
   await vi.advanceTimersByTimeAsync(0);
-  await settle();
+  await settle(turns);
 }
 
 /** Reads a message, and refuses one no test of these looks at. */
@@ -355,6 +358,11 @@ export function madePages(
       const messages: ChannelServerMessage[] = [];
       let pongs: boolean | number = true;
       let pinged = 0;
+      let pongedAt: number | undefined;
+      const pong = (data: Buffer) => {
+        pongedAt = Date.now();
+        socket.pong(data);
+      };
       let closed: number | undefined;
       let closedAt: number | undefined;
       let refused: HandshakeAnswer | undefined;
@@ -365,8 +373,8 @@ export function madePages(
       });
       socket.on('ping', (data: Buffer) => {
         pinged += 1;
-        if (pongs === true) socket.pong(data);
-        else if (pongs !== false) setTimeout(() => socket.pong(data), pongs);
+        if (pongs === true) pong(data);
+        else if (pongs !== false) setTimeout(() => pong(data), pongs);
       });
       socket.on('message', (data: Buffer) => {
         const message = messageOf(data.toString('utf8'));
@@ -402,6 +410,9 @@ export function madePages(
         },
         get pinged() {
           return pinged;
+        },
+        get pongedAt() {
+          return pongedAt;
         },
         reads: (reads) => app.takes(reads),
         readsOne: () => app.takesOne(),

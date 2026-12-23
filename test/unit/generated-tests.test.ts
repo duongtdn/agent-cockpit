@@ -103,8 +103,8 @@ describe('the bound of a generated test', () => {
   });
 
   it.each([
-    ['1', { gate: 55_000, fresh: 95_000 }],
-    ['2', { gate: 110_000, fresh: 190_000 }],
+    ['1', { gate: 95_000, fresh: 175_000 }],
+    ['2', { gate: 190_000, fresh: 350_000 }],
   ])('grows with its sequences and the slowness, at slowness %s', async (slowness, bounds) => {
     vi.resetModules();
     vi.stubEnv('COCKPIT_TEST_SLOWNESS', slowness);

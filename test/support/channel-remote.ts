@@ -166,9 +166,13 @@ export function useRemoteChannels(): void {
   });
 }
 
-/** Lets everything that waits on no time happen. */
-export async function settle(): Promise<void> {
-  for (let turn = 0; turn < 8; turn += 1) await vi.advanceTimersByTimeAsync(0);
+/**
+ * Lets everything that waits on no time happen.
+ *
+ * @param turns - How many turns of the loop it is given: more than any of it takes.
+ */
+export async function settle(turns = 8): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) await vi.advanceTimersByTimeAsync(0);
 }
 
 /** Lets some time pass, the timers run as it does. */

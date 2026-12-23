@@ -108,8 +108,12 @@ export const PATIENCE = {
   integrationTest: scaled(15_000),
   /** A generated test but for its sequences: its start-up, and the shrinking of a failure. */
   generatedTest: scaled(15_000),
-  /** One sequence of a generated test, of the thousands it tries: 8 ms was the most seen, under coverage. */
-  generatedSequence: scaled(20),
+  /**
+   * One sequence of a generated test, of the thousands it tries: the heaviest,
+   * a hosted cockpit's, takes 9 ms alone, and took 32 with as many run at once
+   * as the machine has threads, as a run of fresh seeds does.
+   */
+  generatedSequence: scaled(40),
   /** A test of the real agent, whole. */
   contractTest: scaled(60_000),
   /** A test of the real agent over a long prompt, or several sessions, whole. */

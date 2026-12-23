@@ -4,7 +4,9 @@
  * requests made in memory, on fake timers. Two users, one of them with two
  * tokens, two keys, five sessions at most, small bounds, a line of two, a
  * grace of a second, a silence limit over three of the times an assignment
- * is held before it is given again.
+ * is held before it is given again. Two browsers of the one user and one of
+ * the other, each signed in as either, as nobody, or as its lookup finds,
+ * open five pages at most.
  *
  * After every command it holds, from what the followers were told, what each
  * call was answered and the clock, never from a second copy of the ranks or
@@ -34,8 +36,24 @@
  * - (H11) `assign` answers by the presence read just before, and no bound is
  *   passed, or said to be reached when it is not;
  * - (H12) once the bounds have passed nothing is left open but what waits,
- *   once the agents let go nothing at all; every promise has settled, no
- *   failure was reported but the test's own, and no secret shows.
+ *   once the agents let go and the pages are gone nothing at all, and no
+ *   timer but the one that looks each hour for what is past its time; every
+ *   promise has settled, no failure was reported but the test's own, and no
+ *   secret shows;
+ * - (H13) a page is sent what was told of the user its handshake was looked
+ *   up as, each with its key alone for a target, and no user's id;
+ * - (H14) what it was sent live is what was told of that user since, once
+ *   each and in the order told: all of it while it is open or when the
+ *   cockpit closed it, a first part of it when its connection was cut;
+ * - (H15) those messages taken one after another make what a page that comes
+ *   now is told first;
+ * - (H16) a page ends for a reason, and in its time: in the step a lookup of
+ *   it finds nobody or another, 80 s after it was last heard; it is asked
+ *   about every 40 s;
+ * - (H17) once `revoke` resolved, nothing of that user's begun before it is
+ *   open or done, and "come again" goes to nobody else;
+ * - (H18) an answer or a cancel of a page's settles a thing of its own user's
+ *   or nothing: another's is unknown to it, whatever its state.
  *
  * Which of two requests let go by one command comes first is left to the
  * code. What it tries is said in `test/support/generated-tests.ts`: a fixed
@@ -43,6 +61,7 @@
  * sequence and the command that replays it.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import fc from 'fast-check';
 import { afterEach, describe, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -53,8 +72,16 @@ import {
   type HostedPlace,
   isCockpitError,
 } from '../../src/hosted/index.ts';
+import {
+  CHANNEL_CANCEL_PATH,
+  CHANNEL_RESPOND_PATH,
+  type ChannelMessage,
+} from '../../src/shared/wire.ts';
 import { cancellation, type Gate, gate, QUEST, toolCall } from '../support/channel-client.ts';
+import type { InMemoryExchange } from '../support/channel-in-memory.ts';
 import { checkGenerated, GENERATED_TESTS, runOf, timeoutOf } from '../support/generated-tests.ts';
+import { type HostedPage, pass as passByTimer } from '../support/hosted-pages.ts';
+import { firstOf, type Lists, pageMessageOf, standingAfter } from '../support/hosted-users.ts';
 import {
   beginHostedWorlds,
   endHostedWorlds,
@@ -66,7 +93,8 @@ import {
   hostedWorld,
   INITIALIZE,
   isHeld,
-  settle,
+  PAGES,
+  settle as settleIn,
   UNJUDGED_STATUS,
 } from '../support/hosted-world.ts';
 
@@ -80,6 +108,11 @@ const MOST_SESSIONS = 5;
 const LATE_MS = 20_000;
 const SETTLED = ['done', 'failed', 'cancelled', 'lost'];
 const MARK = 'claudecode/toolUseId';
+const MOST_PAGES = 5;
+/** Enough turns for any message to cross a page's connection, and no more: most of a sequence's time is theirs. */
+const TURNS = 4;
+
+const settle = (): Promise<void> => settleIn(TURNS);
 
 const USERS = ['ann', 'bob'] as const;
 type User = (typeof USERS)[number];
@@ -89,6 +122,12 @@ type TokenName = (typeof TOKENS)[number];
 const KEYS = ['k1', 'k2'] as const;
 type Key = (typeof KEYS)[number];
 const userOf = (token: TokenName): User => (token.startsWith('ann') ? 'ann' : 'bob');
+
+/** The browsers, each named by who first signed in there. */
+const BROWSERS = ['ann-a', 'ann-b', 'bob-a'] as const;
+type BrowserName = (typeof BROWSERS)[number];
+/** Who a lookup of a browser finds: a user, nobody, or a failure in place of either. */
+type Found = User | 'nobody' | 'failed';
 
 /** A moment: its place in the one order of all that was seen, and its time. */
 interface Moment {
@@ -110,6 +149,65 @@ interface Judged {
   readonly own: boolean;
   /** Ends a slow one. */
   end: ((outcome: 'yes' | 'failed') => void) | undefined;
+}
+
+/** One call of the app's `browserUser`, for a request or a page. */
+interface Looked {
+  readonly began: Moment;
+  found: Found | undefined;
+  ended: Moment | undefined;
+  /** Ends a slow one. */
+  end: ((found: Found) => void) | undefined;
+}
+
+/** What a page of a browser's asks for, or the page itself. */
+interface OfBrowser {
+  readonly browser: BrowserName;
+  readonly came: Moment;
+  /** The lookups made for it: the first says whose it is. */
+  readonly looked: Looked[];
+  /** Whether its client let go of it. */
+  left: boolean;
+}
+
+/** A page, from its handshake on. */
+interface Page extends OfBrowser {
+  readonly page: HostedPage;
+  /** How many records its user's pages were to be told before it was joined. */
+  joined: number;
+  /** How many of its messages were looked at. */
+  seen: number;
+  /** Whether its end was looked at: nothing comes after. */
+  over: boolean;
+}
+
+/** An answer or a cancel a page sends. */
+interface Asked extends OfBrowser {
+  readonly what: 'respond' | 'cancel';
+  readonly thing: Thing;
+  readonly exchange: InMemoryExchange;
+  released: boolean;
+  /** When its body was whole. */
+  whole: Moment;
+  /** Whether it was noted that the thing may be answered now. */
+  noted: boolean;
+  /** Whether its answer was looked at. */
+  over: boolean;
+}
+
+/** A request of an agent's or an assignment, as a page may name it. */
+interface Thing {
+  readonly id: string;
+  readonly user: User;
+  readonly began: Moment;
+  readonly settled: () => Moment | undefined;
+}
+
+/** A user revoked: when the app called, and when that was over. */
+interface Revoked {
+  readonly user: User;
+  readonly called: Moment;
+  readonly when: Moment;
 }
 
 /** A request that reached the server. */
@@ -285,11 +383,29 @@ class World {
   readonly #works = new Map<string, Work>();
   readonly #presences = new Map<string, ChannelPresence & HostedPlace>();
   /** Each `ask` told opened and not settled, by its id, with its connection. */
-  readonly #asked: { readonly id: string; readonly connection: string; settled: boolean }[] = [];
+  readonly #asked: {
+    readonly id: string;
+    readonly connection: string;
+    readonly user: User;
+    readonly began: Moment;
+    settled: Moment | undefined;
+  }[] = [];
   /** Each answer the app gave, by the connection whose request it is for. */
   readonly #responses: { readonly connection: string; readonly when: Moment }[] = [];
   readonly #promises: { readonly of: string; settled: boolean }[] = [];
-  readonly #revocations: { readonly user: User; readonly when: Moment }[] = [];
+  readonly #revocations: Revoked[] = [];
+  readonly #cookies = new Map<BrowserName, string>();
+  /** Who is signed in at each browser, and how a lookup of it goes. */
+  readonly #signedIn = new Map<BrowserName, Found>();
+  readonly #slowly = new Set<BrowserName>();
+  /** All that came from a browser, in order: its place here is what its header names it by. */
+  readonly #ofBrowsers: (Page | Asked)[] = [];
+  readonly #pages: Page[] = [];
+  readonly #pageAsked: Asked[] = [];
+  /** What each user's pages are to be told, in the order the followers were. */
+  readonly #toPages = new Map<User, { readonly when: Moment; readonly message: object }[]>(
+    USERS.map((user) => [user, []]),
+  );
   readonly #checks: Gate[] = [];
   /** Those a call is at. */
   readonly #checking = new Set<Gate>();
@@ -334,7 +450,18 @@ class World {
       this.#judging.set(token, 'well');
       this.hosted.lookups(text, () => this.#judge(token));
     }
-    this.hosted.onTold = (_line, record) => this.#hear(record);
+    for (const browser of BROWSERS) {
+      const cookie = this.hosted.cookie();
+      this.#cookies.set(browser, cookie);
+      this.#signedIn.set(browser, browser.startsWith('ann') ? 'ann' : 'bob');
+      this.hosted.signs(cookie, () => this.#look(browser));
+    }
+    this.hosted.onTold = (line, record) => {
+      const user = record.target.user as User;
+      const message = JSON.parse(JSON.stringify(pageMessageOf({ line, record }))) as object;
+      this.#toPages.get(user)?.push({ when: this.#now(), message });
+      this.#hear(record);
+    };
   }
 
   #now(): Moment {
@@ -447,7 +574,7 @@ class World {
   respond(at: number) {
     const request = pick(this.#asked, at);
     if (request === undefined) return;
-    if (!request.settled) {
+    if (request.settled === undefined) {
       this.#responses.push({ connection: request.connection, when: this.#now() });
     }
     this.#promise(
@@ -468,13 +595,14 @@ class World {
 
   async revoke(user: User) {
     this.#appActed = true;
+    const called = this.#now();
     // One on its way may be refused before the revocation is over.
     const open = this.#sent.filter(
       ({ token, exchange }) => userOf(token) === user && !exchange.ended && !exchange.destroyed,
     );
     await this.hosted.cockpit.revoke(user);
     const when = this.#now();
-    this.#revocations.push({ user, when });
+    this.#revocations.push({ user, called, when });
     for (const sent of open) sent.revoked = when;
     // Those ended by it were open when it began.
     for (const call of this.#calls()) {
@@ -518,13 +646,19 @@ class World {
     if ('by' in record) {
       const { id } = record as unknown as { id: string };
       const asked = this.#asked.find((request) => request.id === id);
-      if (asked !== undefined) asked.settled = true;
+      if (asked !== undefined) asked.settled = when;
       return;
     }
     if (!('state' in record)) {
       const { id, kind } = record as unknown as { id: string; kind: string };
       if (kind === 'request') {
-        this.#asked.push({ id, connection: connection ?? '', settled: false });
+        this.#asked.push({
+          id,
+          connection: connection ?? '',
+          user: user as User,
+          began: when,
+          settled: undefined,
+        });
       }
       return;
     }
@@ -881,10 +1015,12 @@ class World {
 
   release(at: number) {
     const sent = pick(
-      this.#sent.filter(({ released }) => !released),
+      [...this.#sent, ...this.#pageAsked].filter(({ released }) => !released),
       at,
     );
-    if (sent !== undefined) this.#release(sent);
+    if (sent === undefined) return;
+    if ('thing' in sent) this.#releaseOfPage(sent);
+    else this.#release(sent);
   }
 
   #release(sent: Sent) {
@@ -958,7 +1094,218 @@ class World {
   }
 
   async pass(ms: number) {
-    await vi.advanceTimersByTimeAsync(ms);
+    // What a page answers is to cross its connection before the next is due.
+    if (this.#pages.some(({ over }) => !over)) await passByTimer(ms, TURNS);
+    else await vi.advanceTimersByTimeAsync(ms);
+  }
+
+  // --- the browsers' side
+
+  signs(browser: BrowserName, found: Found | 'slow') {
+    if (found === 'slow') {
+      this.#slowly.add(browser);
+      return;
+    }
+    this.#slowly.delete(browser);
+    this.#signedIn.set(browser, found);
+  }
+
+  /** The app's `browserUser`, asked for the request or the page its header names. */
+  #look(browser: BrowserName): unknown {
+    const of = this.hosted.browserAsked.at(-1)?.request.headers['x-of'];
+    const asking = this.#ofBrowsers[Number(of)];
+    if (asking === undefined) return breach('H16 a lookup for nothing that came', { browser, of });
+    const looked: Looked = {
+      began: this.#now(),
+      found: undefined,
+      ended: undefined,
+      end: undefined,
+    };
+    asking.looked.push(looked);
+    const ends = (found: Found) => {
+      if (looked.found !== undefined) return;
+      looked.found = found;
+      looked.ended = this.#now();
+      looked.end = undefined;
+      if ('thing' in asking) this.#noteAnswer(asking);
+      else if (asking.looked[0] === looked) asking.joined = this.#tellingsOf(found).length;
+    };
+    const failure = () => new Error('The sessions are away.');
+    const given = (found: Found) => (found === 'nobody' ? undefined : found);
+    const found = this.#signedIn.get(browser) ?? 'nobody';
+    if (!this.#slowly.has(browser)) {
+      ends(found);
+      if (found === 'failed') throw failure();
+      return given(found);
+    }
+    return new Promise((resolve, reject) => {
+      looked.end = (found) => {
+        ends(found);
+        if (found === 'failed') reject(failure());
+        else resolve(given(found));
+      };
+      // The server waits no longer: from then on it failed, whatever comes.
+      setTimeout(() => ends('failed'), PAGES.lookupMs);
+    });
+  }
+
+  settleBrowserLookup(at: number, found: Found | 'as signed in') {
+    const of = pick(
+      this.#ofBrowsers.filter(({ looked }) => looked.some(({ end }) => end !== undefined)),
+      at,
+    );
+    if (of === undefined) return;
+    const its = found === 'as signed in' ? this.#signedIn.get(of.browser) : found;
+    of.looked.find(({ end }) => end !== undefined)?.end?.(its ?? 'nobody');
+  }
+
+  /** What is told of a user to the pages; to nobody's, nothing. */
+  #tellingsOf(found: Found | undefined) {
+    return this.#toPages.get(found as User) ?? [];
+  }
+
+  /** Notes what comes from a browser, before it is sent: its lookup may be made at once. */
+  #comes<T extends object>(browser: BrowserName, more: T) {
+    const came: OfBrowser & T = { browser, came: this.#now(), looked: [], left: false, ...more };
+    this.#ofBrowsers.push(came as unknown as Page | Asked);
+    const headers = { 'x-of': String(this.#ofBrowsers.length - 1) };
+    return { came, given: { cookie: this.#cookies.get(browser) ?? null, headers } };
+  }
+
+  pageOpens(browser: BrowserName) {
+    if (this.#pages.length >= MOST_PAGES) return;
+    const { came, given } = this.#comes(browser, { joined: 0, seen: 0, over: false });
+    this.#pages.push(Object.assign(came, { page: this.hosted.opens(null, given) }));
+  }
+
+  /** A page whose socket is open. */
+  #openPage(at: number): Page | undefined {
+    return pick(
+      this.#pages.filter(({ page }) => page.open),
+      at,
+    );
+  }
+
+  pageLeaves(at: number, how: 'closed' | 'reset') {
+    const one = pick(
+      this.#pages.filter(({ over }) => !over),
+      at,
+    );
+    if (one !== undefined) this.#leaves(one, how);
+  }
+
+  #leaves(one: Page, how: 'closed' | 'reset') {
+    one.left = true;
+    one.page.leaves(how);
+  }
+
+  pagePongs(at: number, pongs: boolean) {
+    this.#openPage(at)?.page.pongs(pongs);
+  }
+
+  /**
+   * A page whose browser is found to be another's at a beat, that other
+   * revoked while the app looked.
+   */
+  async anotherRevokedAtABeat(at: number) {
+    const one = this.#openPage(at);
+    const [first, ...beats] = one?.looked ?? [];
+    if (one === undefined || first?.ended === undefined) return;
+    const other = first.found === 'ann' ? 'bob' : 'ann';
+    const slowly = this.#slowly.has(one.browser);
+    this.#slowly.add(one.browser);
+    await this.pass((beats.length + 1) * PAGES.beatMs - (Date.now() - first.ended.at));
+    if (!slowly) this.#slowly.delete(one.browser);
+    if (!one.page.open) return;
+    await this.revoke(other);
+    one.looked.at(-1)?.end?.(other);
+  }
+
+  /** A page whose user is revoked so many turns after its handshake's lookup ended: before it is joined, or after. */
+  async revokedAsItOpens(browser: BrowserName, turns: number) {
+    const before = this.#pages.length;
+    const slowly = this.#slowly.has(browser);
+    this.#slowly.add(browser);
+    this.pageOpens(browser);
+    await settle();
+    if (!slowly) this.#slowly.delete(browser);
+    const found = this.#signedIn.get(browser) ?? 'nobody';
+    this.#pages[before]?.looked[0]?.end?.(found);
+    if (found !== 'ann' && found !== 'bob') return;
+    for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+    await this.revoke(found);
+  }
+
+  pageSends(at: number) {
+    const one = this.#openPage(at);
+    if (one === undefined) return;
+    one.left = true;
+    one.page.sends('Hello.');
+  }
+
+  /** A page's answer to a request, or its cancel of an assignment, of whoever's it is. */
+  pageAsks(browser: BrowserName, what: Asked['what'], at: number, bodyHeld: boolean) {
+    const thing = pick(what === 'respond' ? this.#requestsNamed() : this.#worksNamed(), at);
+    if (thing === undefined) return;
+    const { came, given } = this.#comes(browser, {
+      what,
+      thing,
+      released: !bodyHeld,
+      whole: this.#now(),
+      noted: false,
+      over: false,
+    });
+    const [path, body] =
+      what === 'respond'
+        ? [CHANNEL_RESPOND_PATH, { id: thing.id, output: { answer: 'This one.' } }]
+        : [CHANNEL_CANCEL_PATH, { id: thing.id }];
+    const exchange = this.hosted.post(null, path, body, { ...given, bodyHeld });
+    this.#pageAsked.push(Object.assign(came, { exchange }));
+  }
+
+  #requestsNamed(): Thing[] {
+    return this.#asked.map((asked) => ({
+      id: asked.id,
+      user: asked.user,
+      began: asked.began,
+      settled: () => asked.settled,
+    }));
+  }
+
+  #worksNamed(): Thing[] {
+    return [...this.#works.values()].map(({ id, user, assigned, told }) => ({
+      id,
+      user,
+      began: assigned,
+      settled: () => told.find(({ record }) => SETTLED.includes(record.state))?.when,
+    }));
+  }
+
+  #releaseOfPage(asked: Asked) {
+    asked.released = true;
+    asked.whole = this.#now();
+    this.#noteAnswer(asked);
+    asked.exchange.release();
+  }
+
+  leavesRequest(at: number) {
+    const asked = pick(
+      this.#pageAsked.filter(({ over, left }) => !over && !left),
+      at,
+    );
+    if (asked === undefined) return;
+    asked.left = true;
+    asked.exchange.close();
+  }
+
+  /** Notes that the app's answer to a request comes now by a page, once that is whole and known as its user's. */
+  #noteAnswer(asked: Asked): void {
+    const { what, thing, looked, released, noted, left } = asked;
+    if (what !== 'respond' || noted || !released || left) return;
+    if (looked[0]?.found !== thing.user || thing.settled() !== undefined) return;
+    asked.noted = true;
+    const connection = this.#asked.find(({ id }) => id === thing.id)?.connection ?? '';
+    this.#responses.push({ connection, when: this.#now() });
   }
 
   // --- the end
@@ -971,6 +1318,19 @@ class World {
     for (const judged of this.#judged.filter(({ end }) => end !== undefined))
       await this.step(() => judged.end?.('yes'));
     for (const check of this.#checks) await this.step(() => check.release());
+    for (const { browser, looked } of this.#ofBrowsers) {
+      for (const each of looked) {
+        const found = this.#signedIn.get(browser) ?? 'nobody';
+        if (each.end !== undefined) await this.step(() => each.end?.(found));
+      }
+    }
+    await this.#checkStandings();
+    for (const one of this.#pages.filter(({ over }) => !over)) {
+      await this.step(() => this.#leaves(one, 'closed'));
+    }
+    for (const asked of this.#pageAsked.filter(({ released }) => !released)) {
+      await this.step(() => this.#releaseOfPage(asked));
+    }
     for (const session of this.sessions) {
       session.habit = 'at-once';
       await this.step(() => this.back(session));
@@ -986,7 +1346,7 @@ class World {
       const place = placeOf(session.user, session.key);
       if (tool === 'next_assignment') waiting.set(place, (waiting.get(place) ?? 0) + 1);
       const pending = this.#asked.some(
-        (request) => request.connection === session.connection && !request.settled,
+        (request) => request.connection === session.connection && request.settled === undefined,
       );
       if (tool === 'next_assignment' ? waiting.get(place) !== 1 : !(tool === 'ask' && pending)) {
         breach('H12 a call left open', { tool, rpcId, place });
@@ -1002,8 +1362,19 @@ class World {
         left.map(({ session, exchange }) => [session?.name, exchange.status]),
       );
     }
+    const unanswered = this.#pageAsked.filter(({ exchange, left }) => !exchange.ended && !left);
+    if (unanswered.length > 0) {
+      breach(
+        'H12 a request of a page that never ended',
+        unanswered.map(({ browser, what, thing }) => ({ browser, what, of: thing.user })),
+      );
+    }
     const unsettled = this.#promises.filter(({ settled }) => !settled).map(({ of }) => of);
     if (unsettled.length > 0) breach('H12 a promise that never settled', unsettled);
+    // The last grace, and the longest silence.
+    await this.step(() => this.pass(SILENCE_LIMIT_MS));
+    const timers = vi.getTimerCount();
+    if (timers !== 1) breach('H12 timers left', { timers });
   }
 
   // --- the rules
@@ -1053,6 +1424,8 @@ class World {
   }
 
   #check(before: Standing): void {
+    for (const one of this.#pages) if (!one.over) this.#checkPage(one);
+    for (const asked of this.#pageAsked) if (!asked.over) this.#checkOfPage(asked);
     this.#seeCalls(before);
     if (this.#breaches[0] !== undefined) throw this.#breaches[0];
     this.#checkPasses();
@@ -1488,19 +1861,254 @@ class World {
     );
   }
 
+  /** Whether a user was revoked since a moment, the app's call of it before another when one is given. */
+  #revokedSince(user: Found | undefined, since: Moment, until?: Moment): Revoked | undefined {
+    return this.#revocations.find(
+      (each) =>
+        each.user === user &&
+        each.called.seq > since.seq &&
+        (until === undefined || each.called.seq < until.seq),
+    );
+  }
+
+  /** H17 and the reasons of a refusal, for what was answered before its operation. */
+  #checkRefusal(of: OfBrowser, status: number, headers: Readonly<Record<string, string>>): void {
+    const [first] = of.looked;
+    const seen = { browser: of.browser, status, found: first?.found };
+    if (status === 401 && first?.found !== 'nobody') breach('H18 a 401 with no reason', seen);
+    if (status !== 503) return;
+    if (headers['retry-after'] !== undefined) {
+      if (this.#revokedSince(first?.found, of.came) === undefined) {
+        breach('H17 told to come again, its user not revoked', seen);
+      }
+    } else if (first?.found !== 'failed' && !('what' in of && of.what === 'respond')) {
+      breach('H18 a 503 with no reason', seen);
+    }
+  }
+
+  /** H13, H14, H16 and H17, for a page not yet seen over. */
+  #checkPage(one: Page): void {
+    const { page, looked } = one;
+    const seen = { browser: one.browser, page: this.#pages.indexOf(one) };
+    const [first, ...beats] = looked;
+    const user = first?.found;
+    const { refused } = page;
+    if (refused !== undefined) {
+      one.over = true;
+      if (page.messages.length > 0) breach('H14 a page refused was told something', seen);
+      this.#checkRefusal(one, refused.status, refused.headers);
+      return;
+    }
+    const ended = first?.ended;
+    if (ended === undefined) {
+      if (page.messages.length > 0) breach('H13 told something before it is known whose', seen);
+    } else {
+      const barred = this.#revokedSince(user, one.came, ended) !== undefined;
+      const isUsers = user === 'ann' || user === 'bob';
+      if (page.messages.length > 0 && (barred || !isUsers)) {
+        breach(barred ? 'H17 opened though its user was revoked' : 'H13 opened for nobody', seen);
+      }
+      if (page.messages.length === 0 && !one.left) {
+        breach('H14 neither opened nor refused', { ...seen, user, closed: page.closed });
+      }
+      this.#checkTold(one, user, seen);
+    }
+    if (page.closed !== undefined) {
+      one.over = true;
+      this.#checkEnd(one, page.closedAt ?? 0, seen);
+      return;
+    }
+    if (one.left || ended === undefined) return;
+    const now = Date.now();
+    const stranger = beats.find(
+      ({ found }) => found !== undefined && found !== 'failed' && found !== user,
+    );
+    if (stranger !== undefined) breach('H16 open though its browser is another’s', seen);
+    if (now - Math.max(ended.at, page.pongedAt ?? 0) >= 2 * PAGES.beatMs) {
+      breach('H16 open though it answers no ping', seen);
+    }
+    const due = Math.floor((now - ended.at) / PAGES.beatMs);
+    if (beats.length !== due)
+      breach('H16 not asked about at each beat', { ...seen, due, asked: beats.length });
+    if (this.#revokedSince(user, one.came) !== undefined) {
+      breach('H17 open though its user was revoked', seen);
+    }
+  }
+
+  /** H13 and H14: what a page was sent, by what the followers were told of its user. */
+  #checkTold(one: Page, user: Found | undefined, seen: object): void {
+    const { page } = one;
+    if (page.messages.length === 0) return;
+    if (one.seen === 0) {
+      one.seen = 1;
+      this.#checkFirst(page.first, user as User, seen);
+    }
+    const due = this.#tellingsOf(user).slice(one.joined);
+    for (; one.seen < page.messages.length; one.seen += 1) {
+      const message = page.messages[one.seen];
+      const told = due[one.seen - 1]?.message;
+      if (isDeepStrictEqual(message, told)) continue;
+      const others = USERS.some(
+        (other) =>
+          other !== user &&
+          this.#tellingsOf(other).some((each) => isDeepStrictEqual(message, each.message)),
+      );
+      breach(others ? 'H13 sent what is another’s' : 'H14 sent otherwise than told', {
+        ...seen,
+        message,
+        told,
+      });
+    }
+    // One cut, or gone by itself, may have missed what was on its way.
+    const whole = page.closed === undefined ? !one.left : page.closed === 1008;
+    if (!whole) return;
+    const revoked = this.#revokedSince(user, one.came);
+    const closedAt = page.closedAt ?? Number.POSITIVE_INFINITY;
+    const least = due.filter(
+      ({ when }) =>
+        when.at < closedAt ||
+        (revoked?.when.at === closedAt && when.seq < revoked.when.seq && !this.#endedFor(one)),
+    ).length;
+    if (page.messages.length - 1 < least) {
+      breach('H14 not sent all that was told', { ...seen, sent: page.messages.length - 1, least });
+    }
+  }
+
+  /** Whether a page was closed for what it sent, or for what a lookup of it found. */
+  #endedFor({ left, looked }: Page): boolean {
+    const [first, ...beats] = looked;
+    return (
+      left ||
+      beats.some(({ found }) => found !== undefined && found !== 'failed' && found !== first?.found)
+    );
+  }
+
+  /** H13, for where the channel stands as a page comes. */
+  #checkFirst(first: ChannelMessage, user: User, seen: object): void {
+    const its = new Set(
+      this.#tellingsOf(user).flatMap(({ message }) => Object.values(message).flatMap(namesIn)),
+    );
+    const { pending, settled, assignments, assignmentsSettled, presence } = first;
+    for (const record of [
+      ...pending,
+      ...settled,
+      ...assignments,
+      ...assignmentsSettled,
+      ...presence,
+    ]) {
+      const names = namesIn(record);
+      if (!names.every((name) => its.has(name)))
+        breach('H13 told first what is another’s', { ...seen, record });
+      if (Object.keys(record.target ?? {}).join() !== 'key')
+        breach('H13 a target of more than its key', { ...seen, record });
+    }
+  }
+
+  /** H16: the reason a page's socket was closed for. */
+  #checkEnd(one: Page, closedAt: number, seen: object): void {
+    const [first] = one.looked;
+    if (this.#endedFor(one) || first?.ended === undefined) return;
+    if (this.#revokedSince(first.found, one.came) !== undefined) return;
+    const heard = Math.max(first.ended.at, one.page.pongedAt ?? 0);
+    if (closedAt - heard === 2 * PAGES.beatMs) return;
+    breach('H16 a page ended for no reason', {
+      ...seen,
+      code: one.page.closed,
+      heardMsAgo: closedAt - heard,
+    });
+  }
+
+  /** H17 and H18, for an answer or a cancel of a page's. */
+  #checkOfPage(asked: Asked): void {
+    const { exchange, looked, thing, what, came } = asked;
+    const { status } = exchange;
+    if (status === undefined) {
+      asked.over = asked.left;
+      return;
+    }
+    asked.over = true;
+    const found = looked[0]?.found;
+    const seen = { browser: asked.browser, what, of: thing.user, found, status };
+    this.#checkRefusal(asked, status, exchange.headers);
+    const late = Date.now() - (looked[0]?.ended?.at ?? 0) >= PAGES.bodyMs;
+    if (status === 408 && !late) breach('H18 a 408 with no reason', seen);
+    const refusedBefore = [401, 408, 503].includes(status);
+    const revoked = this.#revokedSince(found, came);
+    const begun = Math.max(asked.whole.seq, looked[0]?.ended?.seq ?? 0);
+    if (revoked !== undefined && revoked.called.seq < begun && !refusedBefore) {
+      breach('H17 begun though its user was revoked', seen);
+    }
+    const forgotten = this.#revocations.some(
+      ({ user, called, when }) =>
+        user === thing.user && called.seq > thing.began.seq && when.seq < came.seq,
+    );
+    if (found !== thing.user || forgotten) {
+      if (status !== 404 && !refusedBefore)
+        breach('H18 another’s, or one forgotten, is not unknown', seen);
+      return;
+    }
+    if (revoked === undefined) {
+      if (status === 404) breach('H18 its user’s own is unknown', seen);
+      if (![200, 204, 409].includes(status) && !refusedBefore)
+        breach('H18 answered otherwise', seen);
+      return;
+    }
+    const settled = thing.settled();
+    if (
+      (status === 200 || status === 204) &&
+      !(settled !== undefined && settled.seq < revoked.called.seq)
+    ) {
+      breach('H17 done though its user was revoked', seen);
+    }
+  }
+
+  /** H15: each open page has what one that comes now is told first. */
+  async #checkStandings(): Promise<void> {
+    for (const user of USERS) {
+      const open = this.#pages.filter(({ page, looked }) => page.open && looked[0]?.found === user);
+      if (open.length === 0) continue;
+      const fresh = standingOf(await firstOf(this.hosted, user));
+      for (const { browser, page } of open) {
+        const has = standingOf(standingAfter(page.live, page.first));
+        if (!isDeepStrictEqual(has, fresh))
+          breach('H15 stands otherwise than a page that comes now', { browser, has, fresh });
+      }
+    }
+  }
+
   /** H12: what was reported is what the test had fail, and nothing else. */
   #checkFailures(): void {
     const made = this.#judged.filter(({ outcome }) => outcome === 'failed').length;
     const { errors } = this.hosted;
-    const others = errors.filter(({ where }) => where !== 'authenticate');
-    if (others.length > 0 || errors.length > made) {
+    const unfound = this.#ofBrowsers
+      .flatMap(({ looked }) => looked)
+      .filter(({ found }) => found === 'failed').length;
+    const others = errors.filter(
+      ({ where }) => where !== 'authenticate' && where !== 'browserUser',
+    );
+    const ofPages = errors.filter(({ where }) => where === 'browserUser').length;
+    if (others.length > 0 || ofPages > unfound || errors.length - ofPages > made) {
       breach('H12 reported', {
         made,
+        unfound,
         errors: errors.map(({ where, cause }) => [where, `${cause}`]),
       });
     }
   }
 }
+
+/** The ids of what a record is, and of its connection. */
+function namesIn(record: unknown): string[] {
+  const { id, connection } = (record ?? {}) as { id?: unknown; connection?: unknown };
+  return [id, connection].filter((each) => typeof each === 'string');
+}
+
+/** Where a channel stands: what is open, in order, and who is there, in any. */
+const standingOf = ({ pending, assignments, presence }: Lists) => ({
+  pending,
+  assignments,
+  presence: presence.toSorted((one, other) => one.since.localeCompare(other.since)),
+});
 
 /** Whether a call is one the server holds for its agent: a waiting call or a request, open. */
 const isOpen = ({ tool, sent }: Call): boolean =>
@@ -1544,6 +2152,7 @@ const ofSession = (title: string, at: number, run: (world: World, session: Sessi
   });
 
 const at = fc.nat({ max: 7 });
+const browser = fc.constantFrom(...BROWSERS);
 const user = fc.constantFrom(...USERS);
 const token = fc.constantFrom(...TOKENS);
 // Mostly one place: what the agents do to each other they do there.
@@ -1708,6 +2317,98 @@ const COMMANDS: readonly fc.WeightedArbitrary<Command>[] = [
       ),
   ),
   weighted(
+    5,
+    browser.map((browser) => command(`pageOpens(${browser})`, (world) => world.pageOpens(browser))),
+  ),
+  weighted(
+    1,
+    fc
+      .record({ at, how: fc.constantFrom<'closed' | 'reset'>('closed', 'reset') })
+      .map(({ at, how }) =>
+        command(`pageLeaves(${at}, ${how})`, (world) => world.pageLeaves(at, how)),
+      ),
+  ),
+  weighted(
+    2,
+    fc
+      .record({ at, pongs: fc.boolean() })
+      .map(({ at, pongs }) =>
+        command(`pagePongs(${at}, ${pongs ? 'yes' : 'no'})`, (world) => world.pagePongs(at, pongs)),
+      ),
+  ),
+  weighted(
+    1,
+    at.map((at) =>
+      command(`anotherRevokedAtABeat(${at})`, (world) => world.anotherRevokedAtABeat(at)),
+    ),
+  ),
+  weighted(
+    1,
+    fc
+      .record({ browser, turns: fc.nat({ max: 20 }) })
+      .map(({ browser, turns }) =>
+        command(`revokedAsItOpens(${browser}, ${turns})`, (world) =>
+          world.revokedAsItOpens(browser, turns),
+        ),
+      ),
+  ),
+  weighted(
+    1,
+    at.map((at) => command(`pageSends(${at})`, (world) => world.pageSends(at))),
+  ),
+  weighted(
+    4,
+    fc
+      .record({
+        browser,
+        found: fc.constantFrom<Found | 'slow'>('ann', 'bob', 'nobody', 'failed', 'slow', 'slow'),
+      })
+      .map(({ browser, found }) =>
+        command(`signs(${browser}, ${found})`, (world) => world.signs(browser, found)),
+      ),
+  ),
+  weighted(
+    3,
+    fc
+      .record({
+        at,
+        found: fc.constantFrom<Found | 'as signed in'>(
+          'as signed in',
+          'as signed in',
+          'as signed in',
+          'ann',
+          'bob',
+          'nobody',
+          'failed',
+        ),
+      })
+      .map(({ at, found }) =>
+        command(`settleBrowserLookup(${at}, ${found})`, (world) =>
+          world.settleBrowserLookup(at, found),
+        ),
+      ),
+  ),
+  weighted(
+    5,
+    fc
+      .record({
+        browser,
+        what: fc.constantFrom<Asked['what']>('respond', 'cancel'),
+        at,
+        bodyHeld: fc.constantFrom(false, false, false, true),
+      })
+      .map(({ browser, what, at, bodyHeld }) =>
+        command(
+          `${what === 'respond' ? 'pageAnswers' : 'pageCancels'}(${browser}, ${at}, ${bodyHeld ? 'bodyHeld' : 'whole'})`,
+          (world) => world.pageAsks(browser, what, at, bodyHeld),
+        ),
+      ),
+  ),
+  weighted(
+    1,
+    at.map((at) => command(`leavesRequest(${at})`, (world) => world.leavesRequest(at))),
+  ),
+  weighted(
     1,
     user.map((user) => command(`revoke(${user})`, (world) => world.revoke(user))),
   ),
@@ -1731,7 +2432,7 @@ afterEach(() => {
 
 describe('a hosted cockpit, whatever the order of what happens to it', () => {
   it(
-    'keeps each place with one agent (H1, H6), tells and gives each assignment as it is (H2 to H4), writes to none unheard (H5), ends a call for a reason and in its time (H7 to H9), leaves nothing to the revoked (H10), holds its bounds (H11) and leaves nothing behind (H12)',
+    'keeps each place with one agent (H1, H6), tells and gives each assignment as it is (H2 to H4), writes to none unheard (H5), ends a call for a reason and in its time (H7 to H9), leaves nothing to the revoked (H10), holds its bounds (H11), leaves nothing behind (H12), sends a page what was told of its user and that alone (H13 to H15), ends it for a reason and in its time (H16), and has nothing of the revoked or of another’s done for it (H17, H18)',
     async () => {
       const { replayPath } = runOf(GENERATED_TESTS.hostedLoop);
       await checkGenerated(
@@ -1743,13 +2444,19 @@ describe('a hosted cockpit, whatever the order of what happens to it', () => {
           }),
           async (commands) => {
             beginHostedWorlds();
+            let failure: unknown;
             try {
               const world = new World();
               await fc.asyncModelRun(() => ({ model: {}, real: world }), commands);
               await world.drain();
-            } finally {
-              await endHostedWorlds();
+            } catch (error) {
+              failure = error;
             }
+            // The rule broken says more than what the search at the end then finds too.
+            await endHostedWorlds().catch((error: unknown) => {
+              failure ??= error;
+            });
+            if (failure !== undefined) throw failure;
           },
         ),
       );

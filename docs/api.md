@@ -1573,7 +1573,7 @@ await cockpit.channel.assign({ user: 'ann', key: 'rust-3' }, 'check', { claim })
 | `handle(request, response)`      | Serves one HTTP request of a page's, mounted under another path of the app's in the same way, before any body parser too. See [Its pages](#its-pages).                                                                                                                                                                |
 | `upgrade(request, socket, head)` | Serves one WebSocket handshake of a page's, under the mount of `handle`: the app gives it those of its server's `upgrade` event, the mount taken off `request.url`.                                                                                                                                                   |
 | `channel`                        | `on`, `follow`, `respond`, `assign`, `presence`, `cancel`, `followAssignments` and `followPresence`, as [Channel](#channel) has them, over `{ user, key }`. A target of another shape throws a `TypeError`.                                                                                                           |
-| `revoke(user)`                   | Ends all a user's agents have open, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when none was connected (below).                                                                                                                                                                                |
+| `revoke(user)`                   | Ends all a user's agents have open and closes the user's pages, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when neither an agent nor a page of theirs was connected (below).                                                                                                                   |
 | `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` or `'browserUser'` (the app's own functions), `'agent-endpoint'` for the rest of an agent's or `'handler'` for the rest of a page's; returns a function that removes the handler. With none, `console.error`. |
 | `close()`                        | Ends every open call, cuts every page's WebSocket and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                                                                             |
 
@@ -1649,8 +1649,11 @@ back or their account closed. The app forgets the token first, then calls it: it
 is no ban, and a token `authenticate` still knows is served again. When its
 promise resolves, their assignments were told `lost`, their requests
 `cancelled`, their agents `absent`, what they settled is forgotten, and no
-request that came before is served. Without it, a token the app no longer knows
-is found at the next question, within 40 seconds.
+request that came before is served. Their pages were told the same, then closed
+(`1008`): each client connects again, so a person still signed in goes on, with
+nothing of before, and one signed out is told `no-user`. Without it, a token the
+app no longer knows, or a sign-in it ended, is found at the next question,
+within 40 seconds.
 
 **What one user may hold** is bounded, and what is over a bound is refused to
 that user alone: the options `callBytes`, `callsPerUser`, `keysPerUser` and

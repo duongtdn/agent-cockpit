@@ -584,6 +584,19 @@ describe('a page that ended', () => {
     },
   );
 
+  it('leaves nothing once its user was revoked: every place is free, no timer more', async () => {
+    const world = worldOf();
+    const timers = vi.getTimerCount();
+    const before = await opened(world, PAGES.sockets);
+
+    await world.cockpit.revoke(ANN);
+    await settle();
+
+    expect(before.map(({ closed }) => closed)).toEqual(before.map(() => 1008));
+    expect(vi.getTimerCount()).toBe(timers);
+    await opened(world, PAGES.sockets);
+  });
+
   it('is counted while it answers no closing, 30 seconds at most', async () => {
     const world = worldOf();
     const timers = vi.getTimerCount();

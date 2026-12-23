@@ -53,7 +53,7 @@ export type HostedChannelMembersOf<C> = C extends ChannelShape
 
 /** What a revocation did. */
 export interface RevokeResult {
-  /** `revoked`: an agent of the user's was connected, and is no more; `nothing-to-revoke`: none was. */
+  /** `revoked`: an agent or a page of the user's was connected, and is no more; `nothing-to-revoke`: none was. */
   readonly action: 'revoked' | 'nothing-to-revoke';
 }
 
@@ -84,12 +84,13 @@ interface HostedCore {
   /**
    * Ends a user's agents: every call of theirs held open, their work
    * settled `lost`, their requests `cancelled`, each told before the
-   * promise is fulfilled; and forgets what they settled. The app forgets
-   * the token first: this is no ban, and a token `authenticate` still knows
-   * is served again.
+   * promise is fulfilled; forgets what they settled; and closes the user's
+   * pages, once they were told of it too. The app forgets the token first:
+   * this is no ban, and a token `authenticate` still knows is served again,
+   * as is a page of a person still signed in.
    *
    * @param user - The user's id, as `authenticate` gives it.
-   * @returns Whether an agent of theirs was connected.
+   * @returns Whether an agent or a page of theirs was connected.
    * @throws `TypeError` for what is no user's id.
    */
   revoke(user: string): Promise<RevokeResult>;
@@ -320,11 +321,15 @@ export function createHostedCockpit<const C extends ChannelShape>(
       // First: one of theirs that a handler told of the end lets through would begin anew.
       admission.revoke(user);
       browser.revoke(user);
-      const known = places.endAllOf(user);
+      const watched = sockets.has(user);
+      const connected = places.endAllOf(user);
       // Called by a follower, it waits for the step that tells it: what is lost then is forgotten too.
       await undefined;
       for (const each of [runtime, calls, work]) each.forget(user);
-      return { action: known ? 'revoked' : 'nothing-to-revoke' };
+      // Last, so that they were told all of it. One opened meanwhile saw what is forgotten now.
+      const watchedSince = sockets.has(user);
+      sockets.revoke(user);
+      return { action: connected || watched || watchedSince ? 'revoked' : 'nothing-to-revoke' };
     },
     on(event, handler) {
       if (event !== 'error') {

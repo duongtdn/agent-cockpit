@@ -16,7 +16,7 @@ may break.
   address names, and the site's pages at `handle` and `upgrade`, each shown
   the channel of the user `browserUser` says it is of, and no other's; its
   `channel` has the members of `cockpit.channel` over `{ user, key }`, and
-  `revoke(user)` ends a user's agents. See
+  `revoke(user)` ends a user's agents and closes their pages. See
   [Hosted cockpit](docs/api.md#hosted-cockpit).
 - Assignments: work the app hands an agent through the channel, and whose
   result the agent returns. `assignment({ description, input, output })`

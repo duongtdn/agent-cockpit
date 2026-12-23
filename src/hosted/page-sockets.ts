@@ -92,6 +92,24 @@ export class PageSockets {
     });
   }
 
+  /**
+   * Tells whether a user has a page open.
+   *
+   * @param user - The user.
+   */
+  has(user: string): boolean {
+    return [...(this.#pages.get(user) ?? [])].some(({ open }) => open);
+  }
+
+  /**
+   * Closes every page a user has open, once what waits for it was read.
+   *
+   * @param user - The user.
+   */
+  revoke(user: string): void {
+    for (const page of this.#pages.get(user) ?? []) page.close('The app ended what this user had.');
+  }
+
   /** Cuts every socket. */
   close(): void {
     // Their `close` comes after this step: none leaves its place meanwhile.

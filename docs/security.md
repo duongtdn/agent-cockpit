@@ -377,8 +377,8 @@ page and no terminal, and knows only the channel.
   nothing of another's.
 - **A token is asked about again** every 40 seconds while a call of its is
   held open, and before work is written to it. `revoke(user)`, called once
-  the app forgot the token, ends the rest at once; a request of theirs on
-  its way is refused with it.
+  the app forgot the token, ends the rest at once, the user's open pages with
+  it; a request of theirs on its way is refused with it.
 - **A token that cannot be judged opens nothing.** While `authenticate`
   fails, a request is answered 503. One thing is still heard from it: the
   cancellation of a call held open with that very token, which can only end

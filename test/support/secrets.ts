@@ -152,11 +152,19 @@ export function createSecrets(): Secrets {
         if (alike === undefined) byBeginning.set(beginning, [[kind, form]]);
         else alike.push([kind, form]);
       }
+      // The names of the members, the ids and the times come again in every record: each text is read once.
+      const read = new Map<string, Set<string>>();
       for (const [place, long] of textsOf(shown)) {
+        const places = read.get(long);
+        if (places === undefined) read.set(long, new Set([place]));
+        else places.add(place);
+      }
+      for (const [long, places] of read) {
         const text = withoutFilling(long);
         for (let at = 0; at + begins <= text.length; at += 1) {
           for (const [kind, form] of byBeginning.get(text.slice(at, at + begins)) ?? []) {
-            if (text.startsWith(form, at)) found.add(`${kind} in ${place}`);
+            if (!text.startsWith(form, at)) continue;
+            for (const place of places) found.add(`${kind} in ${place}`);
           }
         }
       }

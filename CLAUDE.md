@@ -872,7 +872,8 @@ whose assertion is made at its owning level is not written.
   assignment loop (a call of the agent's, a move of the app's, a timer)
   joins its own (`test/unit/channel-assignment-interleavings.test.ts`); what
   can happen to a hosted cockpit (a request of any user's, a lookup of a
-  token, a ping, a revocation, a body or a check that takes its time) joins
+  token or of a browser, a ping, a page that opens, leaves or answers, a
+  revocation, a body or a check that takes its time) joins
   the hosted one (`test/unit/hosted-interleavings.test.ts`); what
   the loop does to a session (a waiting call of its own or a task's, an
   assign, a cancel, the grace and the silence limit, a follower that calls
