@@ -3,6 +3,7 @@ import { access, stat } from 'node:fs/promises';
 import { delimiter, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PermissionMode, SettingSource } from './options.js';
+import { shellWord } from './shell-word.js';
 
 /** The agent's program, looked up on the session's `PATH`. */
 export const AGENT_COMMAND = 'claude';
@@ -144,9 +145,4 @@ const SESSION_START_HOOK = fileURLToPath(
  */
 export function sessionStartCommand(addressFile: string): string {
   return [process.execPath, SESSION_START_HOOK, addressFile].map(shellWord).join(' ');
-}
-
-/** Quotes a word for a POSIX shell: inside single quotes nothing is special but the quote itself. */
-export function shellWord(word: string): string {
-  return `'${word.replaceAll("'", `'\\''`)}'`;
 }

@@ -22,6 +22,7 @@ import { allowedDomainClashes } from './allowed-domains.js';
 import { askOfOpenCall } from './ask-reading.js';
 import { answerReply, INTERRUPT_REPLY } from './ask-replies.js';
 import { readChannelDenials } from './channel-denials.js';
+import { channelEntry } from './channel-entry.js';
 import { agentConfigFolder, keepsConversation, type TranscriptLookup } from './conversations.js';
 import { createHookReader } from './hook-payloads.js';
 import {
@@ -105,12 +106,6 @@ const ADDRESS_FILE = 'hook-address.json';
 
 /** The MCP configuration of the app's channel, which carries the token in its header. */
 const MCP_CONFIG_FILE = 'mcp.json';
-
-/**
- * The channel server's own timeout of a call, 30 days in milliseconds: it
- * wins over the agent's tool timeout, and a request waits for a person.
- */
-const CHANNEL_TIMEOUT_MS = 2_592_000_000;
 
 /**
  * Keeps a channel call that takes long in the agent's turn: Claude Code
@@ -463,16 +458,13 @@ async function launchChannelOf(
   return { mcpConfig, variables: CHANNEL_VARIABLES, denied };
 }
 
-/** The MCP configuration of a launch's channel: one `http` server, the launch's token, the channel's timeout. */
+/** The MCP configuration of a launch's channel: one server, the launch's token in its header. */
 function mcpConfigOf(channel: LaunchChannel, token: string): object {
   return {
     mcpServers: {
-      [channel.server]: {
-        type: 'http',
-        url: channel.url,
+      [channel.server]: channelEntry(channel.url, {
         headers: { Authorization: `Bearer ${token}` },
-        timeout: CHANNEL_TIMEOUT_MS,
-      },
+      }),
     },
   };
 }

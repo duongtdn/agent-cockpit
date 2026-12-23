@@ -1,6 +1,6 @@
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { shellWord } from '../../src/claude-code/launching.ts';
+import { shellWord } from '../../src/claude-code/shell-word.ts';
 import type { AgentCommand } from './fake-agent/launching.ts';
 
 /**

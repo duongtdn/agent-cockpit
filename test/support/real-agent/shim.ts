@@ -1,7 +1,7 @@
 import { accessSync, chmodSync, constants, statSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
-import { shellWord } from '../../../src/claude-code/launching.ts';
+import { shellWord } from '../../../src/claude-code/shell-word.ts';
 import type { Driver, LaunchCommand, ProgramEnding } from '../../../src/server/driver.ts';
 import { pinnedAgentBinary } from './binary.ts';
 import {

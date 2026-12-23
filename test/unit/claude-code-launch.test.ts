@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agentConfigFolder } from '../../src/claude-code/conversations.ts';
 import { claudeCode } from '../../src/claude-code/index.ts';
-import { shellWord } from '../../src/claude-code/launching.ts';
+import { shellWord } from '../../src/claude-code/shell-word.ts';
 import type { Launch } from '../../src/server/driver.ts';
 import { isCockpitError } from '../../src/shared/cockpit-error.ts';
 
