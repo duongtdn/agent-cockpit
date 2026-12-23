@@ -1550,13 +1550,32 @@ app.use('/agent', (request, response) => cockpit.handleAgent(request, response))
 await cockpit.channel.assign({ user: 'ann', key: 'rust-3' }, 'check', { claim });
 ```
 
-| Member                           | What it does                                                                                                                                                                                                                     |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `handleAgent(request, response)` | Serves one request of an agent's. The app mounts it under a path of its own, with the mount taken off `request.url`: what is left is `/<key>`. It takes no sign-in of the app's in front: the bearer token is one.               |
-| `channel`                        | `on`, `follow`, `respond`, `assign`, `presence`, `cancel`, `followAssignments` and `followPresence`, as [Channel](#channel) has them, over `{ user, key }`. A target of another shape throws a `TypeError`.                      |
-| `revoke(user)`                   | Ends all a user's agents have open, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when none was connected (below).                                                                                           |
-| `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` (the app's own function) or `'agent-endpoint'`; returns a function that removes the handler. With none, `console.error`. |
-| `close()`                        | Ends every open call and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                     |
+| Member                           | What it does                                                                                                                                                                                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handleAgent(request, response)` | Serves one request of an agent's. The app mounts it under a path of its own, with the mount taken off `request.url`: what is left is `/<key>`. It takes no sign-in of the app's in front: the bearer token is one. It reads the body itself: mount it before any body parser (below). |
+| `channel`                        | `on`, `follow`, `respond`, `assign`, `presence`, `cancel`, `followAssignments` and `followPresence`, as [Channel](#channel) has them, over `{ user, key }`. A target of another shape throws a `TypeError`.                                                                           |
+| `revoke(user)`                   | Ends all a user's agents have open, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when none was connected (below).                                                                                                                                                |
+| `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` (the app's own function) or `'agent-endpoint'`; returns a function that removes the handler. With none, `console.error`.                                                      |
+| `close()`                        | Ends every open call and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                                                                          |
+
+**Mounted before any body parser.** `handleAgent` must get the request unread:
+one whose body a parser took is answered 500, and `on('error')` says why. With
+Express, its `app.use` comes before `app.use(express.json())`. Fastify parses
+by default, but runs a route's `onRequest` before it:
+
+```ts
+app.all(
+  '/agent/*',
+  {
+    onRequest: (request, reply) => {
+      reply.hijack();
+      request.raw.url = request.raw.url?.slice('/agent'.length);
+      cockpit.handleAgent(request.raw, reply.raw);
+    },
+  },
+  () => {},
+);
+```
 
 **The agent's side** is an MCP server of type `http` at `<mount>/<key>`, with
 the header `Authorization: Bearer <token>`. The key has the form of a session
@@ -1576,6 +1595,7 @@ key: `a-z`, `0-9` and `-`, 100 characters at most.
 | 404    | Its session is not one of this user and key: the agent then begins anew.                                                                                             |
 | 413    | Its body is over `callBytes`.                                                                                                                                        |
 | 408    | Its body did not come whole within 30 seconds.                                                                                                                       |
+| 500    | A body parser of the app's read its body first (above).                                                                                                              |
 
 **One agent has the work of a place**, a place being a user and a key: the
 one that came to wait there last.

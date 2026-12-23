@@ -122,6 +122,26 @@ describe('an answer given before the body is whole', () => {
   );
 });
 
+describe('a body read before it reached the endpoint', () => {
+  it.each([
+    ['with limits', LIMITS],
+    ['with none', {}],
+  ])(
+    'is the mounting’s fault, not the agent’s: 500 at once, and reported, %s',
+    async (_name, options) => {
+      const world = remoteChannel(options);
+
+      const answer = await world.agent('c1').send(PING, { parsed: true });
+
+      expect(answer.status).toBe(500);
+      expect(answer.body).toBeUndefined();
+      expect(world.failures).toEqual([
+        expect.objectContaining({ message: expect.stringContaining('ahead of any body parser') }),
+      ]);
+    },
+  );
+});
+
 /** An agent that waits and one that asks, each with a call open of the same JSON-RPC id. */
 async function twoAgents() {
   const world = remoteChannel(LIMITS);

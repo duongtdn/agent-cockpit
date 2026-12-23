@@ -9,6 +9,7 @@ import {
   type HostedWorld,
   hostedWorld,
   INITIALIZE,
+  isHeld,
   type Lookup,
   pass,
   settle,
@@ -120,6 +121,37 @@ describe('the checks of a request', () => {
       expect(world.sessionIds).toEqual([]);
     },
   );
+});
+
+describe('a request whose body the app read before it reached the handler', () => {
+  it('is answered 500 at once, its connection closed, and told to the app as what it is: a body parser mounted first', async () => {
+    const world = hostedWorld();
+
+    const answer = await sent(world, { parsed: true });
+
+    expect(answer.status).toBe(500);
+    expect(answer.body).toBeUndefined();
+    expect(answer.headers.connection).toBe('close');
+    expect(world.errors).toMatchObject([{ code: 'internal-failure', where: 'agent-endpoint' }]);
+    expect(world.errors[0]?.message).toBe(
+      "The body of an agent's request was read before it reached the handler: mount the handler ahead of any body parser.",
+    );
+    expect(world.sessionIds).toEqual([]);
+  });
+
+  it('is answered 503 where its token could not be judged, and cancels nothing', async () => {
+    const world = hostedWorld();
+    const agent = await world.connected('ann', 'k1');
+    const held = await agent.ask();
+    world.lookups(agent.token, failing());
+
+    const answer = await agent.cancel(held.rpcId, { parsed: true });
+
+    expect(answer.status).toBe(UNJUDGED_STATUS);
+    expect(answer.body).toBe(HOSTED_TEXT.unjudged);
+    expect(answer.ended).toBe(true);
+    expect(isHeld(held)).toBe(true);
+  });
 });
 
 describe('an address', () => {

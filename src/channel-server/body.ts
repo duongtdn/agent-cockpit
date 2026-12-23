@@ -11,9 +11,23 @@ export interface BodyLimits {
 export type ReadBody =
   | { readonly text: string }
   | {
-      /** `lost`: its connection broke before it was read whole. */
-      readonly failed: 'too-large' | 'too-late' | 'lost';
+      /**
+       * `lost`: its connection broke before it was read whole;
+       * `already-read`: something before the endpoint read it to its end.
+       */
+      readonly failed: 'too-large' | 'too-late' | 'lost' | 'already-read';
     };
+
+/** A request came with its body read already: the fault of how the app mounted the handler. */
+export class BodyAlreadyReadError extends Error {
+  override readonly name = 'BodyAlreadyReadError';
+
+  constructor() {
+    super(
+      "The body of an agent's request was read before it reached the handler: mount the handler ahead of any body parser.",
+    );
+  }
+}
 
 /**
  * Reads a request's body whole, as UTF-8 text, up to a size: a larger body
@@ -26,6 +40,7 @@ export type ReadBody =
  * @returns The body.
  */
 export async function readBodyWhole(request: IncomingMessage, maxBytes: number): Promise<ReadBody> {
+  if (request.readableEnded) return { failed: 'already-read' };
   const chunks: Buffer[] = [];
   let length = 0;
   try {
@@ -53,6 +68,8 @@ export function readBodyWithin(
   request: IncomingMessage,
   { maxBytes, withinMs }: BodyLimits,
 ): Promise<ReadBody> {
+  // First: Node destroys a request read to its end too, its client still there.
+  if (request.readableEnded) return Promise.resolve({ failed: 'already-read' });
   // Gone before it is read: its close was told already, and would be waited for in vain.
   if (request.destroyed) return Promise.resolve({ failed: 'lost' });
   if (Number(request.headers['content-length'] ?? 0) > maxBytes) {

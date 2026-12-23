@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import { createInterface } from 'node:readline';
+import { text } from 'node:stream/consumers';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   type ChannelAssignment,
@@ -30,12 +31,15 @@ let port: number;
 let cockpit: HostedCockpit<typeof QUEST>;
 let told: (ChannelAssignment<'check', unknown, unknown> & HostedPlace)[];
 let presences: string[];
-let failures: unknown[];
+let failures: Error[];
+/** Whether the app reads each body itself before it hands the request over. */
+let parsesFirst: boolean;
 
 beforeEach(async () => {
   told = [];
   presences = [];
   failures = [];
+  parsesFirst = false;
   cockpit = createHostedCockpit({
     name: 'quest',
     channel: QUEST,
@@ -46,10 +50,11 @@ beforeEach(async () => {
     presences.push(`${state} ${target.user}/${target.key}`),
   );
   cockpit.on('error', (error) => failures.push(error));
-  server = createServer((request, response) => {
+  server = createServer(async (request, response) => {
     const url = request.url ?? '/';
     if (!url.startsWith(`${MOUNT}/`)) return void response.writeHead(418).end();
     request.url = url.slice(MOUNT.length);
+    if (parsesFirst) await text(request);
     cockpit.handleAgent(request, response);
   });
   server.listen(0, '127.0.0.1');
@@ -259,6 +264,17 @@ describe('a body with no end', () => {
     const { sent, most } = await sendWithNoEnd();
 
     expect(sent).toBeLessThanOrEqual(most);
+  });
+});
+
+describe('a handler mounted behind a body parser', () => {
+  it('answers 500 at once and tells the app why', async () => {
+    parsesFirst = true;
+
+    expect(await new Agent('ann', 'k1').begin()).toBe(500);
+    expect(failures.map(({ message }) => message)).toEqual([
+      expect.stringContaining('ahead of any body parser'),
+    ]);
   });
 });
 

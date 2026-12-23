@@ -1,4 +1,5 @@
 import { CockpitError, type CockpitErrorFields } from '../shared/cockpit-error.js';
+import { BodyAlreadyReadError } from './body.js';
 
 /** Where an internal failure happened. */
 export type FailureSite = CockpitErrorFields['internal-failure']['where'];
@@ -49,7 +50,9 @@ export function createFailureReport(
   const handlers = new Set<(error: InternalFailure) => void>();
   return {
     report(where, cause) {
-      const error = new CockpitError('internal-failure', MESSAGES[where], { where, cause });
+      // The app's to mend, by what it says: told in the message itself.
+      const message = cause instanceof BodyAlreadyReadError ? cause.message : MESSAGES[where];
+      const error = new CockpitError('internal-failure', message, { where, cause });
       if (handlers.size === 0) return fallback(error);
       for (const handler of handlers) {
         try {

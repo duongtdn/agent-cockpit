@@ -5,7 +5,7 @@ import { type LoopTool, loopToolOf } from '../shared/channel-shape.js';
 import { issuesOf } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
 import type { Assignments, Checked, EndingCall } from './assignments.js';
-import { type BodyLimits, readBodyWhole, readBodyWithin } from './body.js';
+import { BodyAlreadyReadError, type BodyLimits, readBodyWhole, readBodyWithin } from './body.js';
 import type { Caller, RefusedCaller, ServedCaller } from './caller.js';
 import type { ChannelCallOrigin, ChannelServerOptions } from './channel-server.js';
 import type { Tool } from './declaration-check.js';
@@ -238,6 +238,7 @@ export class Endpoint {
     if ('text' in read) return { client, text: read.text };
     // The agent left while it sent the body: nothing to say.
     if (read.failed === 'lost') return;
+    if (read.failed === 'already-read') throw new BodyAlreadyReadError();
     if (limits === undefined) return answer(response, 413);
     return refuse(response, { refused: read.failed === 'too-large' ? 413 : 408 }, request);
   }

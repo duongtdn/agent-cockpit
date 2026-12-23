@@ -79,6 +79,8 @@ export interface InMemoryRequest {
   readonly text?: string;
   /** Whether the body is only what the test pushes, from this first chunk on, until `finish()`. */
   readonly openBody?: string;
+  /** Whether something before the runtime read the body to its end, as an app's body parser does. */
+  readonly parsed?: boolean;
   /** The length the request declares, whatever its body's. */
   readonly declaredLength?: number;
   /** Told each event as the runtime writes it, inside the runtime's step. */
@@ -228,7 +230,10 @@ export function sendInMemory(
     request.more(text);
     request.more(null);
   }
-  handle(request as unknown as IncomingMessage, response as unknown as ServerResponse);
+  const serve = () =>
+    handle(request as unknown as IncomingMessage, response as unknown as ServerResponse);
+  if (given.parsed === true) request.resume().once('end', serve);
+  else serve();
   return {
     get status() {
       return response.statusCode;
