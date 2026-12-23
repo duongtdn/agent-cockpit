@@ -49,6 +49,8 @@ export interface FolderRule {
  *   imports it.
  * - The channel's runtime stays separable from the core: it needs only the
  *   declaration, the shared code, zod and Node.
+ * - What both browser handlers share of HTTP knows neither the channel nor a
+ *   session: only the core and the hosted cockpit import it.
  * - The channel declaration and the shared code are imported on both sides,
  *   so they import neither, and no Node built-in.
  * - A browser bundle never pulls server code, a Node built-in or a package it
@@ -59,7 +61,7 @@ export interface FolderRule {
  */
 export const IMPORT_RULES: Readonly<Record<string, FolderRule>> = {
   server: {
-    folders: ['channel-server', 'channel', 'shared'],
+    folders: ['channel-server', 'channel', 'http', 'shared'],
     packages: ['ws', 'zod'],
     loadedOnce: ['node-pty'],
     nodeBuiltins: true,
@@ -77,8 +79,8 @@ export const IMPORT_RULES: Readonly<Record<string, FolderRule>> = {
     nodeBuiltins: true,
   },
   hosted: {
-    folders: ['channel-server', 'channel', 'shared'],
-    packages: ['zod'],
+    folders: ['channel-server', 'channel', 'http', 'shared'],
+    packages: ['ws', 'zod'],
     loadedOnce: [],
     nodeBuiltins: true,
   },
@@ -88,6 +90,7 @@ export const IMPORT_RULES: Readonly<Record<string, FolderRule>> = {
     loadedOnce: [],
     nodeBuiltins: true,
   },
+  http: { folders: ['shared'], packages: ['zod'], loadedOnce: [], nodeBuiltins: true },
   channel: { folders: ['shared'], packages: ['zod'], loadedOnce: [], nodeBuiltins: false },
   shared: { folders: [], packages: [], loadedOnce: [], nodeBuiltins: false },
   client: { folders: ['shared'], packages: [], loadedOnce: [], nodeBuiltins: false },

@@ -20,6 +20,9 @@ src/
   channel/      `./channel`: the channel declaration; imports neither side
   channel-server/  the channel's runtime and what an app follows of it: not
                 an entry, imported only by `server/` and `hosted/`
+  http/         what the browser handlers of `server/` and `hosted/` share of
+                HTTP: an answer and its status, a handshake taken or refused,
+                an origin the app lists; not an entry
   client/       `./client`: the framework-free browser client
   terminal/     `./terminal`: the mounted terminal (xterm.js)
   shared/       what both sides use: CockpitError, the wire's types
@@ -49,18 +52,21 @@ docs/           guide.md, api.md, security.md, machines.md
 ```
 
 Import rules, checked by a test, as an allow-list: a folder imports only
-what is named here. Folders: `server/` imports `channel-server/`, `channel/`
-and `shared/` (no driver, no adapter); `fastify/` and `claude-code/` import
-`server/` and `shared/`; `hosted/` imports `channel-server/`, `channel/` and
-`shared/`, never `server/`, and nothing imports it; `channel-server/`
-imports `channel/` and `shared/`, and only `server/` and `hosted/` import
-it; `channel/` and `client/` import `shared/`;
+what is named here. Folders: `server/` imports `channel-server/`, `channel/`,
+`http/` and `shared/` (no driver, no adapter); `fastify/` and `claude-code/`
+import `server/` and `shared/`; `hosted/` imports `channel-server/`, `channel/`,
+`http/` and `shared/`, never `server/`, and nothing imports it;
+`channel-server/` imports `channel/` and `shared/`, `http/` imports
+`shared/`, and only `server/` and `hosted/` import either; `channel/`
+and `client/` import `shared/`;
 `terminal/` imports `client/` and `shared/`; `shared/` imports nothing.
 Packages: `server/` `ws` and `zod`, and `node-pty` only by one `import()`
 in all of `src/` (`session-host/pty.ts`; no static or type import);
 `fastify/` `fastify`;
-`hosted/`, `channel-server/` and `channel/` `zod`; `terminal/` `@xterm/*`;
-`claude-code/`, `client/` and `shared/` none. Node built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/` and `channel-server/` only.
+`hosted/` `ws` and `zod`; `channel-server/`, `http/` and `channel/` `zod`;
+`terminal/` `@xterm/*`; `claude-code/`, `client/` and `shared/` none. Node
+built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
+`channel-server/` and `http/` only.
 
 ## Commands
 

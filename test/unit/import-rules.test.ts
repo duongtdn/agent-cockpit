@@ -11,11 +11,43 @@ const manifestPath = fileURLToPath(new URL('../../package.json', import.meta.url
 /** Every import between two source folders that must fail, by importing folder. */
 const FORBIDDEN_FOLDERS: Record<string, readonly string[]> = {
   server: ['hosted', 'fastify', 'claude-code', 'client', 'terminal'],
-  fastify: ['hosted', 'claude-code', 'channel-server', 'channel', 'client', 'terminal'],
-  'claude-code': ['hosted', 'fastify', 'channel-server', 'channel', 'client', 'terminal'],
-  'channel-server': ['hosted', 'server', 'fastify', 'claude-code', 'client', 'terminal'],
-  channel: ['hosted', 'server', 'fastify', 'claude-code', 'channel-server', 'client', 'terminal'],
+  fastify: ['hosted', 'http', 'claude-code', 'channel-server', 'channel', 'client', 'terminal'],
+  'claude-code': ['hosted', 'http', 'fastify', 'channel-server', 'channel', 'client', 'terminal'],
+  'channel-server': ['hosted', 'http', 'server', 'fastify', 'claude-code', 'client', 'terminal'],
+  channel: [
+    'hosted',
+    'http',
+    'server',
+    'fastify',
+    'claude-code',
+    'channel-server',
+    'client',
+    'terminal',
+  ],
   shared: [
+    'hosted',
+    'http',
+    'server',
+    'fastify',
+    'claude-code',
+    'channel-server',
+    'channel',
+    'client',
+    'terminal',
+  ],
+  client: [
+    'hosted',
+    'http',
+    'server',
+    'fastify',
+    'claude-code',
+    'channel-server',
+    'channel',
+    'terminal',
+  ],
+  terminal: ['hosted', 'http', 'server', 'fastify', 'claude-code', 'channel-server', 'channel'],
+  hosted: ['server', 'fastify', 'claude-code', 'client', 'terminal'],
+  http: [
     'hosted',
     'server',
     'fastify',
@@ -25,9 +57,6 @@ const FORBIDDEN_FOLDERS: Record<string, readonly string[]> = {
     'client',
     'terminal',
   ],
-  client: ['hosted', 'server', 'fastify', 'claude-code', 'channel-server', 'channel', 'terminal'],
-  terminal: ['hosted', 'server', 'fastify', 'claude-code', 'channel-server', 'channel'],
-  hosted: ['server', 'fastify', 'claude-code', 'client', 'terminal'],
 };
 
 let root: string;
@@ -132,6 +161,7 @@ describe('the import rules, on planted files', () => {
       [
         "import { handler } from '../channel-server/handler.js';",
         "import { declare } from '../channel/index.js';",
+        "import { writeAnswer } from '../http/wire-answers.js';",
         "import { CockpitError } from '../shared/cockpit-error.js';",
         "const { spawn } = await import('node-pty');",
         "import { WebSocketServer } from 'ws';",
@@ -144,7 +174,17 @@ describe('the import rules, on planted files', () => {
         "import { createChannelServer } from '../channel-server/index.js';",
         "import type { ChannelShape } from '../shared/channel-shape.js';",
         "import { declare } from '../channel/index.js';",
+        "import { writeAnswer } from '../http/wire-answers.js';",
         "import { createHmac } from 'node:crypto';",
+        "import { WebSocketServer } from 'ws';",
+        "import { z } from 'zod';",
+      ].join('\n'),
+    );
+    plant(
+      'http/x.ts',
+      [
+        "import { CockpitError } from '../shared/cockpit-error.js';",
+        "import { STATUS_CODES } from 'node:http';",
         "import { z } from 'zod';",
       ].join('\n'),
     );
@@ -230,7 +270,8 @@ describe('the import rules, on planted files', () => {
     ['channel-server/x.ts', 'ws', /package ws/],
     ['channel-server/x.ts', 'fastify', /package fastify/],
     ['channel-server/x.ts', '@scope/package/deep.js', /package @scope\/package/],
-    ['hosted/x.ts', 'ws', /package ws/],
+    ['http/x.ts', 'ws', /package ws/],
+    ['http/x.ts', 'fastify', /package fastify/],
     ['hosted/x.ts', 'node-pty', /package node-pty/],
     ['server/x.ts', 'fastify', /package fastify/],
     ['server/x.ts', '@xterm/xterm', /package @xterm\/xterm/],

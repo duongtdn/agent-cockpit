@@ -8,6 +8,7 @@ import {
   type InternalFailure,
 } from '../channel-server/failures.js';
 import { PACKAGE_VERSION } from '../channel-server/package-version.js';
+import type { FollowedChannel } from '../channel-server/page-channel.js';
 import type {
   ActivityHistoryOptions,
   ActivityPage,
@@ -51,7 +52,7 @@ import {
 } from './cockpit-options.js';
 import { confinementReader, givenAndRealPaths, holdsRuleSyntax } from './confinement.js';
 import { CHANNEL_PATH } from './driver.js';
-import { createHandler, type FollowedChannel } from './http/handler.js';
+import { createHandler } from './http/handler.js';
 import { carriesAppToken, type RequestHeaders } from './http/request-token.js';
 import { describeJob } from './job-descriptions.js';
 import { choicesOf } from './job-options.js';

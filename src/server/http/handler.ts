@@ -3,20 +3,34 @@ import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import type { FailureSite } from '../../channel-server/failures.js';
+import {
+  CHANNEL_CANCEL_BODY,
+  CHANNEL_RESPOND_BODY,
+  type FollowedChannel,
+  followChannel,
+} from '../../channel-server/page-channel.js';
+import { createWritableCalls } from '../../channel-server/writable-calls.js';
+import { type Handshake, takeHandshake } from '../../http/handshake.js';
+import {
+  answerOfFailure,
+  bodyOf,
+  CLOSED,
+  COME_AGAIN,
+  errorAnswer,
+  json,
+  NO_CONTENT,
+  UPGRADE_REQUIRED,
+  type WireAnswer,
+  writeAnswer,
+} from '../../http/wire-answers.js';
 import type {
   ActivityHistoryOptions,
   ActivityPage,
   ActivitySnapshot,
 } from '../../shared/activity.js';
 import type { Ask, AskSettled } from '../../shared/ask.js';
-import type {
-  CancelResult,
-  ChannelAssignment,
-  ChannelCall,
-  ChannelPresence,
-  ChannelSettled,
-} from '../../shared/channel.js';
-import { CockpitError, isCockpitError, issuesOf } from '../../shared/cockpit-error.js';
+import type { CancelResult, ChannelCall } from '../../shared/channel.js';
+import { isCockpitError } from '../../shared/cockpit-error.js';
 import type { Choice, JobDescription } from '../../shared/job.js';
 import type {
   EndResult,
@@ -32,9 +46,6 @@ import type {
 import {
   type ActivityServerMessage,
   type AsksServerMessage,
-  type ChannelCancelRequest,
-  type ChannelMessage,
-  type ChannelServerMessage,
   EVERY_SESSION,
   freshOf,
   type HistoryBody,
@@ -44,8 +55,6 @@ import {
   type OpenRequest,
   type OptionsRequest,
   type OptionsResponse,
-  RETRY_AFTER_SECONDS,
-  type RetryResponse,
   type RunRequest,
   type SendRequest,
   type SessionsMessage,
@@ -64,14 +73,6 @@ import {
 } from './request-checks.js';
 import { headerToken, subprotocolToken } from './request-token.js';
 import { requestRouteOf, type SocketRoute, socketRouteOf } from './router.js';
-import {
-  answerOfFailure,
-  errorAnswer,
-  refuseUpgrade,
-  type WireAnswer,
-  writeAnswer,
-} from './wire-errors.js';
-import { createWritableCalls } from './writable-calls.js';
 
 /**
  * The largest body of a request taken: a job's arguments are small, and a
@@ -130,39 +131,6 @@ export interface FollowedAsks {
    * @param scope - A session's key, or `'*'` for every session.
    */
   settled(scope: string): readonly AskSettled[];
-}
-
-/** What a followed channel tells as it happens, each to a handler of its own. */
-export interface ChannelWatcher {
-  /** A call accepted, notice or request. */
-  call(call: ChannelCall): void;
-  /** A request settled. */
-  settled(settled: ChannelSettled): void;
-  /** An assignment as it stands after a change: of its state, or of a queued one's place. */
-  assignment(assignment: ChannelAssignment): void;
-  /** An agent's presence in the assignment loop, changed. */
-  presence(presence: ChannelPresence): void;
-}
-
-/**
- * The app's channel as the handler follows it for a browser: where it
- * stands, which a browser that reconnects is sent, then each call,
- * settlement, assignment and presence, in the order they happen.
- */
-export interface FollowedChannel {
-  /**
-   * Where the channel stands: the requests pending, in the order they
-   * opened, and the settlements remembered (the 1,000 most recent), oldest
-   * first; the open assignments, the settled ones remembered, each agent in
-   * the assignment loop, and this process's epoch.
-   */
-  snapshot(): Omit<ChannelMessage, 'type'>;
-  /**
-   * Tells what happens on the channel, as it happens.
-   *
-   * @returns A function that stops telling it.
-   */
-  watch(watcher: ChannelWatcher): () => void;
 }
 
 /** The activity as the wire follows it. */
@@ -295,7 +263,7 @@ export function createHandler(options: HandlerOptions): Handler {
         overlapsRenewal: renewalsUnderWay > 0,
         end: () => {
           admissionsUnderWay.delete(underWay);
-          resolve({ answer: CLOSING });
+          resolve({ answer: CLOSED });
         },
       };
       admissionsUnderWay.add(underWay);
@@ -312,7 +280,7 @@ export function createHandler(options: HandlerOptions): Handler {
     });
 
   const handle: Handler['handle'] = (request, response) => {
-    if (closed) return writeAnswer(response, CLOSING);
+    if (closed) return writeAnswer(response, CLOSED);
     admit(request, headerToken(request))
       .then((verdict) =>
         'answer' in verdict ? verdict.answer : serve(request, verdict.admitted, options),
@@ -328,15 +296,20 @@ export function createHandler(options: HandlerOptions): Handler {
       );
   };
 
-  const admitUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+  const admitUpgrade = (
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+    handshake: Handshake,
+  ) => {
     admit(request, subprotocolToken(request)).then(
       (verdict) => {
-        if ('answer' in verdict) return refuseUpgrade(socket, verdict.answer);
-        upgradeAdmitted(request, socket, head, verdict.admitted);
+        if ('answer' in verdict) return handshake.refuse(verdict.answer);
+        upgradeAdmitted(request, socket, head, handshake, verdict.admitted);
       },
       (error: unknown) => {
         options.reportFailure('handler', error);
-        refuseUpgrade(socket, { status: 500 });
+        handshake.refuse({ status: 500 });
       },
     );
   };
@@ -367,13 +340,14 @@ export function createHandler(options: HandlerOptions): Handler {
     request: IncomingMessage,
     socket: Duplex,
     head: Buffer,
+    handshake: Handshake,
     reach: Reach,
   ) => {
     const route = socketRouteOf(request.url ?? '');
-    if (route === undefined) return refuseUpgrade(socket, { status: 404 });
+    if (route === undefined) return handshake.refuse({ status: 404 });
     const refusal =
       route.route === 'terminal' ? terminalRefusalOf(options.terminal, reach) : undefined;
-    if (refusal) return refuseUpgrade(socket, errorAnswer(refusal));
+    if (refusal) return handshake.refuse(errorAnswer(refusal));
     sockets.handleUpgrade(request, socket, head, (webSocket) => {
       // A message over the limit is told as an error, which would crash the server
       // with no listener: `ws` closes that socket itself, 1009.
@@ -409,12 +383,9 @@ export function createHandler(options: HandlerOptions): Handler {
   return {
     handle,
     upgrade(request, socket, head) {
-      // Node leaves an upgraded socket without an error listener: one is
-      // needed while the admission is under way, or a reset peer would
-      // crash the server.
-      socket.on('error', () => socket.destroy());
-      if (closed) return refuseUpgrade(socket, CLOSING);
-      admitUpgrade(request, socket, head);
+      const handshake = takeHandshake(socket);
+      if (closed) return handshake.refuse(CLOSED);
+      admitUpgrade(request, socket, head, handshake);
     },
     renewToken,
     async close() {
@@ -435,24 +406,9 @@ interface AdmissionUnderWay {
 /** What becomes of a request once admitted or not: served, from where, or answered at once. */
 type Verdict = { readonly admitted: Reach } | { readonly answer: WireAnswer };
 
-/** The answer to a request the handler does not serve because it is closing. */
-const CLOSING: WireAnswer = { status: 503 };
-
-/**
- * The answer to a request whose admission overlapped a renewal of the
- * token: no verdict of the checks, which may admit it now, but a request
- * to come again and be checked afresh — the client makes it again, its
- * streams reconnect — told apart from an error by its body.
- */
-const RENEWED_MEANWHILE: WireAnswer = {
-  status: 503,
-  headers: { 'retry-after': String(RETRY_AFTER_SECONDS) },
-  body: JSON.stringify({ retry: true } satisfies RetryResponse),
-};
-
 function verdictOf(admission: Admission, overlapsRenewal: boolean): Verdict {
   if ('refused' in admission) return { answer: errorAnswer(admission.refused) };
-  return overlapsRenewal ? { answer: RENEWED_MEANWHILE } : admission;
+  return overlapsRenewal ? { answer: COME_AGAIN } : admission;
 }
 
 async function serve(
@@ -489,7 +445,7 @@ async function serve(
         return answer;
       });
     case 'respond':
-      return await answeredWithNothing(request, RESPOND_BODY, ({ id, output }) =>
+      return await answeredWithNothing(request, CHANNEL_RESPOND_BODY, ({ id, output }) =>
         operations.respond(id, output),
       );
     case 'answer':
@@ -497,7 +453,7 @@ async function serve(
         operations.answer(id, answer),
       );
     case 'cancel':
-      return await answered(request, CANCEL_BODY, ({ id }) => operations.cancel(id));
+      return await answered(request, CHANNEL_CANCEL_BODY, ({ id }) => operations.cancel(id));
     case 'jobs': {
       const answer: JobsResponse = { jobs: operations.jobs() };
       return json(answer);
@@ -557,12 +513,6 @@ const OPTIONS_BODY: z.ZodType<OptionsRequest> = z.object({
  */
 const ANSWER_BODY = z.object({ id: z.string(), answer: z.unknown().optional() });
 
-/** The body of an answer to a channel request: its output of any shape, which the channel checks. */
-const RESPOND_BODY = z.object({ id: z.string(), output: z.unknown().optional() });
-
-/** The body of an assignment's cancel: its id alone. */
-const CANCEL_BODY: z.ZodType<ChannelCancelRequest> = z.object({ id: z.string() });
-
 /**
  * Reads a request's body as its route takes it, then answers with what the
  * operation gives.
@@ -596,34 +546,6 @@ async function servedWith<Body>(
   const text = await readBodyWithin(request, MAX_BODY_BYTES);
   if (text === undefined) return { status: 413 };
   return await serveBody(bodyOf(text, shape));
-}
-
-/**
- * Reads a body; one that does not fit is refused as the operation's
- * arguments are.
- *
- * @throws `CockpitError` `invalid-arguments`, with each issue.
- */
-function bodyOf<Body>(text: string, shape: z.ZodType<Body>): Body {
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    body = undefined;
-  }
-  const parsed = shape.safeParse(body);
-  if (parsed.success) return parsed.data;
-  throw new CockpitError('invalid-arguments', 'The request’s body does not fit.', {
-    issues: issuesOf(parsed.error.issues),
-  });
-}
-
-const UPGRADE_REQUIRED: WireAnswer = { status: 426, headers: { upgrade: 'websocket' } };
-
-const NO_CONTENT: WireAnswer = { status: 204 };
-
-function json(value: unknown): WireAnswer {
-  return { status: 200, body: JSON.stringify(value) };
 }
 
 /** Sends the sessions at once, then at every change, until the socket closes. */
@@ -686,31 +608,5 @@ function followActivity(
   const stop = activity.connect(key, after, (message) =>
     socket.send(JSON.stringify(writtenOf(message))),
   );
-  socket.once('close', stop);
-}
-
-/**
- * Sends where the channel stands, then each call accepted, each settlement,
- * each change of an assignment and of a presence, in the order they happen,
- * until the socket closes. A call whose input JSON cannot write is left
- * out, here and not of the activity, whose event has the arguments as sent;
- * its settlement, which holds no input, is told as any other.
- */
-function followChannel(
-  socket: WebSocket,
-  channel: FollowedChannel,
-  isWritable: (call: ChannelCall) => boolean,
-): void {
-  const send = (message: ChannelServerMessage): void => socket.send(JSON.stringify(message));
-  const now = channel.snapshot();
-  send({ type: 'channel', ...now, pending: now.pending.filter(isWritable) });
-  const stop = channel.watch({
-    call: (call) => {
-      if (isWritable(call)) send({ type: 'channel-call', call });
-    },
-    settled: (each) => send({ type: 'channel-settled', ...each }),
-    assignment: (assignment) => send({ type: 'channel-assignment', assignment }),
-    presence: (presence) => send({ type: 'channel-presence', presence }),
-  });
   socket.once('close', stop);
 }

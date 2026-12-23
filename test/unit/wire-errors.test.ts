@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerOfFailure, STATUS_OF_CODE } from '../../src/server/http/wire-errors.ts';
+import { answerOfFailure, STATUS_OF_CODE } from '../../src/http/wire-answers.ts';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
 

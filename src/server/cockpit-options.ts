@@ -12,6 +12,7 @@ import {
   loopLimitsOf,
   unknownLoopLimits,
 } from '../channel-server/loop-limits.js';
+import { webOrigin } from '../http/origins.js';
 import { type ChannelShape, toolNamesOf } from '../shared/channel-shape.js';
 import { CockpitError, type Issue, issuesOf, unknownNames } from '../shared/cockpit-error.js';
 import type { Driver, SessionNetwork } from './driver.js';
@@ -312,19 +313,6 @@ const variableName = z
   .string()
   .regex(/^[^=\0]+$/, "Expected a variable's name: not empty, with no = or NUL in it.");
 
-const origin = z
-  .string()
-  .refine(
-    isWebOrigin,
-    'Expected an origin as a browser sends it: http: or https:, the host in lower case, a port or none, no path (https://app.example).',
-  );
-
-/** An `http:` or `https:` origin as a browser sends it: what `URL` gives back as its own origin. */
-function isWebOrigin(text: string): boolean {
-  const url = URL.canParse(text) ? new URL(text) : undefined;
-  return (url?.protocol === 'http:' || url?.protocol === 'https:') && url.origin === text;
-}
-
 /** The idle timeout when the app gives none: 30 minutes. */
 const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000;
 
@@ -344,7 +332,7 @@ const options = z.object({
   stateDirectory: z.string().min(1).optional(),
   agentPort: port.optional(),
   authorize: z.custom(isFunction, 'Expected a function from the request to a boolean.').optional(),
-  origins: z.array(origin).optional(),
+  origins: z.array(webOrigin).optional(),
   terminal: z.enum(['on', 'loopback', 'off']).optional(),
   port: z.union([port, z.array(port).min(1)]).optional(),
   maxSessions: z.int().min(1).optional(),

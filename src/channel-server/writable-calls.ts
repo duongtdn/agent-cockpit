@@ -1,4 +1,4 @@
-import type { ChannelCall } from '../../shared/channel.js';
+import type { ChannelCall } from '../shared/channel.js';
 
 /**
  * Creates the check of the calls a page can be sent as the channel's

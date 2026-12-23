@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { isListedHost, isListedOrigin } from '../../http/origins.js';
 import { CockpitError, type CockpitErrorFields } from '../../shared/cockpit-error.js';
 
 /** Why the request checks refuse a request. */
@@ -143,13 +144,11 @@ function isAllowedHost(host: string | undefined, origins: readonly string[]): bo
   if (host === undefined) return false;
   const name = HOST_HEADER.exec(host)?.[1];
   if (name !== undefined && LOCAL_HOST_NAMES.includes(name.toLowerCase())) return true;
-  // An origin names its host as a browser's `Host` does: in lower case, its
-  // default port left out.
-  return origins.some((origin) => new URL(origin).host === host.toLowerCase());
+  return isListedHost(host, origins);
 }
 
 function isAllowedOrigin(origin: string, origins: readonly string[]): boolean {
-  return isLocalOrigin(origin) || origins.includes(origin);
+  return isLocalOrigin(origin) || isListedOrigin(origin, origins);
 }
 
 function isLocalOrigin(origin: string): boolean {

@@ -35,6 +35,7 @@ import {
   createChannelServer,
   type ChannelPresence as RuntimePresence,
 } from '../../channel-server/index.js';
+import type { ChannelWatcher, FollowedChannel } from '../../channel-server/page-channel.js';
 import { tellHandler } from '../../channel-server/tell-handler.js';
 import { createTellings } from '../../channel-server/tellings.js';
 import type { AskingTask } from '../../shared/ask.js';
@@ -55,7 +56,6 @@ import {
 } from '../../shared/channel-shape.js';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import { deepFrozen } from '../../shared/deep-frozen.js';
-import type { ChannelWatcher, FollowedChannel } from '../http/handler.js';
 import { requestIdOf } from './request-ids.js';
 import type { Sessions, SessionsChannel } from './sessions.js';
 

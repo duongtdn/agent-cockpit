@@ -1,12 +1,12 @@
 import type { ServerResponse } from 'node:http';
-import { STATUS_CODES } from 'node:http';
-import type { Duplex } from 'node:stream';
+import type { z } from 'zod';
 import {
-  type CockpitError,
+  CockpitError,
   type CockpitErrorCode,
   isCockpitError,
-} from '../../shared/cockpit-error.js';
-import type { ErrorResponse } from '../../shared/wire.js';
+  issuesOf,
+} from '../shared/cockpit-error.js';
+import { type ErrorResponse, RETRY_AFTER_SECONDS, type RetryResponse } from '../shared/wire.js';
 
 /**
  * The HTTP status that carries each code on the wire. The client reads the
@@ -70,12 +70,64 @@ export const STATUS_OF_CODE: Readonly<Record<CockpitErrorCode, number>> = {
   'internal-failure': 500,
 };
 
-/** An answer of the handler's, before it is written: a status and a body. */
+/** An answer to a browser, before it is written: a status and a body. */
 export interface WireAnswer {
   readonly status: number;
   /** JSON; absent for an answer with no body. */
   readonly body?: string;
   readonly headers?: Readonly<Record<string, string>>;
+}
+
+/** The answer to a request that is not served because the cockpit is closed. */
+export const CLOSED: WireAnswer = { status: 503 };
+
+/**
+ * The answer to a request that is to be made again, and checked afresh: no
+ * verdict of the checks, which may admit it now. The client makes it again,
+ * its streams reconnect. Told apart from an error by its body.
+ */
+export const COME_AGAIN: WireAnswer = {
+  status: 503,
+  headers: { 'retry-after': String(RETRY_AFTER_SECONDS) },
+  body: JSON.stringify({ retry: true } satisfies RetryResponse),
+};
+
+/** The answer to a plain request to a WebSocket's path. */
+export const UPGRADE_REQUIRED: WireAnswer = { status: 426, headers: { upgrade: 'websocket' } };
+
+/** The answer to an operation done that gives nothing. */
+export const NO_CONTENT: WireAnswer = { status: 204 };
+
+/**
+ * The answer that carries what an operation gives.
+ *
+ * @param value - What it gives.
+ */
+export function json(value: unknown): WireAnswer {
+  return { status: 200, body: JSON.stringify(value) };
+}
+
+/**
+ * Reads a request's body as its route takes it; one that does not fit is
+ * refused as the operation's arguments are.
+ *
+ * @param text - The body.
+ * @param shape - What the route takes.
+ * @returns The body, read.
+ * @throws `CockpitError` `invalid-arguments`, with each issue.
+ */
+export function bodyOf<Body>(text: string, shape: z.ZodType<Body>): Body {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = undefined;
+  }
+  const parsed = shape.safeParse(body);
+  if (parsed.success) return parsed.data;
+  throw new CockpitError('invalid-arguments', 'The request’s body does not fit.', {
+    issues: issuesOf(parsed.error.issues),
+  });
 }
 
 /**
@@ -107,23 +159,11 @@ export function writeAnswer(response: ServerResponse, answer: WireAnswer): void 
 }
 
 /**
- * Writes an answer on the socket of a WebSocket handshake that is refused,
- * then ends it: the HTTP answer a browser cannot read, but every other
- * client can, and the socket destroyed.
+ * The headers an answer is written with, its own among them.
+ *
+ * @param answer - The answer.
  */
-export function refuseUpgrade(socket: Duplex, answer: WireAnswer): void {
-  const lines = [
-    `HTTP/1.1 ${answer.status} ${STATUS_CODES[answer.status] ?? ''}`,
-    ...Object.entries({
-      ...headersOf(answer),
-      connection: 'close',
-      'content-length': String(Buffer.byteLength(answer.body ?? '')),
-    }).map(([name, value]) => `${name}: ${value}`),
-  ];
-  socket.end(`${lines.join('\r\n')}\r\n\r\n${answer.body ?? ''}`, () => socket.destroy());
-}
-
-function headersOf(answer: WireAnswer): Record<string, string> {
+export function headersOf(answer: WireAnswer): Record<string, string> {
   return {
     'cache-control': 'no-store',
     ...(answer.body === undefined ? {} : { 'content-type': 'application/json' }),

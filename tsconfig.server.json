@@ -11,6 +11,7 @@
     "src/claude-code",
     "src/hosted",
     "src/channel-server",
+    "src/http",
     "src/channel",
     "src/shared"
   ]
