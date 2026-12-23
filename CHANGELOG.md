@@ -24,6 +24,9 @@ may break.
   no token, and tells `no-user` when its person is signed out. Types
   `HostedCockpitClient`, `HostedCockpitClientOptions`,
   `HostedClientMembersOf` and `PagePlace`.
+- `agentFastify(cockpit)`, in `@duongtdn/agent-cockpit/fastify`: mounts a
+  hosted cockpit's `handleAgent` on Fastify. `cockpitFastify` mounts its pages'
+  side, as it does a cockpit of sessions.
 - Assignments: work the app hands an agent through the channel, and whose
   result the agent returns. `assignment({ description, input, output })`
   declares one beside the notices and the requests
@@ -77,6 +80,9 @@ may break.
 
 - The message of the client's `unreachable` for a request the server asked
   for again both times says so, and no longer names a renewal of the token.
+- `cockpitFastify` takes what has `handle` and `upgrade` (the type
+  `MountedCockpit`), and is generic no more: a call that wrote its type
+  argument by hand drops it.
 - `Cockpit` and `CockpitClient` are type aliases, no longer interfaces. An
   interface may extend them and a helper may be generic over their
   declaration as before; members can no longer be added to them by

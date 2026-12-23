@@ -107,9 +107,11 @@ Runs in Node, in the app's server: the server library and its handler.
 
 Runs in Node, in the app's server: the Fastify adapter.
 
-| Export           | Kind     | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cockpitFastify` | function | `app.register(cockpitFastify(cockpit), { prefix: '/cockpit' })` mounts the cockpit under the prefix: its requests, their bodies unread by Fastify, and its WebSocket upgrades. Upgrades outside the prefix are left to the app's own upgrade listeners; with none, they are ended, as Node ends them. The cockpit learns the ports the server listens on, read at each launch, so that every session's sandbox is kept from them: until the server listens, a launch is refused with `no-app-port` (unless the app gave `port`), and once Fastify closes they are forgotten. |
+| Export           | Kind     | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cockpitFastify` | function | `app.register(cockpitFastify(cockpit), { prefix: '/cockpit' })` mounts a cockpit, of `createCockpit` or of `createHostedCockpit`, under the prefix: its requests, their bodies unread by Fastify, and its WebSocket upgrades. Upgrades outside the prefix are left to the app's own upgrade listeners; with none, they are ended, as Node ends them. A cockpit of sessions learns the ports the server listens on, read at each launch, so that every session's sandbox is kept from them: until the server listens, a launch is refused with `no-app-port` (unless the app gave `port`), and once Fastify closes they are forgotten. |
+| `agentFastify`   | function | `app.register(agentFastify(cockpit), { prefix: '/agent' })` mounts a hosted cockpit's `handleAgent` under the prefix, the bodies unread by Fastify: an agent's address is `<prefix>/<key>`.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `MountedCockpit` | type     | `{ handle, upgrade }`: what `cockpitFastify` takes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ### `@duongtdn/agent-cockpit/claude-code`
 
@@ -1582,23 +1584,17 @@ await cockpit.channel.assign({ user: 'ann', key: 'rust-3' }, 'check', { claim })
 | `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` or `'browserUser'` (the app's own functions), `'agent-endpoint'` for the rest of an agent's or `'handler'` for the rest of a page's; returns a function that removes the handler. With none, `console.error`. |
 | `close()`                        | Ends every open call, cuts every page's WebSocket and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                                                                             |
 
-**Mounted before any body parser.** `handleAgent` must get the request unread:
-one whose body a parser took is answered 500, and `on('error')` says why. With
-Express, its `app.use` comes before `app.use(express.json())`. Fastify parses
-by default, but runs a route's `onRequest` before it:
+**Mounted before any body parser.** `handleAgent` and `handle` must get the
+request unread: one whose body a parser took is answered 500, and `on('error')`
+says why. With Express, their `app.use` come before `app.use(express.json())`.
+On Fastify, two plugins do the whole of it, upgrades included, and leave the
+app's own routes their bodies:
 
 ```ts
-app.all(
-  '/agent/*',
-  {
-    onRequest: (request, reply) => {
-      reply.hijack();
-      request.raw.url = request.raw.url?.slice('/agent'.length);
-      cockpit.handleAgent(request.raw, reply.raw);
-    },
-  },
-  () => {},
-);
+import { agentFastify, cockpitFastify } from '@duongtdn/agent-cockpit/fastify';
+
+await app.register(agentFastify(cockpit), { prefix: '/agent' });
+await app.register(cockpitFastify(cockpit), { prefix: '/cockpit' });
 ```
 
 **The agent's side** is an MCP server of type `http` at `<mount>/<key>`, with

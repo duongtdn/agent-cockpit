@@ -1,24 +1,32 @@
 import { once } from 'node:events';
-import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
-import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
+import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { agentFastify, cockpitFastify } from '../../src/fastify/index.ts';
 import {
   type ChannelAssignment,
   createHostedCockpit,
   type HostedCockpit,
+  type HostedCockpitOptions,
   type HostedPlace,
 } from '../../src/hosted/index.ts';
-import { QUEST, toolCall, toolError } from '../support/channel-client.ts';
+import { QUEST, toolError } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { HOSTED, HOSTED_TEXT } from '../support/hosted-numbers.ts';
-import { PATIENCE } from '../support/patience.ts';
+import { SITE } from '../support/hosted-pages.ts';
+import { idsOpened } from '../support/hosted-users.ts';
+import type { ToldRecord } from '../support/hosted-world.ts';
+import { HttpAgent, type OpenCall, resultOf, workOf } from '../support/http-agent.ts';
+import { HttpPage } from '../support/http-page.ts';
 
-// A hosted cockpit behind an app's own `node:http` server, as its users' agents reach it: real
-// connections, one held for each call that waits, others beside it for all else.
+// A hosted cockpit behind an app's own server, `node:http` or Fastify, as its users' agents and
+// pages reach it: real connections, one held for each call that waits and for each page that
+// follows, others beside them for all else.
 
 const MOUNT = '/agent';
+const PAGES_MOUNT = '/cockpit';
 /** What a machine may keep of a stream nobody reads, both sockets' buffers together. */
 const BUFFERED_BYTES = 16 * 1024 * 1024;
 const USERS = new Map([
@@ -31,6 +39,8 @@ let port: number;
 let cockpit: HostedCockpit<typeof QUEST>;
 let told: (ChannelAssignment<'check', unknown, unknown> & HostedPlace)[];
 let presences: string[];
+/** Every record the app was told, in order. */
+let records: ToldRecord[];
 let failures: Error[];
 /** Whether the app reads each body itself before it hands the request over. */
 let parsesFirst: boolean;
@@ -38,15 +48,10 @@ let parsesFirst: boolean;
 beforeEach(async () => {
   told = [];
   presences = [];
+  records = [];
   failures = [];
   parsesFirst = false;
-  cockpit = createHostedCockpit({
-    name: 'quest',
-    channel: QUEST,
-    authenticate: async (token) => USERS.get(token),
-    browserUser: () => undefined,
-    origins: ['https://quest.example'],
-  });
+  cockpit = newCockpit();
   cockpit.channel.followAssignments('check', (assignment) => told.push(assignment));
   cockpit.channel.followPresence(({ state, target }) =>
     presences.push(`${state} ${target.user}/${target.key}`),
@@ -54,10 +59,18 @@ beforeEach(async () => {
   cockpit.on('error', (error) => failures.push(error));
   server = createServer(async (request, response) => {
     const url = request.url ?? '/';
+    if (url.startsWith(`${PAGES_MOUNT}/`)) {
+      request.url = url.slice(PAGES_MOUNT.length);
+      return cockpit.handle(request, response);
+    }
     if (!url.startsWith(`${MOUNT}/`)) return void response.writeHead(418).end();
     request.url = url.slice(MOUNT.length);
     if (parsesFirst) await text(request);
     cockpit.handleAgent(request, response);
+  });
+  server.on('upgrade', (request, socket, head) => {
+    request.url = request.url?.slice(PAGES_MOUNT.length);
+    cockpit.upgrade(request, socket, head);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -70,103 +83,36 @@ afterEach(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-/** A call open on a connection of its own. */
-interface OpenCall {
-  /** Its result, once it is there. */
-  readonly result: () => unknown;
-  /** How many pings it brought, each answered on another connection. */
-  readonly pings: () => number;
-  /** Destroys its connection, as a machine that goes. */
-  destroy(): void;
+/** A cockpit whose users are known by a token and by a cookie, all it tells kept. */
+function newCockpit(limits: HostedCockpitOptions<typeof QUEST>['limits'] = {}) {
+  const made = createHostedCockpit({
+    name: 'quest',
+    channel: QUEST,
+    authenticate: async (token) => USERS.get(token),
+    browserUser: async ({ headers }) => /^session=of-(\w+)$/.exec(headers.cookie ?? '')?.[1],
+    origins: [SITE],
+    limits,
+  });
+  const keep = (record: HostedPlace, line = '') => void records.push({ line, record });
+  made.channel.follow(
+    'ask',
+    (request) => keep(request, 'opened'),
+    (settled) => keep(settled),
+  );
+  made.channel.followAssignments('check', (assignment) => keep(assignment));
+  made.channel.followPresence((presence) => keep(presence));
+  return made;
 }
 
-/** An agent: a small MCP client over real connections. */
-class Agent {
-  readonly #path: string;
-  readonly #token: string;
-  #session: string | undefined;
-  #ids = 0;
-  /** The status each ping's answer was given. */
-  readonly answered: (number | undefined)[] = [];
+/** A page of a user's. */
+const pageOf = (user: string): HttpPage => new HttpPage(port, PAGES_MOUNT, `session=of-${user}`);
 
-  constructor(user: string, key: string) {
-    this.#path = `${MOUNT}/${key}`;
-    this.#token = `token-of-${user}`;
-  }
+/** The id of the request a user's agent opened last. */
+const askedBy = (user: string): string => idsOpened({ told: records }, user).at(-1) ?? 'none';
 
-  async #post(message: Record<string, unknown>): Promise<IncomingMessage> {
-    const sent = httpRequest({
-      port,
-      host: '127.0.0.1',
-      // A connection of its own, never one kept from before.
-      agent: false,
-      method: 'POST',
-      path: this.#path,
-      headers: {
-        authorization: `Bearer ${this.#token}`,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        ...(this.#session === undefined ? {} : { 'mcp-session-id': this.#session }),
-      },
-    });
-    sent.on('error', () => {});
-    sent.end(JSON.stringify(message));
-    const [response] = (await once(sent, 'response', {
-      signal: AbortSignal.timeout(PATIENCE.condition),
-    }).catch(() => {
-      throw new Error(`No answer came to ${message.method ?? 'the answer of a ping'}.`);
-    })) as [IncomingMessage];
-    response.on('error', () => {});
-    return response;
-  }
-
-  async begin(): Promise<number | undefined> {
-    const answer = await this.#post({
-      jsonrpc: '2.0',
-      id: 'begin',
-      method: 'initialize',
-      params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'x' } },
-    });
-    answer.resume();
-    const id = answer.headers['mcp-session-id'];
-    this.#session = typeof id === 'string' ? id : undefined;
-    return answer.statusCode;
-  }
-
-  /** Calls a tool, and answers each ping of the call on another connection. */
-  async call(tool: string, args: Record<string, unknown> = {}): Promise<OpenCall> {
-    this.#ids += 1;
-    const response = await this.#post(toolCall(this.#ids, tool, args));
-    let result: unknown;
-    let pings = 0;
-    createInterface({ input: response })
-      .on('line', (line) => {
-        if (!line.startsWith('data: ')) return;
-        const event = JSON.parse(line.slice('data: '.length)) as Record<string, unknown>;
-        if ('result' in event) result = event.result;
-        if (event.method !== 'ping') return;
-        pings += 1;
-        void this.#post({ jsonrpc: '2.0', id: event.id, result: {} }).then((answer) => {
-          answer.resume();
-          this.answered.push(answer.statusCode);
-        });
-      })
-      .on('error', () => {});
-    return { result: () => result, pings: () => pings, destroy: () => response.destroy() };
-  }
-}
-
-/** What a call brought, once it did. */
-async function resultOf(call: OpenCall): Promise<unknown> {
-  await eventually(() => expect(call.result()).toBeDefined());
-  return call.result();
-}
-
-/** The assignment a waiting call brought. */
-async function workOf(call: OpenCall): Promise<{ id: string; input: { code: string } }> {
-  const { content } = (await resultOf(call)) as { content: [{ text: string }] };
-  return JSON.parse(content[0].text);
-}
+/** An agent of a user's, at one of their keys. */
+const agentOf = (user: string, key: string): HttpAgent =>
+  new HttpAgent(port, `${MOUNT}/${key}`, `token-of-${user}`);
 
 describe('agents of an app’s users, over real connections', () => {
   it('each wait, answer their pings beside the call, and return their own work, whoever shares a key or a user', async () => {
@@ -175,7 +121,7 @@ describe('agents of an app’s users, over real connections', () => {
       ['bob', 'k1'],
       ['ann', 'k2'],
     ] as const;
-    const agents = places.map(([user, key]) => ({ user, key, agent: new Agent(user, key) }));
+    const agents = places.map(([user, key]) => ({ user, key, agent: agentOf(user, key) }));
     for (const { agent } of agents) expect(await agent.begin()).toBe(200);
     const waiting = await Promise.all(agents.map(({ agent }) => agent.call('next_assignment')));
     await eventually(() => expect(presences).toHaveLength(3));
@@ -210,6 +156,56 @@ describe('agents of an app’s users, over real connections', () => {
       expect(new Set(agent.answered)).toEqual(new Set([202]));
     }
     expect(failures).toEqual([]);
+  });
+});
+
+describe('a hosted cockpit mounted on Fastify, both its sides', () => {
+  /** More than Fastify reads of a body by itself, and less than the cockpit does here. */
+  const LARGE_BYTES = 1.5 * 1024 * 1024;
+  const CALL_BYTES = 2 * 1024 * 1024;
+
+  it('serves an agent and a page, no body of theirs read by Fastify, and leaves the app its own routes', async () => {
+    await cockpit.close();
+    cockpit = newCockpit({ callBytes: CALL_BYTES });
+    cockpit.on('error', (error) => failures.push(error));
+    const app = Fastify();
+    app.post('/echo', async (request) => ({ echoed: request.body }));
+    await app.register(cockpitFastify(cockpit), { prefix: PAGES_MOUNT });
+    await app.register(agentFastify(cockpit), { prefix: MOUNT });
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    port = (app.server.address() as AddressInfo).port;
+    try {
+      const agent = agentOf('ann', 'k1');
+      expect(await agentOf('ann', 'k1').begin(CALL_BYTES + 1)).toBe(413);
+      expect(await agent.begin(LARGE_BYTES)).toBe(200);
+      const page = await pageOf('ann').follow();
+      const call = await agent.call('ask', { question: 'Which?' });
+      await eventually(() => expect(page.messages).toHaveLength(2));
+
+      expect(await pageOf('ann').answer(askedBy('ann'), { answer: 'This one.' })).toEqual([
+        204,
+        undefined,
+      ]);
+      expect(await resultOf(call)).toMatchObject({
+        content: [{ text: '{"answer":"This one."}' }],
+      });
+      const waits = await agent.call('next_assignment');
+      await cockpit.channel.assign({ user: 'ann', key: 'k1' }, 'check', { code: 'x' });
+      expect((await workOf(waits)).input.code).toBe('x');
+
+      const echo = await fetch(`http://127.0.0.1:${port}/echo`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"a":1}',
+      });
+      expect(await echo.json()).toEqual({ echoed: { a: 1 } });
+      expect(failures).toEqual([]);
+      page.leave();
+    } finally {
+      await cockpit.close();
+      app.server.closeAllConnections();
+      await app.close();
+    }
   });
 });
 
@@ -257,7 +253,7 @@ describe('a body with no end', () => {
     expect(answer).toMatch(/^HTTP\/1\.1 413 /);
     expect(answer.toLowerCase()).toContain('connection: close');
     expect(sent).toBeLessThanOrEqual(most);
-    expect(await new Agent('ann', 'k1').begin()).toBe(200);
+    expect(await agentOf('ann', 'k1').begin()).toBe(200);
   });
 
   it('has its connection ended by a closed cockpit too', async () => {
@@ -273,7 +269,7 @@ describe('a handler mounted behind a body parser', () => {
   it('answers 500 at once and tells the app why', async () => {
     parsesFirst = true;
 
-    expect(await new Agent('ann', 'k1').begin()).toBe(500);
+    expect(await agentOf('ann', 'k1').begin()).toBe(500);
     expect(failures.map(({ message }) => message)).toEqual([
       expect.stringContaining('ahead of any body parser'),
     ]);
@@ -282,7 +278,7 @@ describe('a handler mounted behind a body parser', () => {
 
 describe('an agent whose connection is gone as it waits', () => {
   it('is told absent, and its place is an older agent’s to take', async () => {
-    const [older, newer] = [new Agent('ann', 'k1'), new Agent('ann', 'k1')];
+    const [older, newer] = [agentOf('ann', 'k1'), agentOf('ann', 'k1')];
     await older.begin();
     await newer.begin();
     const olders = await older.call('next_assignment');

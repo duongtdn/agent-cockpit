@@ -5,4 +5,6 @@
  * @packageDocumentation
  */
 
+export { agentFastify } from './agent-fastify.js';
 export { cockpitFastify } from './cockpit-fastify.js';
+export type { MountedCockpit } from './mounted.js';

@@ -2,9 +2,11 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { z } from 'zod';
 import { assignment, type ChannelShape, defineChannel, request } from '../../src/channel/index.ts';
 import type { CockpitClient, HostedCockpitClient } from '../../src/client/index.ts';
+import { agentFastify, cockpitFastify } from '../../src/fastify/index.ts';
 import {
   createHostedCockpit,
   type HostedCockpit,
+  type HostedCockpitOptions,
   type HostedTarget,
 } from '../../src/hosted/index.ts';
 import type {
@@ -242,6 +244,50 @@ describe('the client of a hosted cockpit’s page', () => {
     };
 
     expect(Object.keys(helpers)).toHaveLength(4);
+  });
+});
+
+describe('what an app mounts', () => {
+  it('is, on Fastify, either cockpit whatever its declaration, and for the agents a hosted one alone', () => {
+    const helpers = {
+      pages(
+        local: Cockpit<Quest>,
+        bare: Cockpit,
+        hosted: HostedCockpit<Quest>,
+        house: HostedCockpit<House>,
+        none: HostedCockpit<undefined>,
+      ) {
+        for (const cockpit of [local, bare, hosted, house, none]) cockpitFastify(cockpit);
+      },
+      half({ handle }: HostedCockpit<Quest>) {
+        // @ts-expect-error: a page follows over an upgrade
+        cockpitFastify({ handle });
+      },
+      agents(local: Cockpit<Quest>, hosted: HostedCockpit<Quest>, none: HostedCockpit<undefined>) {
+        for (const cockpit of [hosted, none]) agentFastify(cockpit);
+        // @ts-expect-error: a cockpit of sessions serves no agent of another machine
+        agentFastify(local);
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(3);
+  });
+
+  it('knows a browser’s user by a text or by nothing, at once or in time', () => {
+    type BrowserUser = HostedCockpitOptions<Quest>['browserUser'];
+    const users: readonly BrowserUser[] = [
+      () => 'ann',
+      () => undefined,
+      () => null,
+      async () => 'ann',
+      async () => undefined,
+      async () => null,
+      ({ headers }) => headers.cookie,
+      // @ts-expect-error: a user's id is a text
+      () => 3,
+    ];
+
+    expect(users).toHaveLength(8);
   });
 });
 

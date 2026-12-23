@@ -86,7 +86,7 @@ export async function hostedUser(world: HostedWorld, user: string): Promise<Host
 }
 
 /** The ids of the requests a user's agents opened, in order. */
-export function idsOpened(world: HostedWorld, user: string): string[] {
+export function idsOpened(world: Pick<HostedWorld, 'told'>, user: string): string[] {
   return world.told
     .filter(({ line, record }) => line.startsWith('opened') && record.target.user === user)
     .map(({ record }) => (record as unknown as ChannelCall).id);
