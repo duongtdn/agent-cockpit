@@ -1653,9 +1653,19 @@ class World {
    * How many prompts each key's agent was heard taking, since its last
    * forget, when the cockpit last handed it a prompt: on the command line
    * it started, or typed, and the text it handed. Its prompts are told in
-   * the order heard, a moment later.
+   * the order heard, a moment later. Dropped as the host starts a new
+   * process of the agent, which was handed nothing yet.
    */
   readonly #handedAt = new Map<string, { readonly heard: number; readonly text: string }>();
+  /**
+   * The prompts each key's agent took while a run or a send that resolved
+   * handed its own, since its last forget: from which to which of them, in
+   * the order heard, and the text handed.
+   */
+  readonly #appsPrompts = new Map<
+    string,
+    readonly { readonly from: number; readonly to: number; readonly text: string }[]
+  >();
   /** Each key's `prompt` events since its last forget, one per prompt its agent was heard taking. */
   readonly #promptsOf = new Map<string, LiveActivityEvent[]>();
   /**
@@ -2758,7 +2768,7 @@ class World {
     this.#handedAt.delete(key);
     const running = this.unitsOfWork.run(job, { file }, { fresh });
     running.then(
-      ({ action }) => action === 'started' && this.#checkTheAppsPrompt(key, told, prompt),
+      ({ action }) => action === 'started' && this.#noteTheAppsPrompt(key, told, prompt),
       () => {},
     );
     this.call(`run ${job} ${file}`, running);
@@ -2771,7 +2781,7 @@ class World {
     this.#handedAt.delete(key);
     const sending = this.unitsOfWork.send(key, prompt);
     sending.then(
-      ({ action }) => action === 'sent' && this.#checkTheAppsPrompt(key, told, prompt),
+      ({ action }) => action === 'sent' && this.#noteTheAppsPrompt(key, told, prompt),
       () => {
         // A prompt the agent did not take, its box cleared: a take of it heard later is none of the app's.
         if (this.#handedAt.get(key)?.text === prompt) this.#handedAt.delete(key);
@@ -2859,6 +2869,8 @@ class World {
     this.#markersBefore.set(key, this.#markersOf(key).length);
     this.#conversationOfEvents.delete(key);
     this.#conversationOrder.delete(key);
+    this.#checkTheAppsPromptsOf(key);
+    this.#appsPrompts.delete(key);
     this.#promptsTaken.delete(key);
     this.#promptsOf.delete(key);
     this.#handedAt.delete(key);
@@ -3183,26 +3195,43 @@ class World {
   }
 
   /**
-   * Checks the prompt of a run or send that the agent took: once a prompt
-   * with its text, heard since the cockpit handed it, was told (and no prompt with
-   * no text, which no note can match), one of them is the app's. One told
+   * Notes the prompts the key's agent was heard taking from the handing of
+   * a run's or send's prompt until the call resolved, for
+   * {@link checkTheAppsPrompts}: they are told a moment later. One taken
    * before it was handed, a run's typed prompt still to type among them, is
    * no prompt the app sent.
    */
-  #checkTheAppsPrompt(key: string, told: number, prompt: string): void {
+  #noteTheAppsPrompt(key: string, told: number, prompt: string): void {
     const handed = this.#handedAt.get(key);
     // Handed before the call, or another prompt handed since (a send typed ahead of a run's).
     if (handed === undefined || handed.heard < told) return;
     if (handed.text.trimEnd() !== prompt.trimEnd()) return;
-    const prompts = (this.#promptsOf.get(key) ?? [])
-      .slice(handed.heard)
-      .flatMap((event) => (event.type === 'prompt' ? [event] : []));
-    if (prompts.some((event) => event.text === undefined || event.source === 'agent')) return;
-    const same = prompts.filter((event) => event.text === prompt);
-    if (same.length > 0 && !same.some((event) => event.source === 'app')) {
-      this.activityBreaches.push(
-        `${key} the app's prompt told ${same.map((e) => e.source).join(',')}`,
-      );
+    const noted = { from: handed.heard, to: this.#toldOf(key), text: prompt };
+    this.#appsPrompts.set(key, [...(this.#appsPrompts.get(key) ?? []), noted]);
+  }
+
+  /**
+   * Checks the prompt of each run or send that the agent took, once told:
+   * of those taken from its handing until its call resolved, one with its
+   * text is the app's (unless one had no text, which no note can match, or
+   * was the agent's own).
+   */
+  checkTheAppsPrompts(): void {
+    for (const key of KEYS) this.#checkTheAppsPromptsOf(key);
+  }
+
+  #checkTheAppsPromptsOf(key: string): void {
+    for (const { from, to, text } of this.#appsPrompts.get(key) ?? []) {
+      const prompts = (this.#promptsOf.get(key) ?? [])
+        .slice(from, to)
+        .flatMap((event) => (event.type === 'prompt' ? [event] : []));
+      if (prompts.some((event) => event.text === undefined || event.source === 'agent')) continue;
+      const same = prompts.filter((event) => event.text === text);
+      if (same.length > 0 && !same.some((event) => event.source === 'app')) {
+        this.activityBreaches.push(
+          `${key} the app's prompt told ${same.map((e) => e.source).join(',')}`,
+        );
+      }
     }
   }
 
@@ -4055,6 +4084,8 @@ class World {
         await elapsed(LAUNCH_FAILS_AFTER_MS);
         throw new SessionHostError('host-failed', 'tmux failed to start the session.');
       }
+      // One typed into the process before went with it: a take of its text here is none of the app's.
+      this.#handedAt.delete(options.name);
       // A prompt that fits the command line was handed with it.
       const prompt = this.lastPrompt.get(options.name);
       if (prompt !== undefined && this.#driver.promptFitsLaunch(prompt)) {
@@ -5058,6 +5089,7 @@ describe('the sessions, whatever the order of what happens to them', () => {
               if (!world.closed) world.checkTheActivityHeld();
               if (!world.closed) world.checkTheAppTurnsKept();
               world.checkTheMoves();
+              world.checkTheAppsPrompts();
               expect(world.activityBreaches).toEqual([]);
               if (!world.closed) world.checkThePromptsKept();
               expect(world.stillAdopting()).toEqual([]);
