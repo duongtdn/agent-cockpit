@@ -25,6 +25,17 @@ export function programsFolderOf(root: string): string {
   return `${root}/programs`;
 }
 
+/**
+ * The folder of a run's root that names, while they live, the agents a person
+ * started in the run's terminal (`users-terminal.ts`): a file each, named by
+ * its process id.
+ *
+ * @param root - The run's temporary root.
+ */
+export function agentsFolderOf(root: string): string {
+  return `${root}/agents`;
+}
+
 /** The model a test's agent is started on: the cheapest that does the job. */
 export const AGENT_MODEL = 'haiku';
 

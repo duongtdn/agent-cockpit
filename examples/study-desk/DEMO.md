@@ -10,6 +10,12 @@ question the agent finds unclear, it asks the person about, on the page,
 before it answers. There is no terminal in the page: the cockpit's
 terminal is off (`terminal: 'off'`), so the app needs no `node-pty`.
 
+It is served in two ways: by `server.js`, for the person at this machine,
+whose agent the app starts; and by `server-hosted.js`, as an app's own site,
+whose users sign in and connect the Claude Code of their own machine (see
+[As an app's own site](#as-an-apps-own-site)). What follows, up to there, is
+the first.
+
 - `server.js` — the app: the cockpit with the channel, the Fastify
   server, and who may ask its own routes. The server follows both
   assignments and keeps their records; `GET /api/work` gives them.
@@ -165,3 +171,102 @@ When the server stops, the session goes on in tmux, by design. To end it:
 ```sh
 tmux -L agent-cockpit-study-desk kill-server
 ```
+
+## As an app's own site
+
+The same desk on a hosted cockpit. The server starts no agent and holds no
+login: each user signs in, makes a token, and runs the commands their page
+shows. Their agent then takes what they, and nobody else, hand it. The
+channel, the routes that hand work, the store and the desk are the files
+above; these are its own:
+
+- `server-hosted.js` — the hosted cockpit and its two plugins, a store for
+  each user, and the app's API. Every route but the sign-in is one user's:
+  the signed-in one's, asked by a page that was drawn for them.
+- `accounts.js` — who is signed in, and whose agent holds a token: the
+  cookie, and what is kept of a secret. Two users, `ann` and `ben`, in
+  memory: a real app has its own.
+- `page/hosted.html` and `page/hosted.js` — the page: the sign-in, then the
+  desk, loaded again whenever it may be another user's.
+- `page/connect-view.js` — the token, shown once, and the commands to copy.
+
+`test/support/users-terminal.ts` stands in for a user's machine: a shell
+with an empty folder and a home of its own, where `claude` is the scripted
+agent of above. The end-to-end test is `test/e2e/study-desk-hosted.test.ts`.
+
+### Start it
+
+After `pnpm build`:
+
+```sh
+node examples/study-desk/server-hosted.js     # --port <n> for another port than 4360
+```
+
+It prints the two users' passwords, new at each start, the command for a
+user's terminal, and the address:
+
+```
+Sign in as ann, password w5nJ0cR2mXbA
+Sign in as ben, password 8hQe-T1uZkYs
+An agent that calls no model, to connect with the commands of the page:
+  node test/support/users-terminal.ts http://127.0.0.1:4360
+Open http://127.0.0.1:4360/
+```
+
+### Steps
+
+Two users side by side take two browser profiles, or a private window: a
+browser holds one sign-in.
+
+1. **Sign in** as `ann`, with a wrong password first: "Wrong name or
+   password." Then the desk: "Following.", the agent `absent`. A question
+   asked now is refused with `agent-absent`, and is back in its field.
+2. **Make a token**: press the button. The token is there, with _Copy_; a
+   reload of the page no longer has it.
+3. **Connect the agent**: in another terminal, run the printed command, and
+   follow the page's steps in it. The token is asked for and not shown. At
+   the start, Claude Code asks whether to trust the folder, "No, exit"
+   selected, and warns of a command that makes headers. Type the sentence
+   once it is ready: it asks before its first `next_assignment`, the page
+   says `absent` until you allow it, then `waiting for work`.
+4. **Ask** "What is a tide?" The row is `taken` until you allow
+   `return_answer` in the terminal, then `done`, and the agent is `waiting
+   for work`. What you allowed with "don't ask again" is not asked again.
+5. **A result is text**: ask `What is <b>bold</b> <img src=x
+   onerror="alert(1)">?` The row shows it as typed, in the question and in
+   the answer: nothing is bold and nothing runs.
+6. **Two users**: sign in as `ben` in the other profile, with a terminal of
+   his own, and ask from both at once. Each page shows its own user's rows
+   and agent alone.
+7. **A new token while the agent waits**: as `ann`, press _Make a new
+   token_: her agent is `absent` at once, `ben`'s goes on. Keep the new
+   token right away, in the second shell the terminal printed a command
+   for: within about fifteen seconds the agent is `waiting for work`, with
+   nothing typed to it.
+8. **Take the token back**: `absent` at once, and a question is refused. The
+   agent tries for about a minute, then says that the connection is down. A
+   token made after that needs the agent closed and started again.
+9. **Another user in the same browser**: open the page in two tabs as
+   `ann`, sign out in the first and sign in there as `ben`. The second, when
+   you go to it, is loaded again as his; left alone, within 40 seconds.
+   Whatever is pressed in it before that is refused, and loads it again.
+   Going back in the history to a page of `ann`'s shows `ben`'s.
+10. **A long wait**: leave the agent `waiting for work` for more than two
+    minutes. Claude Code puts the call in the background; a question asked
+    then is `done` as before.
+11. **Restart the server**: stop it with Ctrl+C and start it again while the
+    agent waits. The page says that the server cannot be reached, then asks
+    to sign in: this app keeps its users, tokens and rows in memory. Sign in
+    with the new password, make a token and keep it within a minute: the
+    same agent goes on.
+12. **Undo it**: close the agent (Ctrl+C until the shell is back), take the
+    token back, and run the page's last two commands. `exit` closes the
+    terminal and removes its folder.
+
+### With your own agent
+
+Run the page's commands in a terminal of yours in place of the stand-in's:
+your Claude Code, with your login, works for the page, and **every question
+is a real model call**. Its settings gain one entry, for the folder you ran
+it in, and your `~/.config/agent-cockpit/` one file; the page's last two
+commands take both away.

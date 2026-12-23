@@ -235,7 +235,7 @@ export async function startScriptedAgent(appName: string): Promise<ScriptedAgent
  * person interrupted, the agent sends the next prompt in the same message
  * as the call's result.
  */
-const scriptedAnswerTo: FallbackRule = (request) => {
+export const scriptedAnswerTo: FallbackRule = (request) => {
   const ofAnExample = houseDesignAnswer(request) ?? studyDeskAnswer(request);
   if (ofAnExample !== undefined) return ofAnExample;
   const messages = request.body?.messages ?? [];

@@ -27,8 +27,9 @@ const APP_NAME = 'study-desk';
 
 const { values: options } = parseArgs({ options: { port: { type: 'string', default: '4360' } } });
 const port = Number(options.port);
-if (!(port > 0))
+if (!(port > 0)) {
   throw new Error('--port takes a port of your choice: the cockpit is told it before it starts.');
+}
 
 /** Where the site is, for its users' browsers and agents. Yours is `https:`: a token goes in every request. */
 const ORIGIN = `http://127.0.0.1:${port}`;
@@ -77,6 +78,8 @@ await app.listen({ host: '127.0.0.1', port });
 for (const [name, password] of accounts.passwords()) {
   console.log(`Sign in as ${name}, password ${password}`);
 }
+console.log('An agent that calls no model, to connect with the commands of the page:');
+console.log(`  node test/support/users-terminal.ts ${ORIGIN}`);
 console.log(`Open ${ORIGIN}/`);
 
 /** The app's own API: signing in, and then what is one user's. */

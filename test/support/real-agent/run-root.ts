@@ -20,6 +20,21 @@ import {
 export type McpServersOf = (root: string) => Readonly<Record<string, object>>;
 
 /**
+ * Gives the folders of a run by its root, as {@link createAgentFolders} makes them.
+ *
+ * @param root - The run's temporary root.
+ */
+export function agentFoldersOf(root: string): AgentFolders {
+  return {
+    root,
+    home: join(root, 'home'),
+    configFolder: join(root, 'config'),
+    workFolder: join(root, 'work'),
+    temporaryFolder: join(root, 'tmp'),
+  };
+}
+
+/**
  * Makes the temporary root of a run of the real agent, and its folders: the
  * agent's `HOME`, its configuration folder with a configuration that starts
  * it at its input prompt, a trusted work folder, its temporary folder, and
@@ -36,16 +51,11 @@ export async function createAgentFolders(
 ): Promise<AgentFolders> {
   // Resolved: the agent looks a folder's trust up by its resolved path.
   const root = await mkdtemp(join(await realpath(tmpdir()), ROOT_NAME_PREFIX));
-  const inside = {
-    home: join(root, 'home'),
-    configFolder: join(root, 'config'),
-    workFolder: join(root, 'work'),
-    temporaryFolder: join(root, 'tmp'),
-  };
+  const folders = agentFoldersOf(root);
+  const { root: _, ...inside } = folders;
   for (const folder of Object.values(inside)) await mkdir(folder);
   await mkdir(programsFolderOf(root));
   await symlink(process.execPath, join(programsFolderOf(root), 'node'));
-  const folders = { root, ...inside };
   await writeFile(
     join(folders.configFolder, '.claude.json'),
     JSON.stringify({
