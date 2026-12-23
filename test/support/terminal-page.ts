@@ -1,11 +1,7 @@
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { stripTypeScriptTypes } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { fileURLToPath } from 'node:url';
-
-const root = new URL('../../', import.meta.url);
+import { servePage } from './served-page.ts';
 
 /**
  * A page that mounts a session's terminal, as an app's page would, served to
@@ -57,16 +53,16 @@ const PAGE = `<!doctype html>
   </body>
 </html>`;
 
-/** The files the page may load: the source's browser folders and xterm.js's builds. */
+/** The files the page may load beside the client's: the terminal's source and xterm.js's builds. */
 const SERVED =
-  /^\/(src\/(terminal|client|shared)\/[a-z-]+\.js|node_modules\/@xterm\/[a-z-]+\/(lib\/[a-z-]+\.mjs|css\/xterm\.css))$/;
+  /^\/(src\/terminal\/[a-z-]+\.js|node_modules\/@xterm\/[a-z-]+\/(lib\/[a-z-]+\.mjs|css\/xterm\.css))$/;
 
 /**
  * Serves the page and the files it loads, as an app's server serves its
  * pages: alone ({@link startTerminalPage}), or beside a mounted wire.
  */
 export function serveTerminalPage(request: IncomingMessage, response: ServerResponse): void {
-  void serve(new URL(request.url ?? '/', 'http://page').pathname, response);
+  void servePage(request, response, PAGE, SERVED);
 }
 
 /** The page's address on an origin; the fragment carries the app's token. */
@@ -91,30 +87,4 @@ export async function startTerminalPage(): Promise<TerminalPage> {
       await once(server, 'close');
     },
   };
-}
-
-async function serve(path: string, response: ServerResponse): Promise<void> {
-  if (path === '/') {
-    send(response, 'text/html', PAGE);
-    return;
-  }
-  if (!SERVED.test(path)) {
-    response.writeHead(404).end();
-    return;
-  }
-  if (path.startsWith('/src/')) {
-    const source = await readFile(
-      fileURLToPath(new URL(`.${path.replace(/\.js$/, '.ts')}`, root)),
-      'utf8',
-    );
-    send(response, 'text/javascript', stripTypeScriptTypes(source));
-    return;
-  }
-  const file = await readFile(fileURLToPath(new URL(`.${path}`, root)));
-  send(response, path.endsWith('.css') ? 'text/css' : 'text/javascript', file);
-}
-
-function send(response: ServerResponse, contentType: string, body: string | Buffer): void {
-  response.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
-  response.end(body);
 }

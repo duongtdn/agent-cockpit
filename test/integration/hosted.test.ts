@@ -16,7 +16,7 @@ import { QUEST, toolError } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { HOSTED, HOSTED_TEXT } from '../support/hosted-numbers.ts';
 import { SITE } from '../support/hosted-pages.ts';
-import { idsOpened } from '../support/hosted-users.ts';
+import { idsOpened, messagesFor } from '../support/hosted-users.ts';
 import type { ToldRecord } from '../support/hosted-world.ts';
 import { HttpAgent, type OpenCall, resultOf, workOf } from '../support/http-agent.ts';
 import { HttpPage } from '../support/http-page.ts';
@@ -156,6 +156,42 @@ describe('agents of an app’s users, over real connections', () => {
       expect(new Set(agent.answered)).toEqual(new Set([202]));
     }
     expect(failures).toEqual([]);
+  });
+});
+
+describe('pages of an app’s users, over real connections', () => {
+  it('are each told their own user’s and that alone, whole, and answer their own agent, not another’s', async () => {
+    const [ann, bob] = [agentOf('ann', 'k1'), agentOf('bob', 'k1')];
+    for (const agent of [ann, bob]) expect(await agent.begin()).toBe(200);
+    const early = { ann: await pageOf('ann').follow(), bob: await pageOf('bob').follow() };
+    const anns = await ann.call('ask', { question: 'Which, Ann?' });
+    const bobs = await bob.call('ask', { question: 'Which, Bob?' });
+    await eventually(() => expect(records).toHaveLength(2));
+    const late = { ann: await pageOf('ann').follow(), bob: await pageOf('bob').follow() };
+
+    expect(await pageOf('bob').answer(askedBy('ann'), { answer: 'Mine.' })).toEqual([
+      404,
+      'unknown-id',
+    ]);
+    expect(await pageOf('ann').answer(askedBy('ann'), { answer: 'This one.' })).toEqual([
+      204,
+      undefined,
+    ]);
+
+    expect(await resultOf(anns)).toMatchObject({ content: [{ text: '{"answer":"This one."}' }] });
+    await eventually(() => expect(early.ann.messages).toHaveLength(3));
+    for (const user of ['ann', 'bob'] as const) {
+      const own = messagesFor(records, user);
+      expect(early[user].messages.slice(1)).toEqual(own);
+      expect(early[user].messages[0]).toMatchObject({ type: 'channel', pending: [] });
+      const [asked, ...after] = own;
+      const pending = asked?.type === 'channel-call' ? [asked.call] : [];
+      expect(late[user].messages[0]).toMatchObject({ type: 'channel', pending });
+      expect(late[user].messages.slice(1)).toEqual(after);
+    }
+    expect(bobs.result()).toBeUndefined();
+    expect(failures).toEqual([]);
+    for (const { leave } of [...Object.values(early), ...Object.values(late)]) leave();
   });
 });
 
