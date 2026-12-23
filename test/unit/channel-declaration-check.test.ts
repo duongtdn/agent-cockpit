@@ -433,14 +433,14 @@ describe("the declaration's check, of an assignment", () => {
       {
         name: 'next_assignment',
         description:
-          'Wait for the next assignment from the app. The call stays open until the app hands you one, however long that takes; its result is JSON: { id, kind, input }. Do what that kind of assignment asks, then return the result with return_<kind> (kinds: check, grade), or call fail_assignment with a reason if you cannot do it; both take the id. Then call next_assignment again: keep the loop going until the person tells you to stop. Wait for the result of return_<kind> or fail_assignment before you call next_assignment: never send the two calls together, since next_assignment is refused while you hold an assignment. You hold one assignment at a time: this call is refused while you hold one.',
+          'Wait for the next assignment from the app. The call stays open until the app hands you one, however long that takes; its result is JSON: { id, kind, input }. Do what that kind of assignment asks, then return the result with return_<kind> (kinds: check, grade), or call fail_assignment with a reason if you cannot do it; both take the id. Then call next_assignment again: keep the loop going until the person tells you to stop. Wait for the result of return_<kind> or fail_assignment before you call next_assignment: never send the two calls together, since next_assignment gives you nothing new while you hold an assignment. You hold one assignment at a time: this call gives you nothing new while you hold one.',
         inputSchema: { type: 'object', properties: {} },
         annotations: READ_ONLY,
       },
       {
         name: 'return_check',
         description:
-          'Return the result of the assignment you hold, of kind "check": Check a piece of code. Give its id as `assignment` and the result as `result`. If the result does not fit, you are told how and can call again. Then call next_assignment again. Wait for this call\'s result before you call next_assignment: never send the two calls together, since next_assignment is refused while you hold an assignment.',
+          'Return the result of the assignment you hold, of kind "check": Check a piece of code. Give its id as `assignment` and the result as `result`. If the result does not fit, you are told how and can call again. Then call next_assignment again. Wait for this call\'s result before you call next_assignment: never send the two calls together, since next_assignment gives you nothing new while you hold an assignment.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -458,7 +458,7 @@ describe("the declaration's check, of an assignment", () => {
       {
         name: 'return_grade',
         description:
-          'Return the result of the assignment you hold, of kind "grade": Grade an answer from 0 to 10. Give its id as `assignment` and the result as `result`. If the result does not fit, you are told how and can call again. Then call next_assignment again. Wait for this call\'s result before you call next_assignment: never send the two calls together, since next_assignment is refused while you hold an assignment.',
+          'Return the result of the assignment you hold, of kind "grade": Grade an answer from 0 to 10. Give its id as `assignment` and the result as `result`. If the result does not fit, you are told how and can call again. Then call next_assignment again. Wait for this call\'s result before you call next_assignment: never send the two calls together, since next_assignment gives you nothing new while you hold an assignment.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -472,7 +472,7 @@ describe("the declaration's check, of an assignment", () => {
       {
         name: 'fail_assignment',
         description:
-          "Say that the assignment you hold cannot be done: give its id as `assignment` and the reason, in words the person who asked can read. Use it instead of inventing a result. It is for work whose result cannot be given in the shape its kind asks for: an answer that says no, where that shape can say it, is a result, returned with return_<kind>. Then call next_assignment again. Wait for this call's result before you call next_assignment: never send the two calls together, since next_assignment is refused while you hold an assignment.",
+          "Say that the assignment you hold cannot be done: give its id as `assignment` and the reason, in words the person who asked can read. Use it instead of inventing a result. It is for work whose result cannot be given in the shape its kind asks for: an answer that says no, where that shape can say it, is a result, returned with return_<kind>. Then call next_assignment again. Wait for this call's result before you call next_assignment: never send the two calls together, since next_assignment gives you nothing new while you hold an assignment.",
         inputSchema: {
           type: 'object',
           properties: {
