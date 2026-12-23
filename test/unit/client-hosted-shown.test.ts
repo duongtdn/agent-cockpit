@@ -600,6 +600,20 @@ describe('a question and the end of what it was asked beside', () => {
 });
 
 describe('a page not connected yet', () => {
+  it('asks nothing, and leaves no timer, when its last follower stops as it is told that it is connected', async () => {
+    const page = await connectedPage();
+    await page.drops();
+    page.shown.shows();
+    page.client.on('connected', () => page.stops());
+
+    await page.connects(ANN);
+
+    expect(page.connections).toBe(2);
+    expect(page.requests).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    await expectNoneAsked(page);
+  });
+
   it.each([
     ['connecting', async () => followedPage()],
     [

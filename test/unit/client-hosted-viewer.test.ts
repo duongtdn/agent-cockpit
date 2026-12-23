@@ -410,6 +410,26 @@ describe('a socket that does not open', () => {
     expect([page.errors, page.opened]).toEqual([[], 2]);
   });
 
+  it.each(Array.from({ length: 8 }, (_none, turns) => turns))(
+    'leaves no refusal behind by a 401 that arrives as the last follower stops: the page is as it was at the stop, %i turns after',
+    async (turns) => {
+      const page = await connectedPage();
+      await page.drops();
+      const explains = await page.cannotOpen();
+
+      void explains.answers(NOBODY);
+      for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+      page.stops();
+      const [atTheStop, told] = [page.sends('respond'), page.told.length];
+      await settled();
+      const later = page.sends('respond');
+      await settled();
+
+      expect(later.outcome).toBe(atTheStop.outcome);
+      expect(page.told).toHaveLength(told);
+    },
+  );
+
   it('is `unreachable` with the page’s own mark, and tried again', async () => {
     const page = await connectedPage();
     await page.drops();
