@@ -47,8 +47,16 @@ may break.
   `channel-presence` messages. A client of an earlier version ignores
   them.
 
+- `Cockpit` and `CockpitClient` are type aliases, no longer interfaces. An
+  interface may extend them and a helper may be generic over their
+  declaration as before; members can no longer be added to them by
+  declaration merging.
+
 ### Fixed
 
+- A bare `Cockpit` or `CockpitClient` takes one of any declaration, or of
+  none, as the reference says: the compiler refused each but those of the
+  very same declaration.
 - `channel.on` and `channel.follow`, on both sides, type what their handler
   is given also when the declaration holds one message, or one request,
   alone: its `input` was `never`, and its `message` any string.

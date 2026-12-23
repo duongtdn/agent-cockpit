@@ -201,8 +201,10 @@ export interface CancelResult {
  * default for the declaration that holds one such name alone: the compiler
  * then takes the literal given for the names' own part, infers no `M`, and
  * falls back on that one name.
+ *
+ * @typeParam Place - What every record of this entry carries beside its own fields.
  */
-export interface ChannelMembers<C> {
+export interface ChannelMembers<C, Place = unknown> {
   /**
    * Tells every accepted call of a message as it arrives, notice or request.
    *
@@ -214,7 +216,7 @@ export interface ChannelMembers<C> {
    */
   on<M extends string = MessageNames<C>>(
     message: M & MessageNames<C>,
-    handler: (call: ChannelCall<M, CallInput<C, M>>) => void,
+    handler: (call: ChannelCall<M, CallInput<C, M>> & Place) => void,
   ): () => void;
   /**
    * Follows a request message: its pending requests first, in the order
@@ -229,8 +231,8 @@ export interface ChannelMembers<C> {
    */
   follow<M extends string = RequestNames<C>>(
     message: M & RequestNames<C>,
-    handler: (request: ChannelRequest<M, CallInput<C, M>>) => void,
-    settled?: (settled: ChannelSettled<M>) => void,
+    handler: (request: ChannelRequest<M, CallInput<C, M>> & Place) => void,
+    settled?: (settled: ChannelSettled<M> & Place) => void,
   ): () => void;
   /**
    * Answers a pending request.
@@ -257,7 +259,9 @@ export interface ChannelMembers<C> {
    */
   followAssignments<M extends string = AssignmentNames<C>>(
     message: M & AssignmentNames<C>,
-    handler: (assignment: ChannelAssignment<M, CallInput<C, M>, AssignmentResult<C, M>>) => void,
+    handler: (
+      assignment: ChannelAssignment<M, CallInput<C, M>, AssignmentResult<C, M>> & Place,
+    ) => void,
   ): () => void;
   /**
    * Follows the agents in the assignment loop: the presence of each one
@@ -267,7 +271,7 @@ export interface ChannelMembers<C> {
    * @param handler - Receives each presence; what it throws goes to the console.
    * @returns A function that stops following.
    */
-  followPresence(handler: (presence: ChannelPresence) => void): () => void;
+  followPresence(handler: (presence: ChannelPresence & Place) => void): () => void;
   /**
    * Cancels an assignment. One queued leaves its line. One taken is
    * `cancelled` for the app at once; its agent learns at its next call on
@@ -290,8 +294,10 @@ export interface ChannelMembers<C> {
  * assignment: the app stands between a page and an agent.
  *
  * @typeParam Target - Whom this entry hands work to.
+ * @typeParam Place - What every record of this entry carries beside its own fields.
  */
-export interface ServerChannelMembers<C, Target = ChannelTarget> extends ChannelMembers<C> {
+export interface ServerChannelMembers<C, Target = ChannelTarget, Place = unknown>
+  extends ChannelMembers<C, Place> {
   /**
    * Hands an assignment to a target's agent: taken at once by an agent that
    * waits for one, queued behind the work of one that is on another. Its
@@ -311,7 +317,7 @@ export interface ServerChannelMembers<C, Target = ChannelTarget> extends Channel
     target: Target,
     message: M & AssignmentNames<C>,
     input: AssignInput<C, M>,
-  ): Promise<ChannelAssignment<M, CallInput<C, M>, AssignmentResult<C, M>>>;
+  ): Promise<ChannelAssignment<M, CallInput<C, M>, AssignmentResult<C, M>> & Place>;
   /**
    * Reads a target's agent's place in the assignment loop, now.
    *
@@ -319,29 +325,32 @@ export interface ServerChannelMembers<C, Target = ChannelTarget> extends Channel
    * @returns Its presence; `absent` since now for a target with no agent in the loop.
    * @throws `TypeError` for a target of another shape.
    */
-  presence(target: Target): ChannelPresence;
+  presence(target: Target): ChannelPresence & Place;
 }
 
 /**
  * The channel's members of a cockpit, or a client, with no declaration:
  * no message name is taken. Any cockpit's members pass for them, so that
  * an app's helper of `Cockpit` takes a cockpit of any declaration.
+ *
+ * @typeParam Place - What every record of this entry carries beside its own fields.
  */
-export interface NoChannelMembers {
+export interface NoChannelMembers<Place = unknown> {
   on(message: never, handler: never): () => void;
   follow(message: never, handler: never, settled?: never): () => void;
   respond(id: string, output: never): Promise<void>;
   followAssignments(message: never, handler: never): () => void;
   /** Told nothing, ever: no agent is in a loop that is not declared. */
-  followPresence(handler: (presence: ChannelPresence) => void): () => void;
+  followPresence(handler: (presence: ChannelPresence & Place) => void): () => void;
   /** Rejects `unknown-id`: no assignment was ever handed. */
   cancel(id: string): Promise<CancelResult>;
 }
 
 /** The server's channel members with no declaration: no assignment to hand, every target absent. */
-export interface NoServerChannelMembers<Target = ChannelTarget> extends NoChannelMembers {
-  assign(target: never, message: never, input: never): Promise<never>;
-  presence(target: Target): ChannelPresence;
+export interface NoServerChannelMembers<Target = ChannelTarget, Place = unknown>
+  extends NoChannelMembers<Place> {
+  assign(target: never, message: never, input: never): Promise<unknown>;
+  presence(target: Target): ChannelPresence & Place;
 }
 
 /** The channel's members as a declaration, or none, types them. */

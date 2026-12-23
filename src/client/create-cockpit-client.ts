@@ -61,11 +61,8 @@ export interface CockpitClientOptions<
   readonly channel?: C;
 }
 
-/**
- * The browser's side of the cockpit: the server's operations a page needs,
- * by the same names, with the same results and the same errors.
- */
-export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape | undefined> {
+/** What a client has whatever its channel's declaration. */
+export interface CockpitClientCore {
   /**
    * Runs a job, as the server's `cockpit.run` does. A run the server did
    * not serve because a renewal of the app's token overlapped it is made
@@ -261,24 +258,6 @@ export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape
     on(event: 'settled', handler: (settled: AskSettled) => void): () => void;
   };
   /**
-   * The app's channel, as the server's `cockpit.channel`, over the wire:
-   * `on` gives every call of a message as it arrives; `follow` a request
-   * message's pending requests, then each new one, and tells `settled` of
-   * each it gave; `respond` answers, refused as the server refuses
-   * (`already-settled`, `unknown-id`, `invalid-answer`, and as `run` says
-   * for the request checks and `unreachable`). One stream serves every `on`
-   * and `follow` of the client, opened by the first and closed with the
-   * last stop; it reconnects as the other streams do. An `on` or `follow`
-   * added while it is open is given at once the pending requests of its
-   * message, as it last told them. After a gap, each
-   * request that arrived meanwhile is given from the next snapshot, never
-   * one twice; a notice that arrived meanwhile is lost to the page (the
-   * cockpit stores none: the app's server receives every one). A name the
-   * declaration does not hold, a notice given to `follow`, or any name with
-   * no declaration throws `TypeError`, and opens no stream.
-   */
-  readonly channel: ChannelMembersOf<C>;
-  /**
    * A unit of work's activity, as the server's `cockpit.activity`, over the
    * wire: `follow(key, handler, snapshot?)` gives each event the cockpit
    * holds of the key, then each new one. Across a drop it reconnects after
@@ -305,6 +284,34 @@ export interface CockpitClient<C extends ChannelShape | undefined = ChannelShape
    */
   on(event: 'error', handler: (error: CockpitError) => void): () => void;
 }
+
+/**
+ * The browser's side of the cockpit: the server's operations a page needs,
+ * by the same names, with the same results and the same errors; generic
+ * over the app's channel declaration. A bare `CockpitClient` takes a client
+ * of any declaration.
+ */
+export type CockpitClient<C extends ChannelShape | undefined = ChannelShape | undefined> =
+  CockpitClientCore & {
+    /**
+     * The app's channel, as the server's `cockpit.channel`, over the wire:
+     * `on` gives every call of a message as it arrives; `follow` a request
+     * message's pending requests, then each new one, and tells `settled` of
+     * each it gave; `respond` answers, refused as the server refuses
+     * (`already-settled`, `unknown-id`, `invalid-answer`, and as `run` says
+     * for the request checks and `unreachable`). One stream serves every `on`
+     * and `follow` of the client, opened by the first and closed with the
+     * last stop; it reconnects as the other streams do. An `on` or `follow`
+     * added while it is open is given at once the pending requests of its
+     * message, as it last told them. After a gap, each
+     * request that arrived meanwhile is given from the next snapshot, never
+     * one twice; a notice that arrived meanwhile is lost to the page (the
+     * cockpit stores none: the app's server receives every one). A name the
+     * declaration does not hold, a notice given to `follow`, or any name with
+     * no declaration throws `TypeError`, and opens no stream.
+     */
+    readonly channel: ChannelMembersOf<C>;
+  };
 
 /**
  * Creates the client. It takes the app's token from the page's link (the

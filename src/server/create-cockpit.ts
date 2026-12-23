@@ -82,12 +82,8 @@ import { createTerminalHolds } from './terminal-hold.js';
 /** The fragment's key that carries the app's token in the page's link. */
 const LINK_KEY = 'cockpit';
 
-/**
- * The cockpit, created: the app's sessions, run from its jobs, and the
- * handler its server mounts for the browser; generic over the app's
- * channel declaration.
- */
-export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | undefined> {
+/** What a cockpit has whatever its channel's declaration. */
+export interface CockpitCore {
   /**
    * Runs a job: checks its arguments against the job's schema and each
    * value against its field's option source, derives the key and the
@@ -428,32 +424,6 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
     history(key: string, options?: ActivityHistoryOptions): Promise<ActivityPage>;
   };
   /**
-   * The app's channel, as its declaration types it: every call the agents
-   * make (`on`), the requests pending and new (`follow`, with each
-   * settlement), and the app's answer (`respond`). A request makes its
-   * session `waiting`, listed `{ kind: 'request', id }` beside the asks; it
-   * is settled `app` by an answer, `cancelled` when the agent cancels it
-   * (an interrupt), its connection closes, or its session's end begins.
-   * The cockpit stores no notice: `on` is told each as it comes. A call or
-   * a settlement is told with its session's key (`session`), and a
-   * background task's request with its task. A handler that throws goes to
-   * `console.error`, and the others are still told. With no channel, every
-   * message name is refused `TypeError`, and every answer `unknown-id`.
-   * After `close()`, `respond` rejects with an error with no code.
-   *
-   * A declaration with assignments adds the loop: `assign` hands work to
-   * the agent of a key's session, which takes it at its `next_assignment`
-   * call (the session `waiting`, listed `{ kind: 'next-assignment' }`
-   * while that call is open) and returns its result; `followAssignments`
-   * tells each change (`queued`, `taken`, then `done`, `failed`,
-   * `cancelled` or `lost`), `cancel` cancels one, `presence` and
-   * `followPresence` tell whether an agent is in the loop. An assignment
-   * is kept in memory: a session that ends, and a restart of the app's
-   * server, settle the open ones `lost`. After `close()`, `assign` and
-   * `cancel` reject with an error with no code.
-   */
-  readonly channel: ServerChannelMembersOf<C>;
-  /**
    * Gives the link the person opens: the page's URL with the app's token in
    * its fragment (`#cockpit=…`), which is never sent to a server.
    *
@@ -586,6 +556,40 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
    */
   close(): Promise<void>;
 }
+
+/**
+ * The cockpit, created: the app's sessions, run from its jobs, and the
+ * handler its server mounts for the browser; generic over the app's
+ * channel declaration. A bare `Cockpit` takes a cockpit of any declaration.
+ */
+export type Cockpit<C extends ChannelShape | undefined = ChannelShape | undefined> = CockpitCore & {
+  /**
+   * The app's channel, as its declaration types it: every call the agents
+   * make (`on`), the requests pending and new (`follow`, with each
+   * settlement), and the app's answer (`respond`). A request makes its
+   * session `waiting`, listed `{ kind: 'request', id }` beside the asks; it
+   * is settled `app` by an answer, `cancelled` when the agent cancels it
+   * (an interrupt), its connection closes, or its session's end begins.
+   * The cockpit stores no notice: `on` is told each as it comes. A call or
+   * a settlement is told with its session's key (`session`), and a
+   * background task's request with its task. A handler that throws goes to
+   * `console.error`, and the others are still told. With no channel, every
+   * message name is refused `TypeError`, and every answer `unknown-id`.
+   * After `close()`, `respond` rejects with an error with no code.
+   *
+   * A declaration with assignments adds the loop: `assign` hands work to
+   * the agent of a key's session, which takes it at its `next_assignment`
+   * call (the session `waiting`, listed `{ kind: 'next-assignment' }`
+   * while that call is open) and returns its result; `followAssignments`
+   * tells each change (`queued`, `taken`, then `done`, `failed`,
+   * `cancelled` or `lost`), `cancel` cancels one, `presence` and
+   * `followPresence` tell whether an agent is in the loop. An assignment
+   * is kept in memory: a session that ends, and a restart of the app's
+   * server, settle the open ones `lost`. After `close()`, `assign` and
+   * `cancel` reject with an error with no code.
+   */
+  readonly channel: ServerChannelMembersOf<C>;
+};
 
 /**
  * Creates the cockpit: checks the options, the platform and Node, loads
