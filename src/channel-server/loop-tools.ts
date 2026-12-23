@@ -72,6 +72,21 @@ export const LOOP_ANSWER = {
   alreadyWaitingAcross: `A call of ${NEXT_ASSIGNMENT} is already open on this connection. Wait for its result: one call at a time. If you know of no such call, because it was interrupted or stopped, the app was not told of it: tell the person to close this agent and start it again, and then to ask it to wait for work.`,
   /** The waiting call of an agent whose other one has its place. */
   replaced: 'Another call of yours waits in place of this one. Nothing is to be done.',
+  /** What an assignment given once more carries, beside itself, as its `note`. */
+  givenAgain:
+    'Given again: this is the same assignment, not a new one. Another call of yours may have brought it already, or may still bring it. If you have begun it, or it is under way, go on with it. Do it once, and return it once.',
+  /** A result or a failure sent again, of an assignment its connection already ended, and what the agent then does. */
+  alreadyEnded: (id: string, state: 'done' | 'failed', held: HeldNamed | undefined) => {
+    const known =
+      state === 'done'
+        ? `The app already has your result of the assignment ${id}: the first time you sent it, it was taken.`
+        : `The app was already told that the assignment ${id} cannot be done.`;
+    const then =
+      held === undefined
+        ? WAIT_FOR_NEXT
+        : `You hold the assignment ${held.id}, of kind "${held.kind}": go on with it.`;
+    return `${known} Nothing more is to be done for it. ${then}`;
+  },
   /** Any call: the app cancelled the assignment the connection held. */
   cancelled: (id: string) =>
     `The app cancelled the assignment ${id}. Stop working on it: nothing more is returned for it. ${WAIT_FOR_NEXT}`,

@@ -36,6 +36,13 @@ export interface AssignmentsOptions {
   readonly channel: Channel;
   readonly clock: () => Date;
   readonly limits: AssignmentLimits;
+  /**
+   * For agents across a network, where a call may be lost with what it
+   * carried: a waiting call made while its connection holds an assignment is
+   * held for so long, then given that assignment again. Without it such a
+   * call is refused, and nothing is asked of a call before it is written to.
+   */
+  readonly givingAgain?: { readonly firstMs: number; readonly laterMs: number } | undefined;
   /** Holds each waiting call open. */
   readonly held: HeldCalls;
   /** The declared requests: those made within an assignment end with its cancellation. */
@@ -97,12 +104,22 @@ export interface LoopNews {
 /** The assignment a connection holds, and what its agent knows of it. */
 interface Holding {
   /** The assignment as it was taken, by this connection or the one its place came from. */
-  readonly record: ChannelAssignment;
+  record: ChannelAssignment;
   /**
    * `taken`: the assignment is open. `cancelled` or `lost`: it is settled so
    * for the app, and the agent's next call is answered with it.
    */
   told: 'taken' | 'cancelled' | 'lost';
+  /** How many times it was given again. */
+  given: number;
+  /** While a waiting call is open: the time before it is given again, running or over. */
+  hold?: { readonly timer: ReturnType<typeof setTimeout>; over: boolean } | undefined;
+}
+
+/** How an assignment ended, and which connection held it, or was to have it. */
+interface Settled {
+  readonly state: SettledState;
+  readonly connection: string;
 }
 
 /** A waiting call held open. */
@@ -145,8 +162,8 @@ interface Loop {
  * presence, the grace after an assignment ended and the silence limit.
  *
  * After every step: a waiting call is open only while its connection holds
- * nothing, and its line is empty, but across a network, where the head waits
- * until the call was asked about; an assignment is taken only as the one its
+ * nothing and its line is empty, but across a network, where the head waits
+ * until the call was asked about, and an assignment held is given again; an assignment is taken only as the one its
  * connection holds; each open assignment is in one place, a line or a
  * connection's hold.
  *
@@ -166,7 +183,7 @@ export class Assignments {
   readonly #loops = new Map<string, Loop>();
   /** The loop of each open assignment, by id. */
   readonly #open = new Map<string, Loop>();
-  readonly #settled = new RecentSettlements<SettledState>();
+  readonly #settled = new RecentSettlements<Settled>();
   /** The mark of each connection's waiting call served last, kept until the connection is closed. */
   readonly #served = new Map<string, string>();
   /** How many declared requests of each connection are open. */
@@ -255,7 +272,7 @@ export class Assignments {
     return this.step((): CancelOutcome => {
       const loop = this.#open.get(id);
       if (loop === undefined) {
-        const state = this.#settled.of(id);
+        const state = this.#settled.of(id)?.state;
         return state === undefined
           ? { refused: 'unknown-id' }
           : { refused: 'already-settled', state };
@@ -273,8 +290,11 @@ export class Assignments {
       const cancelled = this.#settle(held.record, 'cancelled');
       // A request answered with the cancellation told the agent: it holds nothing from
       // here, unless a sink told of all this closed its connection meanwhile.
-      const told = this.#options.requests.endWithin(id, LOOP_ANSWER.cancelled(id));
-      if (told && loop.held === held) this.#release(loop);
+      const text = LOOP_ANSWER.cancelled(id);
+      const told = this.#options.requests.endWithin(id, text);
+      if (loop.held !== held) return { cancelled };
+      const answered = this.#answerWaiting(loop, text);
+      if (told || answered) this.#release(loop);
       return { cancelled };
     });
   }
@@ -377,13 +397,17 @@ export class Assignments {
    * cancelled or lost meanwhile, this call is the one that tells it.
    *
    * @param connection - The connection.
+   * @param waits - Whether it is a waiting call. Across a network, one made
+   * while an assignment is held is no sign of life for it: an agent that
+   * only goes round would hold it for ever.
    * @returns What ended, with the tool error to answer the call with,
    * whatever its tool, in place of anything it asked for; nothing when there
    * is none to tell.
    */
-  called(connection: string): LoopNews | undefined {
+  called(connection: string, waits: boolean): LoopNews | undefined {
     const loop = this.#loops.get(connection);
     if (loop === undefined) return undefined;
+    if (waits && this.#options.givingAgain !== undefined && loop.held?.told === 'taken') return;
     loop.lapsed = false;
     this.#heard(loop);
     const { held, displaced } = loop;
@@ -415,7 +439,8 @@ export class Assignments {
    * one behind it then told its new place; else held open until an
    * assignment is handed. Across a network, one made while another is open
    * is held too, one at most, until the first's agent answers a ping, and it
-   * is then refused, or does not, and it has the first's place.
+   * is then refused, or does not, and it has the first's place; and one made
+   * while an assignment is held is given that one again, after a while.
    *
    * @param call - See {@link WaitingCall}.
    * @returns The call's result; nothing when the call is held.
@@ -423,12 +448,20 @@ export class Assignments {
   next(call: WaitingCall): ToolResult | undefined {
     const { connection } = call;
     const known = this.#loops.get(connection);
-    if (known?.held !== undefined) return toolError(LOOP_ANSWER.holdsOne(named(known.held)));
+    const { givingAgain } = this.#options;
+    if (known?.held !== undefined && givingAgain === undefined) {
+      return toolError(LOOP_ANSWER.holdsOne(named(known.held)));
+    }
     if (known?.waiting !== undefined) return this.#second(known, known.waiting, call);
     const loop = known ?? this.#begin(connection);
     this.#endGrace(loop);
     this.#moved.add(loop);
     this.#serve(connection, call.ref);
+    if (loop.held !== undefined) {
+      loop.waiting = this.#holdOpen(loop, call);
+      this.#goOn(loop, loop.waiting);
+      return undefined;
+    }
     const head = loop.line.shift();
     if (head !== undefined) {
       const taken = this.#take(loop, head);
@@ -451,7 +484,7 @@ export class Assignments {
    */
   returned(call: EndingCall, message: string, result: Checked): ToolResult {
     const held = this.#endable(call);
-    if ('refusal' in held) return held.refusal;
+    if ('answer' in held) return held.answer;
     if (held.record.message !== message) return toolError(LOOP_ANSWER.otherKindsTool(named(held)));
     if (!result.success) return misfitError(under('result', result.error.issues));
     const unwritable = jsonIssue(result.data);
@@ -473,7 +506,7 @@ export class Assignments {
    */
   failed(call: EndingCall, reason: Checked): ToolResult {
     const held = this.#endable(call);
-    if ('refusal' in held) return held.refusal;
+    if ('answer' in held) return held.answer;
     if (!reason.success) return misfitError(under('reason', reason.error.issues));
     this.#release(held.loop);
     const { id } = this.#settle(held.record, 'failed', { reason: reason.data as string });
@@ -529,6 +562,7 @@ export class Assignments {
       loop.held = undefined;
       loop.displaced = undefined;
       loop.lapsed = false;
+      this.#endHold(held);
       this.#endGrace(loop);
       this.#watchSilence(loop);
       this.#moved.add(loop);
@@ -541,6 +575,7 @@ export class Assignments {
     for (const loop of this.#loops.values()) {
       clearTimeout(loop.grace);
       clearTimeout(loop.silence);
+      this.#endHold(loop.held);
       loop.waiting = undefined;
       loop.standing = undefined;
     }
@@ -568,6 +603,7 @@ export class Assignments {
     const { held } = older;
     older.held = undefined;
     older.lapsed = false;
+    this.#endHold(held);
     this.#endGrace(older);
     if (!answered && !told) {
       const ended = held && {
@@ -579,48 +615,68 @@ export class Assignments {
     if (held?.told === 'taken') this.#settle(held.record, 'lost');
   }
 
-  /** What an agent holds goes to its new connection, as it stands: open, or ended and not told yet. */
+  /**
+   * What an agent holds goes to its new connection, as it stands: open, or
+   * ended and not told yet, the time before it is given again running on.
+   */
   #passHeld(older: Loop, newer: Loop): void {
     const { held } = older;
     if (held === undefined) return;
     older.held = undefined;
-    const record = deepFrozen({ ...held.record, connection: newer.connection });
-    newer.held = { ...held, record };
+    held.record = deepFrozen({ ...held.record, connection: newer.connection });
+    newer.held = held;
     newer.lapsed = older.lapsed;
-    if (held.told === 'taken') this.#open.set(record.id, newer);
+    if (held.told === 'taken') this.#open.set(held.record.id, newer);
     newer.silentSince = older.silentSince;
     this.#watchSilence(newer);
   }
 
-  /** The assignment a result or a failure may end, with its loop; or the refusal of that call. */
+  /** The assignment a result or a failure may end, with its loop; or what that call is answered with instead. */
   #endable(
     call: EndingCall,
-  ): (Holding & { readonly loop: Loop }) | { readonly refusal: ToolResult } {
+  ): (Holding & { readonly loop: Loop }) | { readonly answer: ToolResult } {
     const { connection, given, assignment } = call;
     const loop = this.#loops.get(connection);
     const held = loop?.held;
+    const ended = typeof given === 'string' ? this.#endedBy(connection, given) : undefined;
+    if (ended !== undefined) {
+      const text = LOOP_ANSWER.alreadyEnded(given as string, ended, held && named(held));
+      return { answer: textResult(text) };
+    }
     if (loop === undefined || held === undefined) {
       // An id that reads is answered by name; anything else has nothing to name.
       const text =
         typeof given === 'string' ? LOOP_ANSWER.notYours(given, undefined) : LOOP_ANSWER.holdNone;
-      return { refusal: toolError(text) };
+      return { answer: toolError(text) };
     }
     if (!assignment.success) {
-      return { refusal: misfitError(under('assignment', assignment.error.issues)) };
+      return { answer: misfitError(under('assignment', assignment.error.issues)) };
     }
     if (assignment.data !== held.record.id) {
       return {
-        refusal: toolError(LOOP_ANSWER.notYours(assignment.data as string, named(held))),
+        answer: toolError(LOOP_ANSWER.notYours(assignment.data as string, named(held))),
       };
     }
-    return { record: held.record, told: held.told, loop };
+    return { ...held, loop };
+  }
+
+  /**
+   * How a connection itself ended an assignment it names again: across a
+   * network the answer to the first may have been lost, and "no longer
+   * yours" would read as a refusal of the work.
+   */
+  #endedBy(connection: string, id: string): 'done' | 'failed' | undefined {
+    const settled = this.#options.givingAgain && this.#settled.of(id);
+    if (settled?.connection !== connection) return undefined;
+    return settled.state === 'done' || settled.state === 'failed' ? settled.state : undefined;
   }
 
   /** Hands an assignment to a connection in the loop: to its waiting call, else into its line while it has room. */
   #hand(loop: Loop, message: string, input: unknown): AssignOutcome {
     const { lineLimit } = this.#options.limits;
     // The one being delivered to the call that waits is not behind any work.
-    const room = lineLimit + (loop.waiting === undefined ? 0 : 1);
+    const delivers = loop.waiting !== undefined && loop.held === undefined;
+    const room = lineLimit + (delivers ? 1 : 0);
     if (loop.line.length >= room) {
       return { refused: 'line-full', limit: lineLimit };
     }
@@ -633,15 +689,14 @@ export class Assignments {
       since: this.#now(),
     } as const;
     this.#open.set(handed.id, loop);
-    if (loop.waiting === undefined || this.#options.held.remote) {
+    if (loop.waiting === undefined || this.#options.givingAgain !== undefined) {
       const queued: ChannelAssignment = deepFrozen({ ...handed, place: loop.line.length + 1 });
       loop.line.push(queued);
       this.#options.told.assignmentQueued(queued);
       // Asked once `assign` resolved: whoever handed it learns that it is in line before what came of it.
       queueMicrotask(() => {
-        if (loop.waiting !== undefined && loop.line[0]?.id === queued.id) {
-          this.#deliver(loop, loop.waiting, loop.waiting.call.ask());
-        }
+        const { waiting } = loop;
+        if (waiting !== undefined && loop.line[0]?.id === queued.id) this.#goOn(loop, waiting);
       });
       return { assignment: queued };
     }
@@ -658,6 +713,81 @@ export class Assignments {
   }
 
   /**
+   * Goes on with what a waiting call is open for: the assignment its
+   * connection holds, to be given again once its time is over; else the head
+   * of the line, to be delivered; else nothing yet.
+   *
+   * @param standing - How the call stands, when that was asked already; else
+   * it is asked now, if there is anything to write.
+   */
+  #goOn(loop: Loop, waiting: Waiting, standing?: Promise<Standing>): void {
+    const { held, line } = loop;
+    if (held === undefined) {
+      if (line.length > 0) this.#deliver(loop, waiting, standing ?? waiting.call.ask());
+    } else if (held.hold === undefined) this.#beginHold(held);
+    else if (held.hold.over) {
+      this.#giveAgain(loop, waiting, held, standing ?? waiting.call.ask());
+    }
+  }
+
+  /**
+   * Begins the time before an assignment is given again: short the first
+   * time, for a result sent beside the call may be on its way; long each
+   * later one, for each giving costs the agent a turn.
+   */
+  #beginHold(held: Holding): void {
+    const { firstMs, laterMs } = this.#options.givingAgain ?? { firstMs: 0, laterMs: 0 };
+    const hold = {
+      over: false,
+      timer: setTimeout(
+        () => {
+          hold.over = true;
+          // Its connection by now: the place may have passed to the agent's new one.
+          const loop = this.#open.get(held.record.id);
+          if (loop?.held === held && loop.waiting !== undefined) this.#goOn(loop, loop.waiting);
+        },
+        held.given === 0 ? firstMs : laterMs,
+      ),
+    };
+    held.hold = hold;
+  }
+
+  #endHold(held: Holding | undefined): void {
+    if (held === undefined) return;
+    clearTimeout(held.hold?.timer);
+    held.hold = undefined;
+  }
+
+  /** Gives the assignment a connection holds to its waiting call again, once that call is known to be heard. */
+  #giveAgain(loop: Loop, waiting: Waiting, held: Holding, standing: Promise<Standing>): void {
+    void standing.then(({ is }) => {
+      if (is !== 'there' || loop.waiting !== waiting || loop.held !== held) return;
+      this.step(() => {
+        if (waiting.call.gone) return this.#letGo(loop);
+        this.#endHold(held);
+        held.given += 1;
+        this.#answer(loop, waiting, handedOver(held.record, LOOP_ANSWER.givenAgain));
+      });
+    });
+  }
+
+  /** Answers a loop's waiting call: the one that stood by for it is not needed. */
+  #answer(loop: Loop, waiting: Waiting, result: ToolResult): void {
+    loop.waiting = undefined;
+    waiting.call.answer(result);
+    this.#refuseStanding(loop);
+  }
+
+  /** Answers the waiting call of an agent whose assignment ended, when it has one open; tells whether it was heard. */
+  #answerWaiting(loop: Loop, text: string): boolean {
+    const { waiting } = loop;
+    if (waiting === undefined) return false;
+    const heard = !waiting.call.gone;
+    this.#answer(loop, waiting, toolError(text));
+    return heard;
+  }
+
+  /**
    * Gives a waiting call the head of the line once it is known how the call
    * stands: at once when its agent is there, at a later round when nobody
    * could tell. The head is one that came before the question was asked: a
@@ -671,7 +801,7 @@ export class Assignments {
         if (loop.waiting !== waiting) return;
         const [head] = loop.line;
         if (head === undefined) return;
-        if (!asked.has(head.id)) return this.#deliver(loop, waiting, waiting.call.ask());
+        if (!asked.has(head.id)) return this.#goOn(loop, waiting);
         if (waiting.call.gone) return this.#letGo(loop);
         loop.line.shift();
         this.#handOver(loop, waiting, head);
@@ -698,7 +828,7 @@ export class Assignments {
         round: (standing) => {
           if (loop.waiting !== waiting) return;
           if (loop.standing !== undefined) this.#standBy(loop, waiting, loop.standing);
-          if (loop.line.length > 0) this.#deliver(loop, waiting, standing);
+          this.#goOn(loop, waiting, standing);
         },
         missed: () => {
           if (loop.waiting !== waiting || loop.standing === undefined) return;
@@ -712,7 +842,7 @@ export class Assignments {
 
   /** A waiting call beside the one open: refused, or, across a network, standing by for it. */
   #second(loop: Loop, first: Waiting, call: WaitingCall): ToolResult | undefined {
-    if (!this.#options.held.remote) return toolError(LOOP_ANSWER.alreadyWaiting);
+    if (this.#options.givingAgain === undefined) return toolError(LOOP_ANSWER.alreadyWaiting);
     if (loop.standing !== undefined) return toolError(LOOP_ANSWER.alreadyWaitingAcross);
     const second = this.#holdOpen(loop, call);
     loop.standing = second;
@@ -783,7 +913,7 @@ export class Assignments {
       state: 'taken',
       takenAt: this.#now(),
     });
-    loop.held = { record: taken, told: 'taken' };
+    loop.held = { record: taken, told: 'taken', given: 0 };
     this.#options.told.assignmentTaken(taken);
     this.#heard(loop);
     return taken;
@@ -796,7 +926,7 @@ export class Assignments {
     outcome: { readonly output?: unknown; readonly reason?: string } = {},
   ): ChannelAssignment {
     this.#open.delete(record.id);
-    this.#settled.remember(record.id, state);
+    this.#settled.remember(record.id, { state, connection: record.connection });
     const settled: ChannelAssignment = deepFrozen({
       ...unplaced(record),
       state,
@@ -807,11 +937,21 @@ export class Assignments {
     return settled;
   }
 
-  /** A call of the agent's ended what its connection held: it holds nothing, and the grace begins. */
+  /**
+   * A call of the agent's ended what its connection held: it holds nothing,
+   * and the grace begins; or, when a waiting call of its is open, that call
+   * now waits for work as any other.
+   */
   #release(loop: Loop): void {
+    this.#endHold(loop.held);
     loop.held = undefined;
     this.#watchSilence(loop);
     this.#endGrace(loop);
+    if (loop.waiting !== undefined) {
+      this.#moved.add(loop);
+      this.#goOn(loop, loop.waiting);
+      return;
+    }
     const grace = setTimeout(() => {
       // Only the grace it was set as, and only while nothing took its place.
       if (loop.grace !== grace || loop.held !== undefined || loop.waiting !== undefined) return;
@@ -839,9 +979,13 @@ export class Assignments {
     loop.waiting = standing;
     loop.standing = undefined;
     this.#moved.add(loop);
-    if (standing === undefined) return;
+    if (standing === undefined) {
+      // A time that ended with nothing given does not count.
+      this.#endHold(loop.held);
+      return;
+    }
     this.#serve(loop.connection, standing.ref);
-    if (loop.line.length > 0) this.#deliver(loop, standing, standing.call.ask());
+    this.#goOn(loop, standing);
   }
 
   /** The connection was heard from: its silence is counted from now. */
@@ -892,7 +1036,11 @@ export class Assignments {
     this.#moved.add(loop);
     if (held.told !== 'taken') return;
     held.told = 'lost';
+    this.#endHold(held);
     this.#settle(held.record, 'lost');
+    // A call waiting for it to be given again is the one that tells the agent.
+    if (loop.held !== held) return;
+    if (this.#answerWaiting(loop, LOOP_ANSWER.lost(held.record.id))) loop.held = undefined;
   }
 
   /**
@@ -937,8 +1085,9 @@ export class Assignments {
   }
 
   #stateOf(loop: Loop): ChannelPresence['state'] {
-    if (loop.waiting !== undefined) return 'waiting';
+    // Across a network a waiting call may be open beside an assignment held.
     if (loop.held !== undefined) return loop.lapsed ? 'absent' : 'working';
+    if (loop.waiting !== undefined) return 'waiting';
     return loop.grace === undefined ? 'absent' : 'working';
   }
 
@@ -970,9 +1119,9 @@ function named(held: Holding): { id: string; kind: string } {
   return { id: held.record.id, kind: held.record.message };
 }
 
-/** An assignment as its agent is sent it: one text, JSON. */
-function handedOver({ id, message, input }: ChannelAssignment): ToolResult {
-  return textResult(JSON.stringify({ id, kind: message, input }));
+/** An assignment as its agent is sent it: one text, JSON, a note in it when it is given again. */
+function handedOver({ id, message, input }: ChannelAssignment, note?: string): ToolResult {
+  return textResult(JSON.stringify({ id, kind: message, input, note }));
 }
 
 /** Why JSON cannot write a value, as an issue of the whole value; nothing when it can. */

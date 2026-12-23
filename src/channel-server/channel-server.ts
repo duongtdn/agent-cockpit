@@ -86,7 +86,9 @@ export interface ChannelCallOrigin {
 
 /** What a runtime whose agents are across a network is given. */
 export interface RemoteOptions extends AskingTimes {
+  /** How long a waiting call is held before the assignment its connection holds is given again: the first time. */
   readonly giveAgainFirstMs: number;
+  /** The same, each later time. */
   readonly giveAgainMs: number;
   readonly instructions: string;
 }
@@ -149,8 +151,11 @@ export interface ChannelServerOptions {
    * is asked, by a ping on the call's stream, whether it is there, and has
    * `pingWithinMs` to answer; and the caller whether its token still stands.
    * A call whose agent does not answer is over; the connection of a token
-   * that no longer stands is closed. Without it a call lives as long as its
-   * stream.
+   * that no longer stands is closed. An assignment, and an answer, is
+   * written once both said yes; the assignment a connection holds is given
+   * to it again at its waiting calls, since the call that brought it may
+   * have been lost. Without it a call lives as long as its stream, and is
+   * written to at once.
    */
   readonly remote?: RemoteOptions | undefined;
   /**
@@ -329,6 +334,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     channel,
     clock,
     limits: { ...ASSIGNMENT_LIMITS, ...definedOf(options.assignments) },
+    givingAgain: remote && { firstMs: remote.giveAgainFirstMs, laterMs: remote.giveAgainMs },
     held,
     requests,
     told: sinks,
@@ -743,7 +749,7 @@ class Endpoint {
   #answerTo(call: ToolCall, stream: EventStream, checked: CheckedCall): ToolResult | undefined {
     const { assignments } = this.#context;
     const { connection, caller, rpcId, meta } = call;
-    const news = assignments.called(connection);
+    const news = assignments.called(connection, checked.tool === 'next');
     if (news !== undefined) {
       // A message's call is told as a refusal that says what ended: its input was never judged.
       if (checked.tool === 'message') this.#tellRefusal(call, checked.message, [], news.ended);
