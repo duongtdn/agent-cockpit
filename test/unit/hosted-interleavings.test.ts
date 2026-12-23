@@ -226,9 +226,13 @@ interface Sent {
   revoked: Moment | undefined;
 }
 
-/** Whether a request was refused, and its connection is still there to read it. */
-const isRefusalOpen = ({ status, ended, destroyed }: HostedExchange): boolean =>
-  status !== undefined && status !== 200 && !ended && !destroyed;
+/**
+ * Whether a request's body was given up on, and its connection is still there
+ * to read so: a 408, or the 503 of one that might have brought a cancellation.
+ * Any other refusal is over as it is given.
+ */
+const isGivenUpOn = ({ status, ended, destroyed }: HostedExchange): boolean =>
+  (status === 408 || status === UNJUDGED_STATUS) && !ended && !destroyed;
 
 /** A ping written on a call's stream, and the answers that reached the server. */
 interface Pinged {
@@ -1494,7 +1498,7 @@ class World {
         sent.judged?.outcome !== undefined &&
         (checked.has(sent) ||
           (!sent.released && sent.exchange.status === undefined) ||
-          (sent.bodyHeld && isRefusalOpen(sent.exchange))),
+          (sent.bodyHeld && isGivenUpOn(sent.exchange))),
     ).length;
   }
 

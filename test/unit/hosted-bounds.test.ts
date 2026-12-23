@@ -15,6 +15,7 @@ import {
   pass,
   pingsOn,
   settle,
+  UNJUDGED_STATUS,
   useHostedWorlds,
 } from '../support/hosted-world.ts';
 
@@ -151,6 +152,28 @@ describe('the requests of a user being received', () => {
     await pass(1);
 
     expect((await agent.send(PING)).status).toBe(200);
+  });
+
+  it('count so too when their token could not be judged and they might have cancelled a call; else not at all', async () => {
+    const world = hostedWorld({ limits: { callsPerUser: 1 } });
+    const agent = await world.connected('ann', 'k1');
+    const other = await world.connected('ann', 'k2', world.token('ann'));
+    const statusOfAnother = async () => (await other.send(PING)).status;
+    world.lookups(agent.token, failing());
+    expect((await agent.send(PING, { bodyHeld: true })).status).toBe(UNJUDGED_STATUS);
+    expect(await statusOfAnother()).toBe(200);
+
+    world.lookups(agent.token, () => 'ann');
+    await agent.ask();
+    world.lookups(agent.token, failing());
+    const sent = await agent.send(PING, { bodyHeld: true });
+    await pass(HOSTED.bodyMs);
+    expect(sent.status).toBe(UNJUDGED_STATUS);
+    await pass(HOSTED.refusedBodyMs - 1);
+    expect(await statusOfAnother()).toBe(403);
+    await pass(1);
+
+    expect(await statusOfAnother()).toBe(200);
   });
 
   it('are counted apart from the calls held: the answer to a ping is heard with 32 of them', async () => {
