@@ -32,7 +32,8 @@ describe('package.json', () => {
     expect(manifest.files).toEqual(['dist', 'LICENSE', 'README.md', 'CHANGELOG.md']);
   });
 
-  it('has the six entries, and no other', () => {
+  it('has the seven entries, and no other', () => {
+    expect(Object.keys(ENTRY_FOLDERS)).toHaveLength(7);
     expect(Object.keys(manifest.exports)).toEqual(Object.keys(ENTRY_FOLDERS));
   });
 

@@ -8,6 +8,14 @@ may break.
 
 ### Added
 
+- `@duongtdn/agent-cockpit/hosted`, a new entry: the channel alone, for an
+  app's own site whose users each run their agent on their own machine and
+  connect it over the network. `createHostedCockpit({ name, channel,
+  authenticate, assignments, limits })` serves the agents at `handleAgent`,
+  by the user a bearer token is of and the key its address names; its
+  `channel` has the members of `cockpit.channel` over `{ user, key }`, and
+  `revoke(user)` ends a user's agents. See
+  [Hosted cockpit](docs/api.md#hosted-cockpit).
 - Assignments: work the app hands an agent through the channel, and whose
   result the agent returns. `assignment({ description, input, output })`
   declares one beside the notices and the requests

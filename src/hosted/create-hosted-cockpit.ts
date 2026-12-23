@@ -1,0 +1,263 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createAssignmentFollowing } from '../channel-server/assignment-following.js';
+import {
+  assignedOf,
+  cancelledOf,
+  createChannelFollowing,
+} from '../channel-server/channel-following.js';
+import type { ConnectionPlace } from '../channel-server/connection-place.js';
+import { createFailureReport } from '../channel-server/failures.js';
+import { type ChannelServer, createChannelServer } from '../channel-server/index.js';
+import { PACKAGE_VERSION } from '../channel-server/package-version.js';
+import { createTellings } from '../channel-server/tellings.js';
+import { callRefOf } from '../shared/call-ref.js';
+import type {
+  CancelResult,
+  ChannelAssignment,
+  ChannelCall,
+  ChannelPresence,
+  ChannelRequest,
+  ChannelSettled,
+  NoServerChannelMembers,
+  ServerChannelMembers,
+} from '../shared/channel.js';
+import {
+  type ChannelShape,
+  checkAssignmentName,
+  checkMessageName,
+} from '../shared/channel-shape.js';
+import type { CockpitError } from '../shared/cockpit-error.js';
+import { deepFrozen } from '../shared/deep-frozen.js';
+import { Admission } from './admission.js';
+import { checkHostedOptions, type HostedCockpitOptions } from './hosted-options.js';
+import { checkTarget, type HostedTarget, isUserId, Places } from './places.js';
+
+/** What every record of a hosted channel carries beside its own fields. */
+export interface HostedPlace {
+  /** The user and the key whose agent it is of, as `assign` takes them. */
+  readonly target: HostedTarget;
+}
+
+/** The channel's members as a declaration types them, over a user and a key. */
+export type HostedChannelMembersOf<C> = C extends ChannelShape
+  ? ServerChannelMembers<C, HostedTarget, HostedPlace>
+  : NoServerChannelMembers<HostedTarget, HostedPlace>;
+
+/** What a revocation did. */
+export interface RevokeResult {
+  /** `revoked`: an agent of the user's was connected, and is no more; `nothing-to-revoke`: none was. */
+  readonly action: 'revoked' | 'nothing-to-revoke';
+}
+
+/** What a hosted cockpit has whatever its declaration. */
+interface HostedCore {
+  /**
+   * Serves one HTTP request of an agent's MCP client, mounted: the app gives
+   * it the requests under a path of its own, that path removed from
+   * `request.url`, so that `/<key>` is left. Every request carries
+   * `Authorization: Bearer <token>`; one with an `Origin`, a browser's, is
+   * refused. A function that needs no `this`.
+   */
+  handleAgent(request: IncomingMessage, response: ServerResponse): void;
+  /**
+   * Ends a user's agents: every call of theirs held open, their work
+   * settled `lost`, their requests `cancelled`, each told before the
+   * promise is fulfilled; and forgets what they settled. The app forgets
+   * the token first: this is no ban, and a token `authenticate` still knows
+   * is served again.
+   *
+   * @param user - The user's id, as `authenticate` gives it.
+   * @returns Whether an agent of theirs was connected.
+   * @throws `TypeError` for what is no user's id.
+   */
+  revoke(user: string): Promise<RevokeResult>;
+  /**
+   * Tells the app of what failed while an agent was served: each an
+   * `internal-failure`, `where` `'authenticate'` for the app's own function,
+   * `'agent-endpoint'` for the rest, its `cause` what was thrown. While the
+   * app has no handler, they go to `console.error`.
+   *
+   * @param event - `'error'`.
+   * @param handler - Receives each failure.
+   * @returns A function that removes the handler.
+   * @throws `TypeError` for an event the cockpit does not have.
+   */
+  on(event: 'error', handler: (error: CockpitError<'internal-failure'>) => void): () => void;
+  /**
+   * Closes the cockpit: every call held open ends, nobody is told, every
+   * later request is answered 503, and `assign`, `respond` and `cancel`
+   * reject with an error with no code. Closing it again does nothing.
+   */
+  close(): Promise<void>;
+}
+
+/**
+ * A hosted cockpit: the channel alone, for agents the app's users run on
+ * their own machines. All it knows is in the memory of one process.
+ */
+export type HostedCockpit<C extends ChannelShape | undefined = ChannelShape | undefined> =
+  HostedCore & {
+    /** The channel's members, those of a cockpit of sessions, over `{ user, key }`. */
+    readonly channel: HostedChannelMembersOf<C>;
+  };
+
+/** The largest body of a request may take so long to come whole. */
+const BODY_WITHIN_MS = 30_000;
+
+/** How the calls of an agent across a network are held: how often it is asked about, and when its work is given again. */
+const REMOTE = {
+  askEveryMs: 40_000,
+  pingWithinMs: 30_000,
+  giveAgainFirstMs: 2_000,
+  giveAgainMs: 90_000,
+} as const;
+
+/** What the server's instructions add for an agent whose connection may be lost. */
+const INSTRUCTIONS = [
+  'If next_assignment ends with an error that says it never answered, timed out, lost its connection or is not connected, nothing is wrong with your work: the network dropped or this machine slept. Call it again, up to five times in a row. Between two attempts wait about 30 seconds if you can do so without asking the person anything; if you cannot, call again at once. If the fifth fails too, stop, tell the person that the connection is down, and wait for them.',
+  'If a return_... or fail_assignment ends that way, send it again exactly as it was, by the same rule: if the first one arrived, you are told so and nothing is taken twice. If you are told that the assignment is no longer yours, it is settled: do not send it again, call next_assignment.',
+].join('\n');
+
+/** A connection no agent has: what a place with no agent is handed to, which finds nobody. */
+const NO_CONNECTION = '';
+
+/**
+ * Creates a hosted cockpit: the endpoint the agents of an app's users call
+ * over the network, and the app's side of the channel.
+ *
+ * @param options - See {@link HostedCockpitOptions}.
+ * @returns The cockpit. It listens to nothing by itself: the app mounts `handleAgent`.
+ * @throws `CockpitError` `invalid-options` with every issue found.
+ */
+export function createHostedCockpit<const C extends ChannelShape>(
+  options: HostedCockpitOptions<C>,
+): HostedCockpit<C> {
+  const checked = checkHostedOptions(options);
+  const declaration = checked.channel;
+  const failures = createFailureReport();
+  const places = new Places({
+    presence: (connection) => runtime.presence(connection),
+    closeConnection: (connection) => runtime.closeConnection(connection),
+  });
+  const admission = new Admission({
+    authenticate: checked.authenticate,
+    reportFailure: (cause) => failures.report('authenticate', cause),
+    sessionOf: (target, id) => places.find(target, id),
+    begin: (target) => places.begin(target),
+    end: (session) => places.end(session),
+  });
+
+  const placeOf = (connection: string): ConnectionPlace | undefined => {
+    const target = places.of(connection)?.target;
+    return target && { target };
+  };
+  const ownerOf = (connection: string): string => places.of(connection)?.target.user ?? '';
+  // One order for all the channel tells, the assignments and the presence among it.
+  const tellings = createTellings();
+  const calls = createChannelFollowing({
+    placeOf,
+    ownerOf,
+    pending: () => runtime.pending(),
+    tellings,
+  });
+  const work = createAssignmentFollowing({
+    placeOf,
+    ownerOf,
+    open: () => runtime.assignments(),
+    tellings,
+  });
+  const runtime: ChannelServer = createChannelServer({
+    declaration,
+    serverInfo: { name: checked.name, version: PACKAGE_VERSION },
+    authenticate: (token, request) => admission.authenticate(token, request),
+    sinks: { ...calls.sinks, ...work.sinks, callRefused: () => {}, loopCalled: () => {} },
+    reportFailure: (cause, where) => failures.report(where ?? 'agent-endpoint', cause),
+    assignments: checked.loopLimits,
+    body: { maxBytes: checked.callBytes, withinMs: BODY_WITHIN_MS },
+    remote: { ...REMOTE, instructions: INSTRUCTIONS },
+    ownerOf,
+    callRefOf,
+  });
+
+  const members = {
+    on(message: string, handler: (call: ChannelCall) => void): () => void {
+      checkMessageName(declaration, message, false);
+      return calls.on(message, handler);
+    },
+    follow(
+      message: string,
+      handler: (request: ChannelRequest) => void,
+      settled?: (settled: ChannelSettled) => void,
+    ): () => void {
+      checkMessageName(declaration, message, true);
+      return calls.follow(message, handler, settled);
+    },
+    respond: (id: string, output: unknown): Promise<void> => runtime.respond(id, output),
+    async assign(
+      target: HostedTarget,
+      message: string,
+      input: unknown,
+    ): Promise<ChannelAssignment> {
+      checkTarget(target);
+      checkAssignmentName(declaration, message);
+      const { user, key } = target;
+      const connectionNow = (): string => places.holderOf(target)?.connection ?? NO_CONNECTION;
+      for (;;) {
+        const connection = connectionNow();
+        const outcome = await runtime.assign(connection, message, input);
+        // The place changed hands while the input was checked: it is for whoever has it now.
+        const left = 'refused' in outcome && outcome.refused === 'no-agent';
+        if (left && connectionNow() !== connection) continue;
+        return work.publicAssignment(assignedOf(outcome, { user, key }, message));
+      }
+    },
+    cancel: async (id: string): Promise<CancelResult> => cancelledOf(runtime.cancel(id), id),
+    presence(target: HostedTarget): ChannelPresence {
+      checkTarget(target);
+      const connection = places.holderOf(target)?.connection;
+      if (connection !== undefined) return work.publicPresence(runtime.presence(connection));
+      const { user, key } = target;
+      return deepFrozen({
+        state: 'absent',
+        since: new Date().toISOString(),
+        target: { user, key },
+      });
+    },
+    followAssignments(
+      message: string,
+      handler: (assignment: ChannelAssignment) => void,
+    ): () => void {
+      checkAssignmentName(declaration, message);
+      return work.followAssignments(message, handler);
+    },
+    followPresence: (handler: (presence: ChannelPresence) => void): (() => void) =>
+      work.followPresence(handler),
+  };
+
+  return {
+    handleAgent(request, response) {
+      void admission.serve(request, () => runtime.handle(request, response));
+    },
+    async revoke(user) {
+      if (!isUserId(user)) {
+        throw new TypeError("Expected a user's id, a text of 1 to 256 characters.");
+      }
+      const known = places.endAllOf(user);
+      for (const each of [runtime, calls, work]) each.forget(user);
+      return { action: known ? 'revoked' : 'nothing-to-revoke' };
+    },
+    on(event, handler) {
+      if (event !== 'error') {
+        throw new TypeError(`The cockpit has no event ${JSON.stringify(event)}.`);
+      }
+      return failures.on(handler);
+    },
+    async close() {
+      runtime.close();
+      admission.close();
+      places.clear();
+    },
+    // By name and value, as the runtime takes them: the declaration types them for the app.
+    channel: members as unknown as HostedChannelMembersOf<C>,
+  };
+}

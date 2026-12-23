@@ -1,4 +1,4 @@
-import { AskedCall, type AskingTimes, type Standing } from './asked-call.js';
+import { AskedCall, type AskedCallOptions, type AskingTimes, type Standing } from './asked-call.js';
 import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { type JsonRpcId, rpcProgress, rpcResult } from './json-rpc.js';
@@ -54,7 +54,7 @@ export interface RemoteHolding extends AskingTimes {
   /** Closes the connection of a call whose token is no longer its user's. */
   readonly closeConnection: (connection: string) => void;
   /** Told what the app's own function threw, asked about a token. */
-  readonly reportFailure: (cause: unknown) => void;
+  readonly reportFailure: AskedCallOptions['reportFailure'];
 }
 
 /** A call held open, as its owner uses it. */
@@ -88,6 +88,8 @@ interface Held {
   readonly timer: ReturnType<typeof setInterval> | undefined;
   readonly released: () => void;
   readonly missed: (() => void) | undefined;
+  /** Its caller, told that it is held no more. */
+  readonly ended: (() => void) | undefined;
   /** Across a network: how it is asked about. */
   asked?: AskedCall;
   /** When its stream was last written to. */
@@ -304,6 +306,7 @@ export class HeldCalls {
       timer,
       released,
       missed,
+      ended: caller?.held?.(),
       writtenAt: this.#now(),
     };
     this.#held.add(held);
@@ -382,6 +385,7 @@ export class HeldCalls {
       clearInterval(held.timer);
       held.stream.end();
       held.asked?.end();
+      held.ended?.();
     }
     this.#held.clear();
     this.#answering.clear();
@@ -475,6 +479,7 @@ export class HeldCalls {
     if (!this.#held.delete(held)) return false;
     clearInterval(held.timer);
     held.asked?.end();
+    held.ended?.();
     return true;
   }
 }

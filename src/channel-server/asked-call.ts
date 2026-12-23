@@ -30,7 +30,7 @@ export interface AskedCallOptions extends AskingTimes {
   /** The token is no longer its user's: the connection is to be closed. */
   readonly refused: () => void;
   /** Told what the app's function threw. */
-  readonly reportFailure: (cause: unknown) => void;
+  readonly reportFailure: (cause: unknown, where: 'authenticate') => void;
   /** Told of each round, both questions asked. */
   readonly round: (standing: Promise<Standing>) => void;
 }
@@ -137,7 +137,7 @@ export class AskedCall {
     try {
       failed = await this.#options.caller?.unjudgedSince(sentAt);
     } catch (cause) {
-      this.#options.reportFailure(cause);
+      this.#options.reportFailure(cause, 'authenticate');
       failed = { cause };
     }
     if (this.#ping !== ping) return;
@@ -152,7 +152,7 @@ export class AskedCall {
     try {
       stands = await this.#options.caller?.stands();
     } catch (cause) {
-      this.#options.reportFailure(cause);
+      this.#options.reportFailure(cause, 'authenticate');
       return this.#over ? OVER : { is: 'unjudged', cause };
     }
     if (this.#over) return OVER;

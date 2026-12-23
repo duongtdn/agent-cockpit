@@ -28,6 +28,11 @@ export interface ServedCaller {
    * lookup of it under way is waited for, with the request it lets in.
    */
   readonly unjudgedSince: (time: Date) => Promise<{ readonly cause: unknown } | undefined>;
+  /**
+   * Told as a call of this request is held open; gives what is told, once,
+   * as it is held no more, whatever ended it.
+   */
+  readonly held?: () => () => void;
 }
 
 /** A request refused before its body is read (or, from `begin`, before it is served). */

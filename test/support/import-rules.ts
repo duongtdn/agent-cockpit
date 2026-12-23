@@ -44,6 +44,9 @@ export interface FolderRule {
  *   terminal: the core loads it at one place, by `import()`, when the
  *   terminal is on, so that no module of the package needs it to load and
  *   no declaration names it.
+ * - The hosted cockpit is the runtime over an app's own users: it needs
+ *   nothing of a session's, so it never imports the core, and nothing
+ *   imports it.
  * - The channel's runtime stays separable from the core: it needs only the
  *   declaration, the shared code, zod and Node.
  * - The channel declaration and the shared code are imported on both sides,
@@ -70,6 +73,12 @@ export const IMPORT_RULES: Readonly<Record<string, FolderRule>> = {
   'claude-code': {
     folders: ['server', 'shared'],
     packages: [],
+    loadedOnce: [],
+    nodeBuiltins: true,
+  },
+  hosted: {
+    folders: ['channel-server', 'channel', 'shared'],
+    packages: ['zod'],
     loadedOnce: [],
     nodeBuiltins: true,
   },

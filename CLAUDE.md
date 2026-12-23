@@ -15,9 +15,11 @@ src/
                 host (tmux)
   fastify/      `./fastify`: the Fastify adapter, wiring only
   claude-code/  `./claude-code`: the Claude Code driver
+  hosted/       `./hosted`: the channel alone, for an app's own site whose
+                users connect their agents over the network
   channel/      `./channel`: the channel declaration; imports neither side
   channel-server/  the channel's runtime and what an app follows of it: not
-                an entry, imported only by `server/`
+                an entry, imported only by `server/` and `hosted/`
   client/       `./client`: the framework-free browser client
   terminal/     `./terminal`: the mounted terminal (xterm.js)
   shared/       what both sides use: CockpitError, the wire's types
@@ -49,14 +51,16 @@ docs/           guide.md, api.md, security.md, machines.md
 Import rules, checked by a test, as an allow-list: a folder imports only
 what is named here. Folders: `server/` imports `channel-server/`, `channel/`
 and `shared/` (no driver, no adapter); `fastify/` and `claude-code/` import
-`server/` and `shared/`; `channel-server/` imports `channel/` and `shared/`,
-and only `server/` imports it; `channel/` and `client/` import `shared/`;
+`server/` and `shared/`; `hosted/` imports `channel-server/`, `channel/` and
+`shared/`, never `server/`, and nothing imports it; `channel-server/`
+imports `channel/` and `shared/`, and only `server/` and `hosted/` import
+it; `channel/` and `client/` import `shared/`;
 `terminal/` imports `client/` and `shared/`; `shared/` imports nothing.
 Packages: `server/` `ws` and `zod`, and `node-pty` only by one `import()`
 in all of `src/` (`session-host/pty.ts`; no static or type import);
 `fastify/` `fastify`;
-`channel-server/` and `channel/` `zod`; `terminal/` `@xterm/*`;
-`claude-code/`, `client/` and `shared/` none. Node built-ins: `server/`, `fastify/`, `claude-code/` and `channel-server/` only.
+`hosted/`, `channel-server/` and `channel/` `zod`; `terminal/` `@xterm/*`;
+`claude-code/`, `client/` and `shared/` none. Node built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/` and `channel-server/` only.
 
 ## Commands
 

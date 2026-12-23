@@ -10,14 +10,24 @@ const manifestPath = fileURLToPath(new URL('../../package.json', import.meta.url
 
 /** Every import between two source folders that must fail, by importing folder. */
 const FORBIDDEN_FOLDERS: Record<string, readonly string[]> = {
-  server: ['fastify', 'claude-code', 'client', 'terminal'],
-  fastify: ['claude-code', 'channel-server', 'channel', 'client', 'terminal'],
-  'claude-code': ['fastify', 'channel-server', 'channel', 'client', 'terminal'],
-  'channel-server': ['server', 'fastify', 'claude-code', 'client', 'terminal'],
-  channel: ['server', 'fastify', 'claude-code', 'channel-server', 'client', 'terminal'],
-  shared: ['server', 'fastify', 'claude-code', 'channel-server', 'channel', 'client', 'terminal'],
-  client: ['server', 'fastify', 'claude-code', 'channel-server', 'channel', 'terminal'],
-  terminal: ['server', 'fastify', 'claude-code', 'channel-server', 'channel'],
+  server: ['hosted', 'fastify', 'claude-code', 'client', 'terminal'],
+  fastify: ['hosted', 'claude-code', 'channel-server', 'channel', 'client', 'terminal'],
+  'claude-code': ['hosted', 'fastify', 'channel-server', 'channel', 'client', 'terminal'],
+  'channel-server': ['hosted', 'server', 'fastify', 'claude-code', 'client', 'terminal'],
+  channel: ['hosted', 'server', 'fastify', 'claude-code', 'channel-server', 'client', 'terminal'],
+  shared: [
+    'hosted',
+    'server',
+    'fastify',
+    'claude-code',
+    'channel-server',
+    'channel',
+    'client',
+    'terminal',
+  ],
+  client: ['hosted', 'server', 'fastify', 'claude-code', 'channel-server', 'channel', 'terminal'],
+  terminal: ['hosted', 'server', 'fastify', 'claude-code', 'channel-server', 'channel'],
+  hosted: ['server', 'fastify', 'claude-code', 'client', 'terminal'],
 };
 
 let root: string;
@@ -129,6 +139,16 @@ describe('the import rules, on planted files', () => {
       ].join('\n'),
     );
     plant(
+      'hosted/x.ts',
+      [
+        "import { createChannelServer } from '../channel-server/index.js';",
+        "import type { ChannelShape } from '../shared/channel-shape.js';",
+        "import { declare } from '../channel/index.js';",
+        "import { createHmac } from 'node:crypto';",
+        "import { z } from 'zod';",
+      ].join('\n'),
+    );
+    plant(
       'channel-server/x.ts',
       [
         "import { declare } from '../channel/index.js';",
@@ -210,6 +230,8 @@ describe('the import rules, on planted files', () => {
     ['channel-server/x.ts', 'ws', /package ws/],
     ['channel-server/x.ts', 'fastify', /package fastify/],
     ['channel-server/x.ts', '@scope/package/deep.js', /package @scope\/package/],
+    ['hosted/x.ts', 'ws', /package ws/],
+    ['hosted/x.ts', 'node-pty', /package node-pty/],
     ['server/x.ts', 'fastify', /package fastify/],
     ['server/x.ts', '@xterm/xterm', /package @xterm\/xterm/],
     ['server/x.ts', 'express', /package express/],

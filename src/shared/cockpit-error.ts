@@ -221,13 +221,13 @@ export interface CockpitErrorFields {
    * whose agent neither waits for an assignment nor works on one).
    */
   'agent-absent': {
-    /** Whom the assignment was for. */
-    target: { readonly key: string };
+    /** Whom the assignment was for; with its user in a hosted cockpit. */
+    target: { readonly user?: string; readonly key: string };
   };
   /** An assignment was not handed: its target's agent works, and the line behind it is full. */
   'line-full': {
-    /** Whom the assignment was for. */
-    target: { readonly key: string };
+    /** Whom the assignment was for; with its user in a hosted cockpit. */
+    target: { readonly user?: string; readonly key: string };
     /** How many assignments the line holds at most. */
     limit: number;
   };
@@ -280,10 +280,10 @@ export interface CockpitErrorFields {
   'internal-failure': {
     /**
      * Where: the browser-facing handler, the app's `authorize`, or the
-     * agent-facing listener; or the app's `authenticate`, asked again about
-     * an agent's token.
+     * agent-facing listener; in a hosted cockpit, the endpoint its agents
+     * call, or the app's `authenticate`.
      */
-    where: 'handler' | 'authorize' | 'agent-listener' | 'authenticate';
+    where: 'handler' | 'authorize' | 'agent-listener' | 'agent-endpoint' | 'authenticate';
   };
 }
 

@@ -9,6 +9,7 @@
     "src/server",
     "src/fastify",
     "src/claude-code",
+    "src/hosted",
     "src/channel-server",
     "src/channel",
     "src/shared"

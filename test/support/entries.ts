@@ -6,6 +6,7 @@ export const ENTRY_FOLDERS: Readonly<Record<string, string>> = {
   '.': 'server',
   './fastify': 'fastify',
   './claude-code': 'claude-code',
+  './hosted': 'hosted',
   './channel': 'channel',
   './client': 'client',
   './terminal': 'terminal',

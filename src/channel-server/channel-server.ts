@@ -118,9 +118,10 @@ export interface ChannelServerOptions {
   readonly sinks: ChannelSinks;
   /**
    * Told what failed while serving: a sink's throw, `authenticate`'s, an
-   * input check that throws, an unexpected one.
+   * input check that throws, an unexpected one; `where` for `authenticate`
+   * alone, a caller's part of it among it.
    */
-  readonly reportFailure: (cause: unknown) => void;
+  readonly reportFailure: (cause: unknown, where?: 'authenticate') => void;
   /** The time now; the platform's clock by default. */
   readonly clock?: (() => Date) | undefined;
   /** The interval of a request's progress notifications, 15 s by default. */
@@ -189,8 +190,11 @@ export interface ChannelServer {
    * Serves one HTTP request of an agent's MCP client, whatever its path:
    * stateless streamable HTTP, every request carrying `Authorization:
    * Bearer <token>`.
+   *
+   * @returns A promise fulfilled once the request is answered, or its call
+   * held open. It never rejects.
    */
-  handle(request: IncomingMessage, response: ServerResponse): void;
+  handle(request: IncomingMessage, response: ServerResponse): Promise<void>;
   /**
    * Answers an open request.
    *
@@ -479,19 +483,18 @@ class Endpoint {
     this.#context = context;
   }
 
-  handle(request: IncomingMessage, response: ServerResponse): void {
-    if (this.#context.held.closed) {
-      answer(response, 503);
-      return;
-    }
+  async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (this.#context.held.closed) return answer(response, 503);
     const arrival = this.#context.held.accept();
-    this.#serve(request, response, arrival)
-      .catch((cause: unknown) => {
-        this.#context.reportFailure(cause);
-        if (!response.headersSent) answer(response, 500);
-        else response.end();
-      })
-      .finally(() => arrival.answered());
+    try {
+      await this.#serve(request, response, arrival);
+    } catch (cause) {
+      this.#context.reportFailure(cause);
+      if (!response.headersSent) answer(response, 500);
+      else response.end();
+    } finally {
+      arrival.answered();
+    }
   }
 
   async #serve(
@@ -575,7 +578,7 @@ class Endpoint {
     try {
       given = await this.#context.authenticate(token, request);
     } catch (cause) {
-      this.#context.reportFailure(cause);
+      this.#context.reportFailure(cause, 'authenticate');
       return answer(response, 500);
     }
     if (given === undefined) return this.#turnAway(response, 401);

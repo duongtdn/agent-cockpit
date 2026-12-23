@@ -30,6 +30,8 @@ const MESSAGES: Readonly<Record<FailureSite, string>> = {
     "The cockpit's handler failed while serving a browser: it answered 500, or closed the socket.",
   authorize: "The app's authorize threw or rejected: the request was refused.",
   'agent-listener': 'The agent-facing listener failed while serving a hook: it answered 500.',
+  'agent-endpoint':
+    'The channel failed while serving an agent: the call it made was refused, or the record it made did not reach the app.',
   authenticate:
     "The app's authenticate failed for an agent's token: whether it stands is not known.",
 };
