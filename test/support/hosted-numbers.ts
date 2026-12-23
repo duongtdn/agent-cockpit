@@ -25,6 +25,8 @@ export const HOSTED = {
   lookupMs: 10 * SECOND,
   /** How long a body may take to come whole. */
   bodyMs: 30 * SECOND,
+  /** How long the connection of a body refused on its way stands after the answer. */
+  refusedBodyMs: SECOND,
   /** How long a session with nothing open, and a settlement, are kept. */
   keptMs: 24 * HOUR_MS,
   hourMs: HOUR_MS,

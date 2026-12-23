@@ -139,6 +139,20 @@ describe('the requests of a user being received', () => {
     expect((await agent.send(PING)).status).toBe(200);
   });
 
+  it('count until their refusal is over: a body given up on, a second more, while its agent may read why', async () => {
+    const world = hostedWorld();
+    const agent = await world.connected('ann', 'k1');
+    const sent = await arriving(agent, HOSTED.callsPerUser);
+
+    await pass(HOSTED.bodyMs);
+    expect(sent.map(({ status }) => status)).toEqual(sent.map(() => 408));
+    await pass(HOSTED.refusedBodyMs - 1);
+    expect((await agent.send(PING)).status).toBe(403);
+    await pass(1);
+
+    expect((await agent.send(PING)).status).toBe(200);
+  });
+
   it('are counted apart from the calls held: the answer to a ping is heard with 32 of them', async () => {
     const world = hostedWorld();
     const agent = await world.connected('ann', 'k1');

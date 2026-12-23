@@ -226,6 +226,10 @@ interface Sent {
   revoked: Moment | undefined;
 }
 
+/** Whether a request was refused, and its connection is still there to read it. */
+const isRefusalOpen = ({ status, ended, destroyed }: HostedExchange): boolean =>
+  status !== undefined && status !== 200 && !ended && !destroyed;
+
 /** A ping written on a call's stream, and the answers that reached the server. */
 interface Pinged {
   readonly id: string | number;
@@ -1475,7 +1479,8 @@ class World {
    * How many requests of a user's are being received: the app asked about
    * their token, their body not whole or its check held, though its answer
    * was ended meanwhile. One whose token could not be judged is among them
-   * while its body is read: it may cancel.
+   * while its body is read: it may cancel. So is one whose body did not come
+   * in its time, until its refusal is over: its agent has a second to read it.
    */
   #receiving(user: User): number {
     const checked = new Set(
@@ -1487,7 +1492,9 @@ class World {
       (sent) =>
         userOf(sent.token) === user &&
         sent.judged?.outcome !== undefined &&
-        (checked.has(sent) || (!sent.released && sent.exchange.status === undefined)),
+        (checked.has(sent) ||
+          (!sent.released && sent.exchange.status === undefined) ||
+          (sent.bodyHeld && isRefusalOpen(sent.exchange))),
     ).length;
   }
 
