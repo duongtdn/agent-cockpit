@@ -14,12 +14,13 @@ import { createTmuxSessionHost } from '../../../src/server/session-host/tmux-ses
 import { type AgentSession, sessionOf } from '../agent-session.ts';
 import { pinnedAgentBinary } from './binary.ts';
 import {
+  AGENT_MODEL,
   type AgentApi,
   type AgentFolders,
   agentEnvironment,
   onlyTheseVariables,
 } from './environment.ts';
-import { assertStaysLocal } from './guard.ts';
+import { type AgentLaunch, assertStaysLocal, confinementProblem } from './guard.ts';
 import { liveVariableRules, VARIABLE_RULES, type VariableRule } from './launch-rules.ts';
 import { createAgentFolders, tearDownRun } from './run-root.ts';
 
@@ -91,6 +92,11 @@ export interface UsersAgent extends AgentFolders {
    * @throws Error with the guard's reason: nothing is run then.
    */
   start(command: string, options?: UsersStart): Promise<AgentSession>;
+  /**
+   * Tells why the agent, started now by a command, would not be confined as a
+   * session of the cockpit's is; nothing when it would be. Nothing is run.
+   */
+  confinementProblem(command: string): Promise<string | undefined>;
   /** Ends every session, waits until they are gone and removes the root. Safe to call twice. */
   close(): Promise<void>;
 }
@@ -98,8 +104,6 @@ export interface UsersAgent extends AgentFolders {
 const runFile = promisify(execFile);
 
 const TERMINAL_SIZE = { columns: 120, rows: 40 };
-
-const MODEL = 'haiku';
 
 /**
  * The API a command of a live run is told of, in place of the real one and
@@ -146,18 +150,20 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
   let starts = 0;
   let closed: Promise<void> | undefined;
 
-  const judge = (
+  const launchOf = (
     args: readonly string[],
     workFolder: string,
-    { environment, rules }: Surroundings,
-  ): void => {
-    const { root } = folders;
-    assertStaysLocal(
-      { environment, args, workFolder, root, endpoint, plainPort },
-      undefined,
-      rules,
-    );
+    { environment }: Surroundings,
+  ): AgentLaunch => {
+    return { environment, args, workFolder, root: folders.root, endpoint, plainPort };
   };
+  const judge = (args: readonly string[], workFolder: string, given: Surroundings): void =>
+    assertStaysLocal(launchOf(args, workFolder, given), undefined, given.rules);
+  /** The arguments of a session: the command's own, the conversation and the model. */
+  const sessionArguments = async (
+    command: string,
+    conversation: readonly string[],
+  ): Promise<string[]> => [...(await wordsOf(command)), ...conversation, '--model', AGENT_MODEL];
 
   async function keepToken(commands: ClaudeCodeSetup['commands'], token: string): Promise<void> {
     const file = join(folders.home, tokenFileOf(commands));
@@ -214,8 +220,10 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
     },
     async start(command, { resume, endsItselfAfterMs, folder = folders.workFolder } = {}) {
       const id = resume ?? randomUUID();
-      const conversation = [resume === undefined ? '--session-id' : '--resume', id];
-      const args = [...(await wordsOf(command)), ...conversation, '--model', MODEL];
+      const args = await sessionArguments(command, [
+        resume === undefined ? '--session-id' : '--resume',
+        id,
+      ]);
       judge(args, folder, forSessions);
       starts += 1;
       const name = `agent-${starts}`;
@@ -246,6 +254,10 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
         () => undefined,
       );
       return session;
+    },
+    async confinementProblem(command) {
+      const args = await sessionArguments(command, ['--session-id', randomUUID()]);
+      return confinementProblem(launchOf(args, folders.workFolder, forSessions));
     },
     close() {
       closing.abort();

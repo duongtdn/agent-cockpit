@@ -25,6 +25,9 @@ export function programsFolderOf(root: string): string {
   return `${root}/programs`;
 }
 
+/** The model a test's agent is started on: the cheapest that does the job. */
+export const AGENT_MODEL = 'haiku';
+
 /** How the temporary root of a run begins its name, in the machine's temporary folder. */
 export const ROOT_NAME_PREFIX = 'cockpit-real-agent-';
 

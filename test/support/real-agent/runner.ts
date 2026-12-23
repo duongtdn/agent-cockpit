@@ -5,6 +5,7 @@ import { createTmuxSessionHost } from '../../../src/server/session-host/tmux-ses
 import { type AgentSession, sessionOf } from '../agent-session.ts';
 import { pinnedAgentBinary } from './binary.ts';
 import {
+  AGENT_MODEL,
   agentEnvironment,
   onlyTheseVariables,
   type RecipePiece,
@@ -172,7 +173,7 @@ export async function startRealAgentRunner(
         '--permission-mode',
         permissionMode,
         '--model',
-        'haiku',
+        AGENT_MODEL,
         ...more,
         ...(prompt === undefined ? [] : ['--', prompt]),
       ],
