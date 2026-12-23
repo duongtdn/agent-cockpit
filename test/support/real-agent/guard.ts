@@ -8,6 +8,7 @@ import {
   configurationVariablesProblem,
   endpointConfigurationProblem,
   endpointProblem,
+  isWithoutTls,
   mcpCommandProblem,
   serversAtTheEndpoint,
 } from './endpoint-rules.ts';
@@ -51,9 +52,11 @@ export interface AgentLaunch {
   /** The temporary folder the run owns. */
   readonly root: string;
   /**
-   * The origin of the run's own site over TLS, the one address an MCP server
-   * of the agent's may have: `https://127.x.y.z:<port>`. None by default, and
-   * the launch is then judged as one that reaches no server by an address.
+   * The origin of the run's own site, the one address an MCP server of the
+   * agent's may have: `https://127.x.y.z:<port>`, or, for one of this machine's
+   * without TLS and never on the real model, `http://127.0.0.1:<port>`. None by
+   * default, and the launch is then judged as one that reaches no server by an
+   * address.
    */
   readonly endpoint?: string;
   /** The port that site also listens on in plain `http:`, on this machine alone: a launch on the real model has it denied too. */
@@ -100,7 +103,8 @@ const MANAGED_SETTINGS_FOLDERS = ['/etc/claude-code', '/mnt/c/Program Files/Clau
  * three things more, each in one form (`endpoint-rules.ts`): a folder's MCP
  * server at that address, whose token is made up; the certificate that
  * vouches for that address alone (`certificate-rule.ts`); and `claude mcp` in place of a session,
- * for such a server. On the real model it has the lines that confine a
+ * for such a server. An endpoint without TLS has no certificate, and is never
+ * reached on the real model. On the real model a launch at an endpoint has the lines that confine a
  * session of the cockpit's in the user's settings (`confinement-rule.ts`).
  *
  * @param launch - What the agent would be started with.
@@ -131,6 +135,7 @@ export function assertStaysLocal(
     rootProblem(launch.root, machine) ??
     workFolderProblem(launch) ??
     (launch.endpoint === undefined ? undefined : endpointProblem(launch.endpoint)) ??
+    withoutTlsProblem(launch) ??
     environmentProblem(launch.environment, launch.root, variableRulesOf(launch, rules)) ??
     commandLineProblem(launch) ??
     settingsFilesProblem(launch, machine) ??
@@ -189,6 +194,15 @@ export function confinementProblem(
     configurationFiles: configurationFilesOfLaunch(launch, machine),
     servers: serversAtTheEndpoint(ownConfigurationFileOf(launch)),
   });
+}
+
+/** Why a launch at an endpoint without TLS is refused for that alone. */
+function withoutTlsProblem(launch: AgentLaunch): string | undefined {
+  if (launch.endpoint === undefined || !isWithoutTls(launch.endpoint)) return undefined;
+  if (isOnTheRealModel(launch)) return "the real model's agent has no endpoint without TLS";
+  return Object.hasOwn(launch.environment, 'NODE_EXTRA_CA_CERTS')
+    ? 'NODE_EXTRA_CA_CERTS: a certificate has no use at http:'
+    : undefined;
 }
 
 /** Whether the agent would call Anthropic's own API: no rule lets it be told of another but the run's double. */

@@ -27,9 +27,9 @@ import {
 import { liveVariableRules } from '../support/real-agent/launch-rules.ts';
 
 /**
- * What the guard lets the real agent reach over TLS: the run's own site, at
- * the one address a launch names, with an entry, a helper and a certificate
- * of one form each. Every launch here is made up in a temporary folder and
+ * What the guard lets the real agent reach: the run's own site, at the one
+ * address a launch names, with an entry, a helper and a certificate of one
+ * form each; or, with no certificate, one of this machine's without TLS. Every launch here is made up in a temporary folder and
  * judged: none is started.
  *
  * The certificates of `test/fixtures/certificates/` hold no key, and none was
@@ -224,6 +224,7 @@ describe('the endpoint a launch names', () => {
   it.each([
     ['https://127.0.0.2:8443', '127.0.0.2+8443'],
     ['https://127.255.255.254:1', '127.255.255.254+1'],
+    ['http://127.0.0.1:4360', '127.0.0.1+4360'],
   ])('may be %s, a server at it let through', (endpoint, host) => {
     const headersHelper = `cat ~/.config/agent-cockpit/quest@${host}`;
     write(CONFIGURATION, projects({ ...ENTRY, url: `${endpoint}/agent/rust`, headersHelper }));
@@ -232,7 +233,7 @@ describe('the endpoint a launch names', () => {
   });
 
   it.each([
-    ['no TLS', 'http://127.0.0.2:8443'],
+    ['no TLS, but at 127.0.0.1', 'http://127.0.0.2:8443'],
     ['a name of this machine', 'https://localhost:8443'],
     ['a name', 'https://learn.example:8443'],
     ['an address of a network', 'https://10.0.0.1:8443'],
@@ -243,10 +244,85 @@ describe('the endpoint a launch names', () => {
     ['a final slash', 'https://127.0.0.2:8443/'],
     ['a number cut short', 'https://127.1:8443'],
     ['an IPv6 address', 'https://[::1]:8443'],
+    ['no TLS and a name of this machine', 'http://localhost:4360'],
+    ['no TLS and an IPv6 address', 'http://[::1]:4360'],
+    ['no TLS and no port', 'http://127.0.0.1'],
+    ['no TLS and a path', 'http://127.0.0.1:4360/agent'],
+    ['no TLS and a final slash', 'http://127.0.0.1:4360/'],
+    ['no TLS and a number cut short', 'http://127.1:4360'],
   ])('is refused with %s', (_what, endpoint) => {
     expect(naming(endpoint)).toThrow(
-      `the endpoint ${JSON.stringify(endpoint)} is not https:, a loopback address by number and its port`,
+      `the endpoint ${JSON.stringify(endpoint)} is neither https:, a loopback address by number and its port, nor http://127.0.0.1 and its port`,
     );
+  });
+});
+
+describe('an endpoint without TLS', () => {
+  const PLAIN = 'http://127.0.0.1:4360';
+  const PLAIN_TOKEN_FILE = join(TOKEN_FOLDER, 'quest@127.0.0.1+4360');
+  const PLAIN_ENTRY = {
+    ...ENTRY,
+    url: `${PLAIN}/agent/rust`,
+    headersHelper: 'cat ~/.config/agent-cockpit/quest@127.0.0.1+4360',
+  };
+  const PLAIN_LAUNCH = { endpoint: PLAIN, plainPort: undefined } as unknown as AgentLaunch;
+  const checkPlain = (changes: Partial<AgentLaunch> = {}) =>
+    check({ ...PLAIN_LAUNCH, environment: contractVariables, ...changes });
+
+  beforeEach(() => {
+    makeFiles();
+    write(CONFIGURATION, projects(PLAIN_ENTRY));
+    write(PLAIN_TOKEN_FILE, kept('Bearer made-up-one'));
+  });
+
+  it('is refused with a certificate, a good one', () => {
+    expect(checkPlain()).not.toThrow();
+
+    const environment = { ...contractVariables, NODE_EXTRA_CA_CERTS: CERTIFICATE };
+    expect(checkPlain({ environment })).toThrow('a certificate has no use at http:');
+  });
+
+  it('is refused on the real model, whose confinement has every line', () => {
+    // As it would be at an endpoint over TLS, this one denied too.
+    const lines = confinement();
+    const { network } = lines.sandbox;
+    const denied = ['127.0.0.1', ...network.deniedDomains.map((host) => host.replace(/:\d+$/, ''))];
+    network.deniedDomains.push(...new Set(denied.map((host) => `${host}:4360`)));
+    write(USER_SETTINGS, lines);
+    const launch = { ...PLAIN_LAUNCH, plainPort: PLAIN_PORT, environment: liveVariables };
+
+    expect(() => assertStaysLocal(whole(launch), machine, liveVariableRules(TOKEN))).toThrow(
+      "the real model's agent has no endpoint without TLS",
+    );
+  });
+
+  it.each<[string, () => void, string]>([
+    [
+      'an entry at the same address over TLS',
+      () => write(CONFIGURATION, projects({ ...PLAIN_ENTRY, url: 'https://127.0.0.1:4360/a' })),
+      `whose url is not at the endpoint ${PLAIN}`,
+    ],
+    [
+      'a token’s file that is not made up',
+      () => write(PLAIN_TOKEN_FILE, kept('Bearer sk-ant-oat01-a')),
+      `whose token's file ${PLAIN_TOKEN_FILE} holds anything but one header with a made-up token`,
+    ],
+    [
+      'the helper of another name',
+      () =>
+        write(
+          CONFIGURATION,
+          projects({
+            ...PLAIN_ENTRY,
+            headersHelper: PLAIN_ENTRY.headersHelper.replace('quest', 'other'),
+          }),
+        ),
+      `whose headersHelper is not ${JSON.stringify(PLAIN_ENTRY.headersHelper)}`,
+    ],
+  ])('is held to every other rule: %s is refused', (_what, make, why) => {
+    make();
+
+    expect(checkPlain()).toThrow(`the MCP server "quest", ${why}`);
   });
 });
 

@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, expectTypeOf, it, onTestFinished } from 'vitest';
 import { claudeCodeSetup } from '../../src/claude-code/index.ts';
 import { eventually } from '../support/eventually.ts';
 import { PATIENCE } from '../support/patience.ts';
@@ -27,19 +27,28 @@ import { timelineText } from '../support/timeline.ts';
  */
 
 const ENDPOINT = 'https://127.0.0.2:8443';
+/** The run's site over TLS, and one of this machine's without. */
+const OVER_TLS = {
+  endpoint: ENDPOINT,
+  plainPort: 4080,
+  certificate: readFileSync(new URL('../fixtures/certificates/good.pem', import.meta.url), 'utf8'),
+} as const;
+const WITHOUT_TLS = { endpoint: 'http://127.0.0.1:4360' } as const;
+type Site = typeof OVER_TLS | typeof WITHOUT_TLS;
 const SOME_CONVERSATION = '0c9a3d4e-0000-4000-8000-000000000000';
 
 /** The commands the app's page shows. */
-const shownCommands = () =>
-  claudeCodeSetup({ name: 'quest', url: `${ENDPOINT}/agent`, key: 'rust' }).commands;
+const shownCommands = ({ endpoint }: Site) =>
+  claudeCodeSetup({ name: 'quest', url: `${endpoint}/agent`, key: 'rust' }).commands;
 
 /**
- * The program in the agent's place: it notes each run, adds a folder's entry
+ * The program in the agent's place: it notes each run, and the certificate it is told of, adds a folder's entry
  * as the agent's own command does, and else stays until it is ended.
  */
 const PROGRAM = `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+fs.appendFileSync(__filename + '.certificates', (process.env.NODE_EXTRA_CA_CERTS ?? 'none') + '\\n');
 fs.appendFileSync(__filename + '.runs', JSON.stringify(args) + '\\n');
 if (args[0] === 'mcp') {
   if (args[1] === 'add-json') {
@@ -60,38 +69,39 @@ interface Started {
   readonly commands: ReturnType<typeof shownCommands>;
   /** The arguments of each run of the program, in order. */
   runs(): string[][];
+  /** The file of the certificate each run was told of, in order: `none` for none. */
+  certificates(): string[];
 }
 
-async function setUpAgent(options: Partial<UsersAgentOptions> = {}): Promise<Started> {
+async function setUpAgent({
+  site = OVER_TLS,
+  isPrivate = false,
+}: {
+  site?: Site;
+  isPrivate?: boolean;
+} = {}): Promise<Started> {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), 'cockpit-users-agent-test-'));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   const program = join(folder, 'agent');
   writeFileSync(program, PROGRAM, { mode: 0o700 });
   const agent = await usersAgent({
     api: { kind: 'scripted', origin: 'http://127.0.0.1:9' },
-    endpoint: ENDPOINT,
-    plainPort: 4080,
-    certificate: readFileSync(
-      new URL('../fixtures/certificates/good.pem', import.meta.url),
-      'utf8',
-    ),
+    ...site,
     program,
-    ...options,
+    isPrivate,
   });
   onTestFinished(() => agent.close());
-  const commands = shownCommands();
+  const commands = shownCommands(site);
   await agent.setUp(commands, 'made-up-one');
-  const runs = `${program}.runs`;
+  const linesOf = (what: string): string[] => {
+    const file = `${program}.${what}`;
+    return existsSync(file) ? readFileSync(file, 'utf8').trimEnd().split('\n') : [];
+  };
   return {
     agent,
     commands,
-    runs: () =>
-      existsSync(runs)
-        ? readFileSync(runs, 'utf8')
-            .trimEnd()
-            .split('\n')
-            .map((line) => JSON.parse(line) as string[])
-        : [],
+    runs: () => linesOf('runs').map((line) => JSON.parse(line) as string[]),
+    certificates: () => linesOf('certificates'),
   };
 }
 
@@ -151,6 +161,38 @@ describe('an agent started as a user starts it', () => {
     rmSync(servers);
     await agent.run('claude mcp list', { folder: other });
     expect(runs()).toHaveLength(before.length + 1);
+  });
+});
+
+describe('the certificate an agent a user starts is told of', () => {
+  it('is its site’s, and none at a site without TLS, its set-up and its session alike', async () => {
+    const { agent: overTls, commands, certificates } = await setUpAgent();
+    await overTls.start(commands.start);
+    await eventually(() =>
+      expect(certificates()).toEqual([overTls.certificateFile, overTls.certificateFile]),
+    );
+
+    const plain = await setUpAgent({ site: WITHOUT_TLS });
+    await plain.agent.start(plain.commands.start);
+
+    await eventually(() => expect(plain.certificates()).toEqual(['none', 'none']));
+  });
+
+  it('cannot be given, nor a second port, at a site without TLS', () => {
+    const given = {
+      api: { kind: 'scripted', origin: 'http://127.0.0.1:9' },
+      endpoint: 'http://127.0.0.1:4360',
+    } as const;
+    const { certificate, plainPort } = OVER_TLS;
+    expectTypeOf(given).toExtend<UsersAgentOptions>();
+    // @ts-expect-error: nothing there shows a certificate
+    const withACertificate: UsersAgentOptions = { ...given, certificate };
+    // @ts-expect-error: it is the plain port itself
+    const withAPort: UsersAgentOptions = { ...given, plainPort };
+    // @ts-expect-error: a site over TLS has both
+    const withNeither: UsersAgentOptions = { ...given, endpoint: ENDPOINT };
+
+    expect([withACertificate, withAPort, withNeither]).toHaveLength(3);
   });
 });
 

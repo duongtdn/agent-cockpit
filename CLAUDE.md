@@ -335,7 +335,9 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   commands `claudeCodeSetup` gives, with no driver and no `--settings`; its
   folder is not trusted yet, so the agent asks. Its launch names an
   `endpoint`, the run's own site over TLS (`https://127.x.y.z:<port>`, a
-  number, never a name), and only then does the guard let through, each in
+  number, never a name) or, with no certificate and never on the real model, one of
+  this machine's without (`http://127.0.0.1:<port>`, that address alone), and only
+  then does the guard let through, each in
   one form (`endpoint-rules.ts`): in the configuration folder's own
   `.claude.json`, under a project, an `http` server at that origin, whose
   header is the text that is no token and whose helper is `cat` of the token

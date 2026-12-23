@@ -57,7 +57,7 @@ export interface Told {
 /** The site. */
 export interface HostedTlsSite {
   /** Its origin over TLS, `https://127.0.0.2:<port>`. */
-  readonly origin: string;
+  readonly origin: `https://${string}`;
   /** The port the same cockpit is reached at in plain `http:`, on 127.0.0.1. */
   readonly plainPort: number;
   /** Its certificate and that certificate's key, as PEM, made for the run. */
@@ -209,7 +209,7 @@ export async function startHostedTlsSite({
   }
   const { port } = overTls.address() as AddressInfo;
   const { port: plainPort } = plain.address() as AddressInfo;
-  const origin = `https://${address}:${port}`;
+  const origin = `https://${address}:${port}` as const;
   const { commands } = claudeCodeSetup({ name: QUEST, url: `${origin}${MOUNT}`, key: PLACE });
 
   return {

@@ -11,12 +11,14 @@ import {
 /**
  * The rules of a launch that names an endpoint: the run's own site over
  * TLS, which an agent started as a user starts one reaches by an entry, a
- * helper and a certificate (`certificate-rule.ts`) of one form each. Without an endpoint none of
+ * helper and a certificate (`certificate-rule.ts`) of one form each; or one of
+ * this machine's without TLS, by the same entry and helper and no
+ * certificate. Without an endpoint none of
  * them is asked, and the rules of `launch-rules.ts` stand alone.
  */
 
-/** A loopback address by number, and its port. */
-const ENDPOINT = /^https:\/\/127(?:\.\d{1,3}){3}:\d{1,5}$/;
+/** Over TLS, a loopback address by number, and its port; without, 127.0.0.1 alone, and its port. */
+const ENDPOINT = /^(?:https:\/\/127(?:\.\d{1,3}){3}|http:\/\/127\.0\.0\.1):\d{1,5}$/;
 
 /**
  * Tells why a launch may not name an endpoint. A name is refused, as for
@@ -28,7 +30,16 @@ export function endpointProblem(endpoint: string): string | undefined {
   // Its origin is how the agent will read it: no number written another way.
   return ENDPOINT.test(endpoint) && URL.canParse(endpoint) && new URL(endpoint).origin === endpoint
     ? undefined
-    : `the endpoint ${JSON.stringify(endpoint)} is not https:, a loopback address by number and its port`;
+    : `the endpoint ${JSON.stringify(endpoint)} is neither https:, a loopback address by number and its port, nor http://127.0.0.1 and its port`;
+}
+
+/**
+ * Tells whether an endpoint is one without TLS.
+ *
+ * @param endpoint - The endpoint, which passed {@link endpointProblem}.
+ */
+export function isWithoutTls(endpoint: string): boolean {
+  return endpoint.startsWith('http:');
 }
 
 /** What the rules of an entry are asked with. */

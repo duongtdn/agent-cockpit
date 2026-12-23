@@ -24,23 +24,35 @@ import { type AgentLaunch, assertStaysLocal, confinementProblem } from './guard.
 import { liveVariableRules, VARIABLE_RULES, type VariableRule } from './launch-rules.ts';
 import { createAgentFolders, tearDownRun } from './run-root.ts';
 
-/** What an agent a user starts is given. */
-export interface UsersAgentOptions {
-  /** The API it talks to. */
-  readonly api: AgentApi;
-  /** The origin of the run's own site over TLS: see `endpoint` of the guard's `AgentLaunch`. */
-  readonly endpoint: string;
+/** The run's own site over TLS. */
+interface SiteOverTls {
+  /** Its origin: see `endpoint` of the guard's `AgentLaunch`. */
+  readonly endpoint: `https://${string}`;
   /** The port the site also listens on in plain `http:`. */
   readonly plainPort: number;
   /** The site's certificate, as PEM: kept in a file of the run's, which the agent is told of. */
   readonly certificate: string;
+}
+
+/** A site of this machine's without TLS, which has no certificate to show. */
+interface SiteWithoutTls {
+  /** Its origin: see `endpoint` of the guard's `AgentLaunch`. */
+  readonly endpoint: `http://${string}`;
+  readonly plainPort?: never;
+  readonly certificate?: never;
+}
+
+/** What an agent a user starts is given. */
+export type UsersAgentOptions = (SiteOverTls | SiteWithoutTls) & {
+  /** The API it talks to. */
+  readonly api: AgentApi;
   /** The program run as the agent; the binary the suite names by default. */
   readonly program?: string;
   /** Variables beside its recipe, each of which the launch rules must let pass; none by default. */
   readonly variables?: Readonly<Record<string, string>>;
   /** Whether its screens are kept out of a failed test's timeline: see `SessionPlace`. */
   readonly isPrivate?: boolean;
-}
+};
 
 /** Where a run of the program works. */
 export interface UsersFolder {
@@ -63,7 +75,7 @@ export interface UsersStart extends UsersFolder {
  * then, not those of the setup.
  */
 export interface UsersAgent extends AgentFolders {
-  /** The file of the site's certificate, in a folder of its own. */
+  /** The file of the site's certificate, in a folder of its own; none is there for a site without TLS. */
   readonly certificateFile: string;
   /**
    * Does what a user does once: keeps their token, in the bytes `keepToken`
@@ -123,14 +135,17 @@ interface Surroundings {
  * @returns The agent; the caller closes it, whatever the test's outcome.
  */
 export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent> {
-  const { api, endpoint, plainPort, program = pinnedAgentBinary(), isPrivate = false } = options;
+  const { api, program = pinnedAgentBinary(), isPrivate = false } = options;
+  const { endpoint, plainPort, certificate } = options;
   const folders = await createAgentFolders(['folder-trust']);
   const certificateFile = join(folders.root, 'site', 'site.pem');
-  await mkdir(dirname(certificateFile));
-  await writeFile(certificateFile, options.certificate);
+  if (certificate !== undefined) {
+    await mkdir(dirname(certificateFile));
+    await writeFile(certificateFile, certificate);
+  }
   const environmentAt = (at: AgentApi, more: Readonly<Record<string, string>> = {}) => ({
     ...agentEnvironment(folders, at),
-    NODE_EXTRA_CA_CERTS: certificateFile,
+    ...(certificate === undefined ? {} : { NODE_EXTRA_CA_CERTS: certificateFile }),
     ...more,
   });
   const forSessions: Surroundings = {
@@ -155,7 +170,8 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
     workFolder: string,
     { environment }: Surroundings,
   ): AgentLaunch => {
-    return { environment, args, workFolder, root: folders.root, endpoint, plainPort };
+    const site = plainPort === undefined ? { endpoint } : { endpoint, plainPort };
+    return { environment, args, workFolder, root: folders.root, ...site };
   };
   const judge = (args: readonly string[], workFolder: string, given: Surroundings): void =>
     assertStaysLocal(launchOf(args, workFolder, given), undefined, given.rules);
