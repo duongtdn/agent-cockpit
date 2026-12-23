@@ -553,8 +553,8 @@ export interface ChannelMessage {
   readonly settled: readonly ChannelSettled[];
   /**
    * This process's channel: another after a restart of the app's server,
-   * which keeps no assignment. A client that held an open assignment under
-   * another epoch tells it `lost`.
+   * which keeps no assignment. For a page an older version of the client
+   * opened, which tells `lost` by it: this one does without.
    */
   readonly epoch: string;
   /** When the message was taken, ISO 8601. */

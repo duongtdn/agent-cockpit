@@ -77,6 +77,12 @@ may break.
   beside it: the same `{ key }`, as `assign` and `presence` take one. A
   handler that reads `record.target?.key` knows whose work it is without
   knowing that a session is behind it.
+- The browser client tells `lost` for each request a `follow` gave that the
+  cockpit no longer knows as the page connects again: the app's server was
+  started anew, or remembers its settlement no longer. It was told nothing, and
+  the row stayed open on the page. On a page `lost` means no more than that: the
+  app's own store may say how it ended. See
+  [`lost` on a page](docs/api.md#lost-on-a-page).
 - `ChannelCall` has `assignment?`: the id of the assignment the agent held
   when the call was taken.
 - The first message of `/follow/channel` carries `epoch`, `at`,

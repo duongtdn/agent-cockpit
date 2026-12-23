@@ -1115,7 +1115,9 @@ async function handedOrRefused(reply, handing) {
 `queued` again when its place changes, `taken`, then `done` with the
 `output`, `failed` with the agent's `reason`, `cancelled`, or `lost` when
 nobody will return it (the session ended, the agent left the loop or was
-silent for too long, the app's server restarted).
+silent for too long, the app's server restarted). On a page `lost` may also
+say that the cockpit has forgotten how it ended while the page was not
+connected: the app's own store is then right.
 
 From [examples/study-desk/server.js](../examples/study-desk/server.js):
 

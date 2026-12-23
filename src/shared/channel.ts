@@ -65,16 +65,20 @@ export interface ChannelRequest<Message extends string = string, Input = unknown
  * A request that left the pending ones: answered by the app (`app`),
  * cancelled by the agent, its turn interrupted, its connection closed, its
  * session ended or the assignment it was made within cancelled by the app
- * (`cancelled`), or pending across a restart of the
- * app's server (`lost`: its stream to the agent went with the stopped
- * process; told by the new one, by the id the app was given).
+ * (`cancelled`), or `lost`. On the server, and as the `by` of an
+ * `already-settled`, `lost` says that it was pending across a restart of the
+ * app's server: its stream to the agent went with the stopped process, and
+ * the new one tells it, by the id the app was given. On a page it says no
+ * more than that the cockpit does not know the request any longer: a restart,
+ * or a settlement made while the page was not connected and forgotten since.
+ * How it ended may be in the app's own store, which is then right.
  */
 export interface ChannelSettled<Message extends string = string> {
   /** The request's id. */
   readonly id: string;
   /** The request's message. */
   readonly message: Message;
-  /** What settled it: the app's answer, a cancellation, or a restart. */
+  /** What settled it: the app's answer, a cancellation, or neither that is known. */
   readonly by: 'app' | 'cancelled' | 'lost';
   /** When it was settled, ISO 8601. */
   readonly at: string;
@@ -117,7 +121,9 @@ export interface ChannelTarget {
  * work its agent is on; `taken` by the agent; then `done` (its result
  * returned), `failed` (the agent said it cannot be done), `cancelled` (by
  * the app) or `lost` (its agent's session ended, its agent left the loop or
- * made no call for too long, or the app's server restarted).
+ * made no call for too long, or the app's server restarted). On a page
+ * `lost` may also say that the cockpit no longer knows how it ended, settled
+ * while the page was not connected: the app's own store is then right.
  */
 export type ChannelAssignment<
   Message extends string = string,
@@ -232,7 +238,8 @@ export interface ChannelMembers<C, Place = unknown> {
    *
    * @param message - A request message of the declaration.
    * @param handler - Receives each request; what it throws goes to the console.
-   * @param settled - Told each settlement of a request of the message.
+   * @param settled - Told each settlement of a request of the message; on a
+   * page, `lost` for one the cockpit no longer knows.
    * @returns A function that stops following.
    * @throws `TypeError` for a name the declaration does not hold, a notice,
    * or any name with no declaration.

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { assignment, defineChannel, request } from '../../src/channel/index.ts';
 import {
   type CancelResult,
   type ChannelAssignment,
@@ -12,9 +14,14 @@ import {
   CHANNEL_CANCEL_PATH,
   CHANNEL_RESPOND_PATH,
   type ChannelServerMessage,
+  RETRY_AFTER_SECONDS,
 } from '../../src/shared/wire.ts';
 import { HOUSE, QUEST } from '../support/channel-client.ts';
-import { CHANNEL_CLIENTS, type EitherClient } from '../support/channel-clients.ts';
+import {
+  CHANNEL_CLIENTS,
+  type ChannelClient,
+  type EitherClient,
+} from '../support/channel-clients.ts';
 import { FakeWebSocket } from '../support/fake-web-socket.ts';
 import { startWireServer, type WireServer } from '../support/wire-server.ts';
 
@@ -40,6 +47,21 @@ const model: ChannelCall = {
   kind: 'notice',
   input: { rooms: [], floors: 1 },
 };
+
+/** A declaration of two requests and an assignment. */
+const ASKING = defineChannel({
+  awaitReview: HOUSE.awaitReview,
+  awaitPlan: request({
+    description: 'Wait for the person to agree to a plan.',
+    input: z.object({ plan: z.string() }),
+    output: z.object({ agreed: z.boolean() }),
+  }),
+  check: assignment({
+    description: 'Check a piece of code.',
+    input: z.object({ code: z.string(), strict: z.boolean() }),
+    output: z.object({ passed: z.boolean() }),
+  }),
+});
 
 /** A record as a server that named no target told it. */
 function untargeted<Told extends { readonly target?: { readonly key: string } }>(
@@ -134,6 +156,8 @@ const { silentSince: _, ...workingWithoutSilence } = working;
 /** The channel's first message, with the assignment loop's part. */
 function first(
   given: {
+    readonly pending?: readonly ChannelRequest[];
+    readonly settled?: readonly ChannelSettled[];
     readonly assignments?: readonly ChannelAssignment[];
     readonly assignmentsSettled?: readonly ChannelAssignment[];
     readonly presence?: readonly ChannelPresence[];
@@ -143,8 +167,8 @@ function first(
 ): string {
   return JSON.stringify({
     type: 'channel',
-    pending: [],
-    settled: [],
+    pending: given.pending ?? [],
+    settled: given.settled ?? [],
     epoch: given.epoch ?? '0123456789ab',
     at: given.at ?? FIRST_AT,
     assignments: given.assignments ?? [],
@@ -619,14 +643,17 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, sends }) => {
       },
     );
 
-    it('drops, telling nothing, an assignment it holds that a first message of the same epoch lists nowhere, and gives no later settlement of it', async () => {
+    it('tells an assignment it holds that a first message of the same epoch lists nowhere lost, and gives no later settlement of it', async () => {
       const given = followingChecks();
       connectedWith(first({ assignments: [taken('a-1')] }));
 
       await droppedAndReconnected();
-      connectedWith(first(), assignmentTold(done('a-1')));
+      connectedWith(first({ at: LATER_AT }), assignmentTold(done('a-1')));
 
-      expect(given).toEqual([taken('a-1')]);
+      expect(given).toStrictEqual([
+        taken('a-1'),
+        { ...handed('a-1'), state: 'lost', takenAt: TAKEN_AT, settledAt: LATER_AT },
+      ]);
     });
 
     it("follows presence: each of the first message's, then each change; one it gave is not given again, as it stands, at a reconnection", async () => {
@@ -786,6 +813,207 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, sends }) => {
     );
   });
 
+  describe('what a follower holds, after a gap', () => {
+    type Stands = Parameters<typeof first>[0];
+    const EPOCH = '0123456789ab';
+    const SERVERS = [
+      ['the same server', EPOCH],
+      ['a server started anew', 'bbbbbbbbbbbb'],
+    ] as const;
+    let client: EitherClient<typeof ASKING>;
+    let stops: (() => void)[];
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      page();
+      FakeWebSocket.install();
+      vi.stubGlobal('fetch', async () => {
+        throw new TypeError('fetch failed');
+      });
+      client = create({ baseUrl: '/cockpit', channel: ASKING });
+      stops = [];
+    });
+
+    afterEach(() => {
+      for (const stop of stops) stop();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    function connectedWith(message: string): void {
+      FakeWebSocket.last().accept();
+      FakeWebSocket.last().deliver(message);
+    }
+
+    /** The stream drops, and is back with this first message. */
+    async function backWith(message: string): Promise<void> {
+      FakeWebSocket.last().drop();
+      await vi.advanceTimersByTimeAsync(FIRST_DELAY_MS);
+      connectedWith(message);
+    }
+
+    /** Follows a request message, each settlement it is told kept in order. */
+    function followingSettled(message: 'awaitReview' | 'awaitPlan'): ChannelSettled[] {
+      const settled: ChannelSettled[] = [];
+      const kept = (each: ChannelSettled) => void settled.push(each);
+      stops.push(client.channel.follow(message, () => {}, kept));
+      return settled;
+    }
+
+    function followingChecks(): ChannelAssignment[] {
+      const given: ChannelAssignment[] = [];
+      stops.push(client.channel.followAssignments('check', (each) => void given.push(each)));
+      return given;
+    }
+
+    /** A client of its own, for the second case of one test. */
+    function another(): void {
+      for (const stop of stops.splice(0)) stop();
+      client = create({ baseUrl: '/cockpit', channel: ASKING });
+    }
+
+    /** A request as it is told lost: what it was given with, and no input. */
+    function lostRequest(held: ChannelRequest): ChannelSettled {
+      const { id, message, connection, session, target } = held;
+      return {
+        id,
+        message,
+        by: 'lost',
+        at: LATER_AT,
+        connection,
+        ...(session === undefined ? {} : { session }),
+        ...(target === undefined ? {} : { target }),
+      };
+    }
+
+    const { session: _session, ...withATargetAlone } = review;
+    const withNeither: ChannelRequest = untargeted(withATargetAlone);
+    it.each<[string, ChannelRequest, Stands, ChannelSettled[]]>([
+      ['still pending: nothing', review, { pending: [review] }, []],
+      ...(['app', 'cancelled', 'lost'] as const).map(
+        (by): [string, ChannelRequest, Stands, ChannelSettled[]] => [
+          `settled, by ${by}: its settlement`,
+          review,
+          { settled: [settledOf(review, by)] },
+          [settledOf(review, by)],
+        ],
+      ),
+      ['listed nowhere: lost', review, {}, [lostRequest(review)]],
+      [
+        'listed nowhere, held with a target alone: lost',
+        withATargetAlone,
+        {},
+        [lostRequest(withATargetAlone)],
+      ],
+      ['listed nowhere, held with neither: lost', withNeither, {}, [lostRequest(withNeither)]],
+    ])('is told of a request once, as it stands: %s', async (_how, held, stands, told) => {
+      for (const [server, epoch] of SERVERS) {
+        another();
+        const settled = followingSettled('awaitReview');
+        connectedWith(first({ pending: [held], epoch: EPOCH }));
+        const back = first({ ...stands, epoch, at: LATER_AT });
+
+        await backWith(back);
+        expect(settled, server).toStrictEqual(told);
+        await backWith(back);
+
+        expect(settled, server).toStrictEqual(told);
+      }
+    });
+
+    const queuedLost: ChannelAssignment = { ...handed('a-1'), state: 'lost', settledAt: LATER_AT };
+    const takenLost: ChannelAssignment = { ...queuedLost, takenAt: TAKEN_AT };
+    const ended = { ...handed('a-1'), takenAt: TAKEN_AT, settledAt: SETTLED_AT };
+    it.each<[string, ChannelAssignment, Stands, ChannelAssignment[]]>([
+      ['as it was: nothing', taken('a-1'), { assignments: [taken('a-1')] }, []],
+      [
+        'moved in the line: its place',
+        queuedAt(2, 'a-1'),
+        { assignments: [queuedAt(1, 'a-1')] },
+        [queuedAt(1, 'a-1')],
+      ],
+      ['done: its result', taken('a-1'), { assignmentsSettled: [done('a-1')] }, [done('a-1')]],
+      ...(['cancelled', 'lost'] as const).map(
+        (state): [string, ChannelAssignment, Stands, ChannelAssignment[]] => [
+          `${state}: that record`,
+          taken('a-1'),
+          { assignmentsSettled: [{ ...ended, state }] },
+          [{ ...ended, state }],
+        ],
+      ),
+      ['taken, listed nowhere: lost', taken('a-1'), {}, [takenLost]],
+      ['queued, listed nowhere: lost, with no place', queuedAt(1, 'a-1'), {}, [queuedLost]],
+    ])('is told of an assignment once, as it stands: %s', async (_how, held, stands, told) => {
+      for (const [server, epoch] of SERVERS) {
+        another();
+        const given = followingChecks();
+        connectedWith(first({ assignments: [held], epoch: EPOCH }));
+        const back = first({ ...stands, epoch, at: LATER_AT });
+
+        await backWith(back);
+        expect(given, server).toStrictEqual([held, ...told]);
+        await backWith(back);
+
+        expect(given, server).toStrictEqual([held, ...told]);
+      }
+    });
+
+    it('is told lost to each follow of the message, once each; to no `on`, no follow of another message, and none that asked for no settlement', async () => {
+      const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const [one, two] = [followingSettled('awaitReview'), followingSettled('awaitReview')];
+      const ofAnother = followingSettled('awaitPlan');
+      const calls: string[] = [];
+      stops.push(
+        client.channel.on('awaitReview', ({ id }) => void calls.push(`on ${id}`)),
+        client.channel.follow('awaitReview', ({ id }) => void calls.push(`follow ${id}`)),
+      );
+      connectedWith(first({ pending: [review] }));
+
+      await backWith(first({ at: LATER_AT }));
+      await backWith(first({ at: LATER_AT }));
+
+      expect(one).toStrictEqual([lostRequest(review)]);
+      expect(two).toStrictEqual([lostRequest(review)]);
+      expect(ofAnother).toEqual([]);
+      expect(calls).toEqual(['on r-1', 'follow r-1']);
+      expect(said).not.toHaveBeenCalled();
+      said.mockRestore();
+    });
+
+    it('counts what a follower was given as it joined, and nothing that was gone before it did', async () => {
+      stops.push(client.channel.followPresence(() => {}));
+      connectedWith(first({ pending: [review], assignments: [taken('a-1')] }));
+      const early = [followingSettled('awaitReview'), followingChecks()];
+
+      await backWith(first({ at: LATER_AT }));
+      const late = [followingSettled('awaitReview'), followingChecks()];
+      await backWith(first({ at: LATER_AT }));
+
+      expect(early).toStrictEqual([[lostRequest(review)], [taken('a-1'), takenLost]]);
+      expect(late).toEqual([[], []]);
+    });
+
+    it('is told of by no connection that fails, but by the first message that follows them, once', async () => {
+      const codes: string[] = [];
+      client.on('error', ({ code }) => codes.push(code));
+      const given = [followingSettled('awaitReview'), followingChecks()];
+      connectedWith(first({ pending: [review], assignments: [taken('a-1')] }));
+
+      FakeWebSocket.last().drop();
+      for (const delay of [FIRST_DELAY_MS, 2 * FIRST_DELAY_MS]) {
+        await vi.advanceTimersByTimeAsync(delay);
+        FakeWebSocket.last().drop();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(codes).toEqual(['unreachable', 'unreachable']);
+      expect(given).toEqual([[], [taken('a-1')]]);
+      await vi.advanceTimersByTimeAsync(4 * FIRST_DELAY_MS);
+      connectedWith(first({ at: LATER_AT }));
+
+      expect(given).toStrictEqual([[lostRequest(review)], [taken('a-1'), takenLost]]);
+    });
+  });
+
   describe('client.channel.cancel, over HTTP', () => {
     let server: WireServer;
     let client: EitherClient<typeof QUEST>;
@@ -841,5 +1069,79 @@ describe.each(CHANNEL_CLIENTS)('$name', ({ create, page, offers, sends }) => {
       expect(error).toBeInstanceOf(CockpitError);
       expect((error as CockpitError).toJSON()).toEqual(refusal.toJSON());
     });
+  });
+});
+
+describe('createCockpitClient, its app’s token refused', () => {
+  const REFUSAL = { name: 'CockpitError', code: 'no-token', message: 'No valid token.' };
+  const [{ create, page }] = CHANNEL_CLIENTS as [ChannelClient, ...ChannelClient[]];
+  let client: EitherClient<typeof QUEST>;
+  let stops: (() => void)[];
+  /** The paths of the calls sent, in order. */
+  let sentTo: string[];
+  /** How many calls the server asks to be made again. */
+  let again: number;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    page();
+    FakeWebSocket.install();
+    [stops, sentTo, again] = [[], [], 0];
+    vi.stubGlobal('fetch', async (url: URL, { method }: RequestInit) => {
+      if (method === 'GET') return Response.json({ error: REFUSAL }, { status: 401 });
+      sentTo.push(url.pathname);
+      again -= 1;
+      return again < 0
+        ? Response.json({ action: 'cancelled', state: 'cancelled' })
+        : Response.json({ retry: true }, { status: 503 });
+    });
+    client = create({ baseUrl: '/cockpit', channel: QUEST });
+  });
+
+  afterEach(() => {
+    for (const stop of stops) stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  /** Follows, is told where the channel stands, and is refused as the stream is tried again. */
+  async function refused(): Promise<void> {
+    const codes: string[] = [];
+    client.on('error', ({ code }) => codes.push(code));
+    stops.push(client.channel.followAssignments('check', () => {}));
+    FakeWebSocket.last().accept();
+    FakeWebSocket.last().deliver(first({ assignments: [taken('a-1')], presence: [waiting] }));
+    FakeWebSocket.last().drop();
+    await vi.advanceTimersByTimeAsync(FIRST_DELAY_MS);
+    FakeWebSocket.last().drop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(codes).toEqual(['no-token']);
+  }
+
+  it('still sends an answer and a cancel, and makes again one it is asked to', async () => {
+    await refused();
+
+    await client.channel.respond('r-1', { answer: 'Green.' });
+    await client.channel.cancel('a-1');
+    expect(sentTo).toEqual(['/cockpit/channel/respond', '/cockpit/channel/cancel']);
+    again = 1;
+    const cancelled = client.channel.cancel('a-1');
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_SECONDS * 1000);
+
+    expect(await cancelled).toEqual({ action: 'cancelled', state: 'cancelled' });
+    expect(sentTo).toHaveLength(4);
+  });
+
+  it('still gives one that joins what last stood, at once', async () => {
+    await refused();
+    const work: ChannelAssignment[] = [];
+    const agents: ChannelPresence[] = [];
+
+    stops.push(
+      client.channel.followAssignments('check', (each) => void work.push(each)),
+      client.channel.followPresence((each) => void agents.push(each)),
+    );
+
+    expect([work, agents]).toEqual([[taken('a-1')], [waiting]]);
   });
 });

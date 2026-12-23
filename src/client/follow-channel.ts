@@ -60,8 +60,8 @@ interface CallSubscriber {
   readonly notices: boolean;
   readonly handler: (call: ChannelCall) => void;
   readonly settled: ((settled: ChannelSettled) => void) | undefined;
-  /** The ids of the requests it was given, still pending as far as it knows. */
-  readonly given: Set<string>;
+  /** The requests it was given, by id, still pending as far as it knows. */
+  readonly given: Map<string, ChannelRequest>;
 }
 
 /** One `followAssignments` of a message, and the assignments it gave while they are open. */
@@ -71,8 +71,6 @@ interface AssignmentSubscriber {
   readonly handler: (assignment: ChannelAssignment) => void;
   /** The open assignments it was given, by id, each as last given. */
   readonly held: Map<string, ChannelAssignment>;
-  /** The epoch of the server's channel it was last told where the channel stands by. */
-  epoch?: string;
 }
 
 /** One `followPresence`, and the agents it was told in the loop. */
@@ -91,9 +89,13 @@ interface Standing {
   readonly assignments: Map<string, ChannelAssignment>;
   /** The presence of each agent in the loop, by connection. */
   readonly presence: Map<string, ChannelPresence>;
-  /** The epoch of the server's channel. */
-  readonly epoch: string;
 }
+
+/** The first message of a connection, as a client reads it: which process of the server's sent it is nothing to it. */
+type FirstMessage = Omit<ChannelMessage, 'epoch'>;
+
+/** What the stream tells. */
+type StreamMessage = Exclude<ChannelServerMessage, ChannelMessage> | FirstMessage;
 
 /**
  * Creates the client's channel: one stream for every `on`, `follow`,
@@ -104,8 +106,10 @@ interface Standing {
  * pending (a notice of a gap is lost to the page: the cockpit stores
  * none). A follow is told the settlement of a request it gave, as it comes
  * or from the snapshot. An assignment is given at each change, and after a
- * gap only when it stands otherwise than last given; one a subscriber
- * holds open that a server started anew knows nothing of is given `lost`.
+ * gap only when it stands otherwise than last given. A request or an
+ * assignment a subscriber holds open that the server knows nothing of any
+ * more is told `lost`: it was started anew, or remembers its settlement no
+ * longer.
  *
  * @param channel - The app's declaration, which names are checked against;
  * none when the client was given none.
@@ -128,7 +132,7 @@ export function createChannelFollowing(
    */
   let standing: Standing | undefined;
 
-  const receive = (message: ChannelServerMessage): void => {
+  const receive = (message: StreamMessage): void => {
     standing = standingAfter(standing, message);
     for (const subscriber of [...subscribers]) take(subscriber, message);
   };
@@ -159,7 +163,7 @@ export function createChannelFollowing(
         notices: true,
         handler,
         settled: undefined,
-        given: new Set(),
+        given: new Map(),
       });
     },
     follow(message, handler, settled) {
@@ -170,7 +174,7 @@ export function createChannelFollowing(
         notices: false,
         handler: handler as (call: ChannelCall) => void,
         settled,
-        given: new Set(),
+        given: new Map(),
       });
     },
     async respond(id, output) {
@@ -195,10 +199,10 @@ export function createChannelFollowing(
 }
 
 /** Gives a subscriber what a message of the stream holds for it. */
-function take(subscriber: Subscriber, message: ChannelServerMessage): void {
+function take(subscriber: Subscriber, message: StreamMessage): void {
   switch (subscriber.follows) {
     case 'calls':
-      if (message.type === 'channel') takeSnapshot(subscriber, message.pending, message.settled);
+      if (message.type === 'channel') takeSnapshot(subscriber, message);
       else if (message.type === 'channel-call') takeCall(subscriber, message.call);
       else if (message.type === 'channel-settled') takeSettled(subscriber, message);
       return;
@@ -214,12 +218,11 @@ function take(subscriber: Subscriber, message: ChannelServerMessage): void {
 }
 
 /** Where the channel stands, as the first message a subscriber that joins now would have been sent. */
-function firstMessageOf(standing: Standing, now: Date): ChannelMessage {
+function firstMessageOf(standing: Standing, now: Date): FirstMessage {
   return {
     type: 'channel',
     pending: [...standing.pending.values()],
     settled: [],
-    epoch: standing.epoch,
     at: now.toISOString(),
     assignments: [...standing.assignments.values()],
     assignmentsSettled: [],
@@ -230,32 +233,25 @@ function firstMessageOf(standing: Standing, now: Date): ChannelMessage {
 /**
  * Takes where the channel stands, at each connection: each pending request
  * of the subscriber's message it was not given, in order; the settlement
- * of each it was given; and forgets each it was given that is no longer
- * pending (settled while the stream was down, its settlement remembered no
- * longer).
+ * of each it was given; and `lost` for each it was given that is listed
+ * neither way.
  */
-function takeSnapshot(
-  subscriber: CallSubscriber,
-  pending: readonly ChannelRequest[],
-  settled: readonly ChannelSettled[],
-): void {
+function takeSnapshot(subscriber: CallSubscriber, { pending, settled, at }: FirstMessage): void {
   for (const request of pending) takeCall(subscriber, request);
   for (const each of settled) takeSettled(subscriber, each);
   const open = new Set(pending.map(({ id }) => id));
-  for (const id of subscriber.given) if (!open.has(id)) subscriber.given.delete(id);
+  for (const request of [...subscriber.given.values()]) {
+    if (!open.has(request.id)) takeSettled(subscriber, { ...request, by: 'lost', at });
+  }
 }
 
 /** Where the channel stands once a message of the stream is taken. */
-function standingAfter(
-  before: Standing | undefined,
-  message: ChannelServerMessage,
-): Standing | undefined {
+function standingAfter(before: Standing | undefined, message: StreamMessage): Standing | undefined {
   if (message.type === 'channel') {
     return {
       pending: new Map(message.pending.map((each) => [each.id, each])),
       assignments: new Map(message.assignments.map((each) => [each.id, each])),
       presence: new Map(message.presence.flatMap((each) => inLoop(each))),
-      epoch: message.epoch,
     };
   }
   if (before === undefined) return undefined;
@@ -295,14 +291,10 @@ function isOpen(assignment: ChannelAssignment): boolean {
 /**
  * Takes where the assignments stand, at each connection: the settlement of
  * each one the subscriber holds; each open one of its message it does not
- * hold as listed (another state, another place); and each it holds that
- * is listed nowhere is told `lost` when the server's channel is another
- * (the process that kept it is gone), else forgotten (settled while the
- * stream was down, its settlement remembered no longer).
+ * hold as listed (another state, another place); and `lost` for each it
+ * holds that is listed neither way.
  */
-function takeAssignments(subscriber: AssignmentSubscriber, message: ChannelMessage): void {
-  const restarted = subscriber.epoch !== undefined && subscriber.epoch !== message.epoch;
-  subscriber.epoch = message.epoch;
+function takeAssignments(subscriber: AssignmentSubscriber, message: FirstMessage): void {
   const listed = new Set<string>();
   // The settlements first: what ended while the stream was down is told before what stands now.
   for (const each of message.assignmentsSettled) {
@@ -313,10 +305,8 @@ function takeAssignments(subscriber: AssignmentSubscriber, message: ChannelMessa
     listed.add(each.id);
     if (!standsAs(subscriber.held.get(each.id), each)) takeAssignment(subscriber, each);
   }
-  for (const [id, held] of [...subscriber.held]) {
-    if (listed.has(id)) continue;
-    subscriber.held.delete(id);
-    if (restarted) callEach([subscriber.handler], lostOf(held, message.at));
+  for (const held of [...subscriber.held.values()]) {
+    if (!listed.has(held.id)) takeAssignment(subscriber, lostOf(held, message.at));
   }
 }
 
@@ -326,7 +316,7 @@ function standsAs(held: ChannelAssignment | undefined, listed: ChannelAssignment
   return held.state !== 'queued' || listed.state !== 'queued' || held.place === listed.place;
 }
 
-/** An open assignment as lost with the server that kept it: no place, when it was taken kept. */
+/** An open assignment the server knows nothing of, as lost: no place, when it was taken kept. */
 function lostOf(held: ChannelAssignment, at: string): ChannelAssignment {
   const { id, message, input, since, connection, session, target } = held;
   return {
@@ -359,7 +349,7 @@ function takeAssignment(subscriber: AssignmentSubscriber, assignment: ChannelAss
  * down has another connection, and a page that keeps one presence for each
  * key ends on the agent that is there.
  */
-function takePresences(subscriber: PresenceSubscriber, message: ChannelMessage): void {
+function takePresences(subscriber: PresenceSubscriber, message: FirstMessage): void {
   const listed = new Set(message.presence.map(({ connection }) => connection));
   for (const [connection, { session, target }] of [...subscriber.told]) {
     if (listed.has(connection)) continue;
@@ -403,7 +393,7 @@ function takeCall(subscriber: CallSubscriber, call: ChannelCall): void {
     return;
   }
   if (subscriber.given.has(call.id)) return;
-  subscriber.given.add(call.id);
+  subscriber.given.set(call.id, call as ChannelRequest);
   callEach([subscriber.handler], call);
 }
 
@@ -424,7 +414,7 @@ function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void 
 }
 
 /** A message of the channel's socket; `undefined` for anything else, which is skipped. */
-function channelMessageOf(data: unknown, clock: ServerClock): ChannelServerMessage | undefined {
+function channelMessageOf(data: unknown, clock: ServerClock): StreamMessage | undefined {
   const message = typedMessageOf(data);
   switch (message?.type) {
     case 'channel':
@@ -433,19 +423,17 @@ function channelMessageOf(data: unknown, clock: ServerClock): ChannelServerMessa
         : undefined;
     case 'channel-call':
       return typeof message.call === 'object' && message.call !== null
-        ? (message as unknown as ChannelServerMessage)
+        ? (message as unknown as StreamMessage)
         : undefined;
     case 'channel-settled':
-      return typeof message.id === 'string'
-        ? (message as unknown as ChannelServerMessage)
-        : undefined;
+      return typeof message.id === 'string' ? (message as unknown as StreamMessage) : undefined;
     case 'channel-assignment':
       return typeof message.assignment === 'object' && message.assignment !== null
-        ? (message as unknown as ChannelServerMessage)
+        ? (message as unknown as StreamMessage)
         : undefined;
     case 'channel-presence':
       return typeof message.presence === 'object' && message.presence !== null
-        ? (message as unknown as ChannelServerMessage)
+        ? (message as unknown as StreamMessage)
         : undefined;
     default:
       return undefined;
@@ -456,12 +444,11 @@ function channelMessageOf(data: unknown, clock: ServerClock): ChannelServerMessa
  * The first message, its time heard, the assignment loop's part read as
  * empty where it carries none.
  */
-function firstMessageRead(message: Record<string, unknown>, clock: ServerClock): ChannelMessage {
+function firstMessageRead(message: Record<string, unknown>, clock: ServerClock): FirstMessage {
   if (typeof message.at === 'string') clock.heard(message.at);
   const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   return {
-    ...(message as unknown as ChannelMessage),
-    epoch: typeof message.epoch === 'string' ? message.epoch : '',
+    ...(message as unknown as FirstMessage),
     at: typeof message.at === 'string' ? message.at : clock.now().toISOString(),
     assignments: listOf(message.assignments) as ChannelAssignment[],
     assignmentsSettled: listOf(message.assignmentsSettled) as ChannelAssignment[],
