@@ -120,6 +120,9 @@ export default defineConfig({
         test: {
           name: 'e2e',
           include: ['test/e2e/**/*.test.ts'],
+          // An agent a user starts runs in a terminal of the test's own.
+          globalSetup: ['test/support/tmux-sockets-global.ts'],
+          setupFiles: ['test/support/tmux-sockets-setup.ts', 'test/support/timeline-setup.ts'],
           testTimeout: PATIENCE.endToEndTest,
           hookTimeout: PATIENCE.endToEndTest,
         },

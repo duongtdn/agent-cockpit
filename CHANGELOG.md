@@ -65,6 +65,9 @@ may break.
 - `examples/study-desk`: assignments in an app, handed through its own
   routes, followed and cancelled on its page; and the guide's section
   [Assignments](docs/guide.md#assignments).
+- `examples/study-desk/server-hosted.js`: the same desk as an app's own site,
+  on a hosted cockpit. Its users sign in, make a token, and connect their own
+  Claude Code by the commands their page shows.
 
 ### Changed
 

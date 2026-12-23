@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Study desk</title>
+    <link rel="stylesheet" href="/page.css" />
+    <!-- As in index.html: the package's modules and zod's, as they are built. -->
+    <script type="importmap">
+      {
+        "imports": {
+          "@duongtdn/agent-cockpit/client": "/modules/agent-cockpit/client/index.js",
+          "@duongtdn/agent-cockpit/channel": "/modules/agent-cockpit/channel/index.js",
+          "zod": "/modules/zod/index.js"
+        }
+      }
+    </script>
+    <script type="module" src="/hosted.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Study desk</h1>
+      <p id="account" hidden>
+        Signed in as <strong id="user"></strong>
+        <button type="button" id="sign-out">Sign out</button>
+      </p>
+    </header>
+    <form id="sign-in" method="post" hidden>
+      <label>Name <input name="name" autocomplete="username" required /></label>
+      <label>
+        Password
+        <input name="password" type="password" autocomplete="current-password" required />
+      </label>
+      <button type="submit">Sign in</button>
+      <p class="refusal" role="alert"></p>
+    </form>
+    <main id="desk" hidden>
+      <p id="connection" role="status">Connecting…</p>
+      <section aria-labelledby="agent-heading">
+        <h2 id="agent-heading">Your agent</h2>
+        <p id="presence" data-state="absent">absent</p>
+        <details id="connect" open>
+          <summary>Connect your Claude Code</summary>
+          <p>
+            The desk's work is done by the Claude Code on your own machine, with your own login and
+            plan. This site hands it the questions and attempts you send below, and is given what it
+            returns. The commands are for a terminal of Linux, macOS or WSL.
+          </p>
+          <ol>
+            <li>
+              <p>
+                <button type="button" id="make-token">Make a token</button>
+                <button type="button" id="take-back" hidden>Take the token back</button>
+              </p>
+              <p class="refusal" id="token-refusal" role="alert"></p>
+              <p>
+                It is how your agent shows this site that it is yours. It is shown here once.
+              </p>
+              <div id="token" hidden></div>
+              <p id="new-token" hidden>
+                A new token takes the old one's place at once, and disconnects your agent. Keep it
+                right away (step 2): an agent that waited for work goes on trying for about a
+                minute, and takes it. If it says that the connection is down or that it is not
+                connected, close it and start it again (steps 4 and 5).
+              </p>
+            </li>
+            <li>
+              <p>Keep the token, once on each machine. Copy this command first, and run it:</p>
+              <div id="keep-token"></div>
+              <p>
+                It asks for the token: come back for it, and paste it then. Nothing shows as you do.
+                It is kept in <code class="token-file"></code>, which only your account on that
+                machine can read.
+              </p>
+            </li>
+            <li>
+              <p>
+                Make a new, empty folder for this work, go into it, and run this there, once. It
+                adds this site to Claude Code's own settings, for that folder alone:
+              </p>
+              <div id="add-entry"></div>
+            </li>
+            <li>
+              <p>Start Claude Code in that folder, each time you want to work:</p>
+              <div id="start"></div>
+              <p>
+                The first time, it asks whether you trust the folder, with "No, exit" selected:
+                choose "Yes". It warns of a command that makes headers: that command is
+                <code>cat <span class="token-file"></span></code>, which reads the token you kept,
+                and nothing else. Claude Code started this way asks you before it acts.
+              </p>
+            </li>
+            <li>
+              <p>Once it is ready for you to type, tell it this:</p>
+              <div id="sentence"></div>
+              <p>
+                It asks you, in its terminal, before it first uses each of the desk's tools: "Yes,
+                and don't ask again" ends that. Until you allow the first one it is
+                <strong>absent</strong> here, then <strong>waiting for work</strong>. If it answers
+                that it has no such tool, it was still connecting: wait a moment, and tell it again.
+              </p>
+            </li>
+          </ol>
+          <p>To undo it all: take the token back (step 1), then, in the folder, run</p>
+          <div id="remove-entry"></div>
+          <p>and, on each machine where you kept the token,</p>
+          <div id="forget-token"></div>
+        </details>
+      </section>
+      <section aria-labelledby="ask-heading">
+        <h2 id="ask-heading">Ask a question</h2>
+        <form id="ask">
+          <label>Question <input name="question" autocomplete="off" /></label>
+          <button type="submit">Ask</button>
+          <p class="refusal" role="alert"></p>
+        </form>
+      </section>
+      <section aria-labelledby="check-heading">
+        <h2 id="check-heading">Check an exercise</h2>
+        <p id="task"></p>
+        <form id="check">
+          <label>Attempt <input name="attempt" autocomplete="off" /></label>
+          <button type="submit">Check</button>
+          <p class="refusal" role="alert"></p>
+        </form>
+      </section>
+      <section aria-labelledby="line-heading">
+        <h2 id="line-heading">The line</h2>
+        <p id="read-back" class="refusal" role="status" hidden></p>
+        <p id="nothing-handed">Nothing handed yet.</p>
+        <ul id="line"></ul>
+        <div id="other-questions"></div>
+      </section>
+    </main>
+  </body>
+</html>

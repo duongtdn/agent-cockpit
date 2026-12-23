@@ -75,3 +75,15 @@ input {
 .agent-question {
   margin: 0.5rem 0 0 4rem;
 }
+.to-copy {
+  display: flex;
+  gap: 0.5rem;
+  align-items: start;
+}
+.to-copy code {
+  flex: 1;
+  padding: 0.5rem;
+  border: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

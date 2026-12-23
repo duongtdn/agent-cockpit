@@ -19,6 +19,8 @@ export interface ExampleApp {
   readonly link: string;
   /** Everything it printed so far, its errors included. */
   printed(): string;
+  /** Whether it runs a scripted agent of its own, and so names a temporary folder. */
+  readonly runsAnAgent: boolean;
   /**
    * The temporary folder it says its scripted agent keeps everything in
    * (`… in <folder>.`); `undefined` when it named none.
@@ -44,6 +46,17 @@ export interface ExampleApp {
   stop(): Promise<number | null>;
 }
 
+/** Which of an example's servers is started. */
+export interface ExampleServer {
+  /** Its file, in the example's folder. */
+  readonly file: string;
+  /** Whether it starts a scripted agent; one of a hosted cockpit starts none. */
+  readonly runsAnAgent: boolean;
+}
+
+/** The server every example has. */
+const ITS_SERVER: ExampleServer = { file: 'server.js', runsAnAgent: true };
+
 /**
  * Starts an example of `examples/` with Node, from the repository's folder,
  * and waits for the line where it prints its link (`Open <url>`). The
@@ -51,11 +64,16 @@ export interface ExampleApp {
  *
  * @param name - The example's folder in `examples/`.
  * @param args - Its command-line arguments.
+ * @param server - See {@link ExampleServer}; `server.js` by default.
  * @returns The running example; the caller stops it.
  * @throws Error, with what it printed, when it exits or takes too long before printing its link.
  */
-export async function startExampleApp(name: string, args: readonly string[]): Promise<ExampleApp> {
-  const child = startChild(name, args);
+export async function startExampleApp(
+  name: string,
+  args: readonly string[],
+  server: ExampleServer = ITS_SERVER,
+): Promise<ExampleApp> {
+  const child = startChild(`examples/${name}/${server.file}`, args);
   let output = '';
   child.stderr?.on('data', (chunk) => {
     output += chunk;
@@ -97,6 +115,7 @@ export async function startExampleApp(name: string, args: readonly string[]): Pr
   return {
     link: opened[1] as string,
     printed: () => output,
+    runsAnAgent: server.runsAnAgent,
     temporaryRoot: () => temporaryRootIn(output),
     nextLine,
     stop: () => {
@@ -108,7 +127,8 @@ export async function startExampleApp(name: string, args: readonly string[]): Pr
 
 /**
  * Stops an example, as a person does with Ctrl+C, and checks that it left
- * nothing behind: it exits with status 0 and its temporary folder is gone.
+ * nothing behind: it exits with status 0 and its temporary folder is gone;
+ * one that runs no agent must have named none.
  * Nothing is done for an example that never started.
  *
  * @param app - The example, or `undefined` when its start failed.
@@ -118,6 +138,10 @@ export async function stopLeavingNothing(app: ExampleApp | undefined): Promise<v
   const root = app.temporaryRoot();
   const exitCode = await app.stop();
   expect(exitCode, app.printed()).toBe(0);
+  if (!app.runsAnAgent) {
+    expect(root, 'it names no temporary folder').toBeUndefined();
+    return;
+  }
   if (root === undefined) throw new Error(`The example named no folder:\n${app.printed()}`);
   expect(existsSync(root), 'its temporary folder is removed').toBe(false);
 }
@@ -127,8 +151,8 @@ function temporaryRootIn(printed: string): string | undefined {
   return /fake API, in (\S+)\.$/m.exec(printed)?.[1];
 }
 
-function startChild(name: string, args: readonly string[]): ChildProcess {
-  return spawn(process.execPath, [`examples/${name}/server.js`, ...args], {
+function startChild(file: string, args: readonly string[]): ChildProcess {
+  return spawn(process.execPath, [file, ...args], {
     cwd: repository,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
