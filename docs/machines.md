@@ -2,6 +2,17 @@
 
 Where the cockpit runs, and with which versions.
 
+This is of **local mode**: a cockpit that starts agents, on the machine where they
+run (`createCockpit`). In [hosted mode](guide.md#hosted-your-users-own-agents) the
+cockpit starts none, and `createHostedCockpit` checks nothing of the machine:
+
+- **the site's server** needs Node 22 or later, and neither tmux, nor Claude Code,
+  nor `node-pty`. Its tests run on Linux;
+- **a user's machine** needs their own Claude Code, logged in, and a shell of Linux,
+  macOS or WSL for the commands of `claudeCodeSetup`; no cockpit and no tmux. The
+  site cannot tell their version. The tests connect the versions of
+  [the tested range](#the-agents-tested-range), on Linux.
+
 The requirements below are what this version checks and is tested on, the
 agent's tested range included. Each release states the systems and the tmux
 versions its tests ran on, in its section of [CHANGELOG.md](../CHANGELOG.md):

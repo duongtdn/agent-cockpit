@@ -186,7 +186,8 @@ export class BrowserRequests {
     request: IncomingMessage,
     response: ServerResponse,
   ): Promise<WireAnswer | undefined> {
-    // Browsers send no `Origin` with a GET of the page's own; a GET is served nothing of a user's.
+    // Browsers send no `Origin` with a GET of the page's own; a GET is served no record of a
+    // user's, only the mark of whose the page is, which no other origin can read.
     const refusal = this.#refusalOf(request, { originNeeded: request.method !== 'GET' });
     if (refusal !== undefined) return refusal;
     let served: Served | undefined;

@@ -373,9 +373,10 @@ channel. The two sections after this one say how its two sides are checked. In
 short:
 
 - **It guards** each user's channel from every other user's, whoever asks and
-  whatever they send; the server from what one user may hold of it; and a page,
-  from being given another person's work once somebody else signs in to its
-  browser.
+  whatever they send; the server from what one user may hold of it; and a page
+  that has connected, from being given another person's work once somebody else
+  signs in to its browser. Whom the page was drawn for, before it connected, the
+  app alone knows (below).
 - **It does not guard the user's machine.** Nothing of the app's runs there: no
   file is written by the site, no session is confined. What stands there is
   Claude Code's own: the user added one entry by hand, for one folder, and in the
@@ -413,6 +414,12 @@ start and kept in its memory.
   would otherwise be handed to Ben's agent, and her click would replace his
   token. The cockpit sees none of the app's routes. What the page says is no
   proof of who asks; the cookie stays the proof.
+- **At each `connected`, ask such a route, and reload the page on a refusal.** The
+  cockpit takes a page for the user it first connects as. One drawn for Ann, whose
+  browser Ben signed in to before that, is Ben's to the cockpit: it is given his
+  work, beside what the app drew of hers, and no `no-user` is told. The person who
+  sees both is the one signed in, and only the app can tell that the page is not
+  theirs.
 - **Take the user of `assign` from the cookie, never from the page,** and check
   whose an id from a page is before a route uses it: on the server the cockpit's
   `cancel` and `respond` reach every user's.
@@ -420,6 +427,9 @@ start and kept in its memory.
   sign-out among them. A browser sends the cookie whoever wrote the page that
   asks, and `SameSite` holds back neither a sibling subdomain nor another port
   of the host.
+- **Send `Cache-Control: no-store` with every answer of a user's own,** the one that
+  holds a new token above all: a browser or a proxy that kept it would show it to
+  the next person. The cockpit's own answers carry it; the app's are the app's.
 - **Set the cookie `HttpOnly`, `Secure` and `SameSite=Lax` or `Strict`,** best
   with a name that begins with `__Host-`: no script reads it, it goes over TLS
   alone, and no sibling subdomain can set one in its place.
@@ -453,13 +463,15 @@ start and kept in its memory.
 
 - **A tab nobody touches may go on showing its first user's work.** Where the app
   ended their sign-in, for up to 40 seconds: the cockpit asks about an open page
-  that often. As the tab is looked at it asks at once, and is given nothing of
-  anybody else's in any case. Where the old cookie stays good, it goes on until it
+  that often. As the tab is looked at it asks at once, and, having connected, it is
+  given nothing of anybody else's. Where the old cookie stays good, it goes on until it
   is looked at or connects again.
 - **A proxy that sends a signed-out person to its sign-in page tells the page
-  nothing.** Only a `401` says that nobody is signed in. An answer of any other
-  kind is asked for again, and the page goes on showing what it has until its
-  socket closes. Have such a proxy answer a `401` under the mount of the pages.
+  nothing.** Only a `401` says that nobody is signed in. After any other answer the
+  page asks again, and goes on showing what it has, after its socket closes too:
+  it is then told `unreachable`, as when the server is down, and never `no-user`.
+  The cure is the proxy's: it answers the pages' mount with a `401`, not with a
+  redirect.
 - **Every program of the user's account can read the token's file**, the agent's
   own commands among them.
 - **It was not run behind a proxy**, nor its pages in Safari: what this document
@@ -524,8 +536,9 @@ whose it is after.
   unlisted, `localhost` included, and a proxy's forwarding headers are not
   read: whoever reaches the server can write them.
 - **A `GET` may lack the `Origin`**, as browsers send none for a page's own. It
-  is served nothing of a user's: only a refusal, or that the path is a
-  WebSocket's.
+  is served no record of a user's: only a refusal, or that the path is a
+  WebSocket's, and with either, to a page that sent its random text, the mark of who
+  is signed in (below). No page of another origin can read that answer.
 - **A page is its user's and nobody else's.** Every record it is sent is of an
   agent of its user, the user's id taken out of it. An id of another user's is
   answered as one that never was.

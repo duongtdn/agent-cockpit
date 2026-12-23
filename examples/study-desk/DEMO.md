@@ -213,6 +213,10 @@ An agent that calls no model, to connect with the commands of the page:
 Open http://127.0.0.1:4360/
 ```
 
+Open it in Chromium or Firefox. The sign-in's cookie is `Secure` and there is no
+TLS here: those two keep it from this machine's own address. Safari was not tried,
+and may not keep it: the page would then ask to sign in again each time.
+
 ### Steps
 
 Two users side by side take two browser profiles, or a private window: a
@@ -220,7 +224,8 @@ browser holds one sign-in.
 
 1. **Sign in** as `ann`, with a wrong password first: "Wrong name or
    password." Then the desk: "Following.", the agent `absent`. A question
-   asked now is refused with `agent-absent`, and is back in its field.
+   asked now is refused, since no agent is there: the page points at "Connect
+   your Claude Code", and the question is back in its field.
 2. **Make a token**: press the button. The token is there, with _Copy_; a
    reload of the page no longer has it.
 3. **Connect the agent**: in another terminal, run the printed command, and

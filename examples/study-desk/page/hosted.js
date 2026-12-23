@@ -12,6 +12,12 @@ import { createPresenceView } from './presence-view.js';
 
 const byId = (id) => document.getElementById(id);
 
+/** What a refusal means to a person here, where it is not the cockpit's own words. */
+const REFUSALS = {
+  'agent-absent':
+    'Your agent is not here to take it. See “Connect your Claude Code”, above: start it, and tell it the sentence.',
+};
+
 const account = await (await fetch('/api/account')).json();
 if (account.user === undefined) showSignIn();
 else showDesk();
@@ -44,10 +50,12 @@ function showDesk() {
   const presence = createPresenceView(byId('presence'), client.serverTime);
   client.channel.followPresence(presence.show);
 
-  const desk = createDesk({ client, askApp });
+  const desk = createDesk({ client, askApp, refusals: REFUSALS });
   client.on('connected', () => {
     byId('connection').textContent = 'Following.';
-    // What settled while the page was not connected, the app's store alone can tell.
+    // What settled while the page was not connected, the app's store alone can tell. And the
+    // read says whom the page was drawn for: were another signed in before the page first
+    // connected, the cockpit would take it for theirs, and only this refusal loads it again.
     void desk.readBack();
   });
 

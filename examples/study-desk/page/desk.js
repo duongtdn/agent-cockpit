@@ -16,10 +16,11 @@ const byId = (id) => document.getElementById(id);
  *
  * @param options - `client`: the cockpit's, whose `channel` it follows;
  * `askApp(path, init)`: a `fetch` of the app's own routes, with what proves
- * to them who asks.
+ * to them who asks; `refusals`: the words for a refusal, by its code, where the
+ * page has better ones than the cockpit's.
  * @returns `readBack()`, to call each time the page is connected.
  */
-export function createDesk({ client, askApp }) {
+export function createDesk({ client, askApp, refusals = {} }) {
   // The line: the open assignments come from the cockpit, first as they
   // stand, then at each change; what settled before this page could be told
   // comes from the app's store.
@@ -81,10 +82,25 @@ export function createDesk({ client, askApp }) {
   }
 
   byId('task').textContent = TODAYS_EXERCISE.task;
-  handOnSubmit(byId('ask'), 'question', (question) => post(askApp, '/api/questions', { question }));
+  handOnSubmit(byId('ask'), 'question', (question) => post('/api/questions', { question }));
   handOnSubmit(byId('check'), 'attempt', (attempt) =>
-    post(askApp, '/api/checks', { exercise: TODAYS_EXERCISE.id, attempt }),
+    post('/api/checks', { exercise: TODAYS_EXERCISE.id, attempt }),
   );
+
+  /** Posts to a route of the app's that hands work; rejects with the words to show when it refuses. */
+  async function post(route, body) {
+    const answer = await askApp(route, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (answer.ok) return;
+    if (answer.status === 413) throw new Error('This is too long.');
+    const { error, message, issues } = await answer.json().catch(() => ({}));
+    if (Object.hasOwn(refusals, error)) throw new Error(refusals[error]);
+    const why = issues?.map((issue) => issue.message).join(' ') ?? message;
+    throw new Error(`${error ?? answer.status}: ${why ?? 'the app refused it.'}`);
+  }
 
   return { readBack };
 }
@@ -110,18 +126,4 @@ function handOnSubmit(form, fieldName, hand) {
       if (field.value === '') field.value = text;
     }
   });
-}
-
-/** Posts to a route of the app's that hands work; rejects with the words to show when it refuses. */
-async function post(askApp, route, body) {
-  const answer = await askApp(route, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (answer.ok) return;
-  if (answer.status === 413) throw new Error('This is too long.');
-  const { error, message, issues } = await answer.json().catch(() => ({}));
-  const why = issues?.map((issue) => issue.message).join(' ') ?? message;
-  throw new Error(`${error ?? answer.status}: ${why ?? 'the app refused it.'}`);
 }

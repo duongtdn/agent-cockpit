@@ -1503,8 +1503,8 @@ hook, another refuses each request that changes something and does not come from
 a page of yours (`Origin`), sign-in and sign-out among them.
 
 `assign` resolves and refuses as in local mode. `agent-absent` is the everyday
-case here: the user has not started their agent, and the page tells them how
-(below).
+case here: the user has not started their agent. Say so in your own words, and
+point to how it is connected (below), as the example's page does.
 
 ### Each user's results
 
@@ -1527,7 +1527,7 @@ for (const message of ['answer', 'check']) {
 ```
 
 `cockpit.channel.cancel(id)` and `respond(id, …)` reach every user's too, on the
-server. Leave both to the page, whose client is served its own user's alone; a
+server. Leave both to the page, whose client is served only those of who is signed in; a
 route of yours that takes an id from a page checks first whose it is.
 
 ### The page
@@ -1546,22 +1546,30 @@ client.on('error', (error) => {
 const presence = createPresenceView(byId('presence'), client.serverTime);
 client.channel.followPresence(presence.show);
 
-const desk = createDesk({ client, askApp });
+const desk = createDesk({ client, askApp, refusals: REFUSALS });
 client.on('connected', () => {
   byId('connection').textContent = 'Following.';
-  // What settled while the page was not connected, the app's store alone can tell.
+  // What settled while the page was not connected, the app's store alone can tell. And the
+  // read says whom the page was drawn for: were another signed in before the page first
+  // connected, the cockpit would take it for theirs, and only this refusal loads it again.
   void desk.readBack();
 });
 ```
 
 - **On `no-user`, reload.** Nobody is signed in any more, or somebody else is.
-  The client gives nothing of another user's to a page, whatever the order in
-  which people sign in and out; what the page drew before stays on it until it is
-  loaded again, which is why you reload it. Ask who is signed in before you make
+  Once a page has connected, the client gives it nothing of another user's, whatever
+  the order in which people sign in and out; what the page drew before stays on it
+  until it is loaded again, which is why you reload it. Ask who is signed in before you make
   a client, as the example does (`/api/account`), or the sign-in page would
   reload for ever.
-- **At each `connected`, read your store again.** What was handed and settled
-  while the page was not connected is told by nobody. An assignment told `lost`
+- **At each `connected`, read your store again, by a guarded route.** It does two
+  things. It asks your app, with whom the page was drawn for, whether that is still
+  who is signed in: the cockpit takes a page for the user it first connects as, so
+  one drawn for Ann whose browser Ben signed in to before that is Ben's to the
+  cockpit, and shows his work under her name until your route refuses the read and
+  the page reloads. A page with no store to read asks any guarded route of yours. And
+  it brings what was handed and settled while the page was not connected, which is
+  told by nobody. An assignment told `lost`
   may only be one the cockpit no longer knows: your store is right
   ([`lost` on a page](api.md#lost-on-a-page)).
 
@@ -1625,7 +1633,7 @@ From then on the user stays on your page. What they may ask you about:
 
 - **The agent says it waits in the background.** After about two minutes Claude
   Code moves a waiting call there and ends its turn. That is normal: the next
-  assignment wakes it.
+  assignment wakes it. The terminal stays open.
 - **They closed the terminal, or their machine slept.** The agent is `absent`
   within about a minute and what it held is `lost`; your app hands that again if
   it must not be lost. They run `start` and type the sentence again.
@@ -1642,11 +1650,15 @@ From then on the user stays on your page. What they may ask you about:
   what is open: a page is told `lost`, and an agent that waited is told to call
   again, some times. In the example the accounts are in memory too; yours are not.
 - **TLS**, since a token and a cookie go in every request.
+- **`Cache-Control: no-store`** on every answer of a user's own, the one with a new
+  token above all, as the example's API sets it. The cockpit's own answers have it.
 - **A proxy in front** passes the `Host` and WebSockets on, does not buffer the
   answers, and does not cut one that is written to every 15 seconds. It answers
   its own refusals of an agent, a limit's among them, with 429 or 503: Claude Code
   takes a 401 or a 403 for a bad token. The package's tests run behind no proxy:
-  try yours with an agent that waits for some minutes.
+  try yours with an agent that waits for some minutes. One that keeps the sign-in
+  itself answers a signed-out browser with a 401 under the pages' mount, and never
+  with a redirect, which [tells a page nothing](security.md#hosted-mode-what-it-guards-and-what-the-app-must-do-itself).
 - **`server.keepAliveTimeout = 65_000`** on `node:http` and Express, or an agent
   opens a connection for each answer it sends. Fastify's own default is longer.
 - **To stop**, `cockpit.close()` first, which ends the agents' calls and the

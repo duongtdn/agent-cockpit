@@ -88,8 +88,9 @@ function digestOf(secret) {
 
 /**
  * `HttpOnly`: no script of the page's can read it. `Secure`: it is sent over
- * TLS alone, or to this very machine. `SameSite=Strict`: no other site's page
- * can have it sent.
+ * TLS alone; Chromium and Firefox take this very machine for as good, another
+ * browser may not keep it here. `SameSite=Strict`: no other site's page can have
+ * it sent.
  */
 function cookieOf(secret, maxAge) {
   return `${COOKIE}=${secret}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`;

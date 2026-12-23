@@ -24,8 +24,10 @@ may break.
   no token, and tells `no-user` when its person is signed out. A page belongs to
   the user it first connected as: once its browser is another's, it is given nothing
   and sends nothing more, and is told `no-user`, on which the app reloads it; it
-  asks whose it is as it is shown again. `on('connected')` tells each
-  connection, once the followers were told what changed. Types
+  asks whose it is as it is shown again. Whom the app drew it for before it
+  connected the cockpit does not know: the app asks its own route at each
+  `connected`. `on('connected')` tells each connection, once the followers were
+  told what changed. Types
   `HostedCockpitClient`, `HostedCockpitClientOptions`,
   `HostedClientMembersOf` and `PagePlace`.
 - `claudeCodeSetup({ name, url, key })`, in

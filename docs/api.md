@@ -1795,6 +1795,12 @@ first connected as, for as long as it is open. **The app's rule is one: on
 `no-user`, reload the page**, which draws it for whoever is there, or has them sign
 in.
 
+The first **connection** decides, not whom the app drew the page for, which the
+cockpit does not know. A page drawn for one user whose browser another signs in to
+before it connects is the other's: it is given their work, and no `no-user`. So **at
+each `connected` the page asks a route of the app's own, saying whom it was drawn
+for, and reloads on a refusal**.
+
 - _Somebody else is signed in as it connects again:_ `on('error')` is told `no-user`
   once, and the client has ended: nothing of the other user's is given, the socket
   is closed and not tried again, `respond` and `cancel` reject `no-user` and are not
@@ -1829,7 +1835,9 @@ once.
 **`on('connected')`** is called at each connection, the first included, once
 every follower was given what changed: settlements, [`lost`](#lost-on-a-page),
 `absent`. What opened **and** settled while the page was not connected is told by
-nobody: a page that draws from the app's own store reads it again there.
+nobody: a page that draws from the app's own store reads it again there, which is
+also the time to ask the app whether the page is still for whoever is signed in
+(above).
 
 Below is what the client speaks with the server, for the app's logs and proxy.
 

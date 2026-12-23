@@ -63,7 +63,8 @@ interface HostedClientCore {
    * once every follower was given all that it was to be told of the time
    * before. What opened and settled while the page was not connected is told
    * by nobody: an app that keeps its work in a store of its own reads it again
-   * here.
+   * here. Whom the app drew the page for the cockpit does not know, so the app
+   * asks here, by a route of its own, whether that is who is signed in.
    *
    * @param event - `'connected'`.
    * @param handler - Called with nothing; not for the connection there is as
