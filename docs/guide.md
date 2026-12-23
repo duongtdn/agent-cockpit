@@ -12,7 +12,9 @@ a whole app that does what this guide shows;
 shows access, and a one-shot call through a route of the app's own;
 [examples/asks-on-page](../examples/asks-on-page/DEMO.md) shows the agent's
 asks answered on a page;
-[examples/house-design](../examples/house-design/DEMO.md) shows the channel.
+[examples/house-design](../examples/house-design/DEMO.md) shows the channel;
+[examples/study-desk](../examples/study-desk/DEMO.md) shows assignments,
+work the app hands the agent.
 
 ## Getting started
 
@@ -786,8 +788,9 @@ answer and refusal.
 The typed messages an app declares between its pages and the agent:
 notices, which the agent sends and goes on, requests, on which it waits
 in its turn until the app answers, and assignments, work the app hands the
-agent and whose result the agent returns (see `assign` and
-`followAssignments` under [Channel](api.md#channel) in the API document). [examples/house-design](../examples/house-design/DEMO.md)
+agent and whose result the agent returns: [Assignments](#assignments),
+below, is theirs.
+[examples/house-design](../examples/house-design/DEMO.md)
 is the app this section is taken from: the agent publishes a house's model
 (a notice), drawn as a plan on the page, then waits for the person's review
 (a request), or asks for it later and ends its turn.
@@ -958,6 +961,316 @@ refuses a page of another origin.
 When the person's settings hide the channel from the agent, the session
 says so in `channelDenied`, with the file and the rule to change. The
 [API reference](api.md#channel) has every member, field and refusal.
+
+## Assignments
+
+A notice and a request begin with the agent. An assignment begins with the
+app: work it hands an agent that waits for some, and whose result the agent
+returns. [examples/study-desk](../examples/study-desk/DEMO.md) is the app
+this section is taken from: a page where a person asks a question or gives
+an attempt at an exercise to check, and the person's agent does the work.
+
+### Declaring one
+
+An assignment is declared beside the other messages, in the file the server
+and the page share. Its input is what the app sends, its output what the
+agent returns. A request declared with them can be asked while the agent is
+on an assignment, as `clarify` is here.
+
+From [examples/study-desk/channel.js](../examples/study-desk/channel.js):
+
+```js
+export const channel = defineChannel({
+  answer: assignment({
+    description:
+      'Answer the person’s question in a few sentences. If it is unclear, ask what they mean with clarify first.',
+    input: z.object({ question: z.string().min(1).max(500) }),
+    output: z.object({ answer: z.string().min(1).max(2000) }),
+  }),
+  check: assignment({
+    description:
+      'Check the person’s attempt at an exercise: passed says whether it meets the task, note says why in one sentence. An attempt that does not meet the task is a result with passed false, not a failure.',
+    input: z.object({
+      task: z.string().min(1).max(500),
+      attempt: z.string().min(1).max(2000),
+    }),
+    output: z.object({ passed: z.boolean(), note: z.string().min(1).max(500) }),
+  }),
+  clarify: request({
+    description:
+      'Ask the person what they mean, while you hold a question of theirs that is unclear, and wait for their reply.',
+    input: z.object({ question: z.string().min(1).max(300) }),
+    output: z.object({ reply: z.string().min(1).max(500) }),
+  }),
+});
+```
+
+### The agent in the loop
+
+With an assignment declared, the agent is given three more kinds of tool:
+`next_assignment`, which it calls and waits on; `return_<name>`, one for
+each assignment (`return_answer`, `return_check`); and `fail_assignment`,
+for work that cannot be done. The channel itself tells the agent how the
+loop goes, so the app's prompt says only to enter it. In the example a job
+sends it.
+
+From [examples/study-desk/jobs.js](../examples/study-desk/jobs.js):
+
+```js
+export const LOOP_PROMPT =
+  "Work for the study desk: call the channel's tool next_assignment and do each assignment it hands you, until I tell you to stop.";
+```
+
+A skill or a plugin's command can hold the same sentence: that is how an
+app that types nothing into the person's terminal ships it. The cockpit
+starts no turn of its own: with no prompt, no agent waits.
+
+A session whose agent waits for work is `waiting`, listed with `{ kind:
+'next-assignment' }`: a page shows it as ready for work, not as needing an
+answer. A `run` or a `send` to it is refused `wrong-state`: interrupt it
+first.
+
+### Handing work: a route of the app's
+
+`assign` is on the server only; the browser client has none. What is handed
+to an agent is a prompt by another way, and what a page may ask of an agent
+is the app's to decide. So the page posts to a route of the app's, one for
+each kind of work, never one that takes a message's name from the page. The
+routes check who asks before they read a body: the app's token, and, since
+they put text before an agent, no page of another origin.
+
+From [examples/study-desk/server.js](../examples/study-desk/server.js):
+
+```js
+api.addHook('onRequest', async (request, reply) => {
+  if (!cockpit.verify(request)) {
+    return reply.code(401).send({ error: 'no-token', message: 'Only the app’s page.' });
+  }
+  const { origin } = request.headers;
+  if (origin !== undefined && !appOrigins().includes(origin)) {
+    return reply
+      .code(403)
+      .send({ error: 'wrong-origin', message: `A page of ${origin} cannot hand work.` });
+  }
+});
+```
+
+A route takes from the page only what a person may give, by name, and
+builds the rest from the app's own data: here the page sends the exercise's
+id and the attempt, and the task the agent reads is the app's. The size is
+bounded twice, by the route (`HANDING` holds a `bodyLimit`) and by the
+lengths the declaration gives, which `assign` checks. `TARGET` is whom the
+work is for: `{ key }`, the session whose agent takes it.
+
+From [examples/study-desk/server.js](../examples/study-desk/server.js):
+
+```js
+api.post('/checks', HANDING, async (request, reply) => {
+  const exercise = exerciseOf(request.body?.exercise);
+  if (exercise === undefined) {
+    return reply
+      .code(404)
+      .send({ error: 'unknown-exercise', message: 'The app has no such exercise.' });
+  }
+  // The task is the app's own; the page gives the attempt alone.
+  const input = { task: exercise.task, attempt: request.body.attempt };
+  return handedOrRefused(reply, cockpit.channel.assign(TARGET, 'check', input));
+});
+```
+
+`assign` resolves with the assignment as handed, never with its result:
+`taken`, by an agent that waited, or `queued` at a `place` behind the work
+its agent is on. It is refused `invalid-input` when the input does not fit
+the declaration; `agent-absent` when the target's agent is not in the loop
+(no session, or one that neither waits nor works: send it the prompt that
+puts it there); `line-full` when its line is full (16 by default). The
+example answers each with a status of its own:
+
+From [examples/study-desk/server.js](../examples/study-desk/server.js):
+
+```js
+async function handedOrRefused(reply, handing) {
+  try {
+    return await handing;
+  } catch (error) {
+    if (!isCockpitError(error)) throw error;
+    switch (error.code) {
+      case 'invalid-input':
+        return reply.code(400).send({ error: error.code, issues: error.issues });
+      case 'agent-absent':
+      case 'line-full':
+        return reply.code(409).send({ error: error.code, message: error.message });
+      default:
+        throw error;
+    }
+  }
+}
+```
+
+### Following: the app keeps the results
+
+`followAssignments` tells each change of an assignment as a new record:
+`queued` again when its place changes, `taken`, then `done` with the
+`output`, `failed` with the agent's `reason`, `cancelled`, or `lost` when
+nobody will return it (the session ended, the agent left the loop or was
+silent for too long, the app's server restarted).
+
+From [examples/study-desk/server.js](../examples/study-desk/server.js):
+
+```js
+cockpit.channel.followAssignments('answer', work.told);
+cockpit.channel.followAssignments('check', work.told);
+```
+
+The cockpit keeps assignments in memory, and gives a page that opens late
+the open ones only: the app keeps the results its pages need. Two rules
+make a store that takes records from more than one source, as the page's
+does below: a settled record is final, and the order is by when each was
+handed, whichever record came first.
+
+From [examples/study-desk/work.js](../examples/study-desk/work.js):
+
+```js
+    told(assignment) {
+      const before = kept.get(assignment.id);
+      if (before !== undefined && !isOpen(before)) return;
+      kept.set(assignment.id, assignment);
+    },
+// …
+function byWhenHanded(a, b) {
+  return (
+    compare(a.since, b.since) || compare(placeInLine(a), placeInLine(b)) || compare(a.id, b.id)
+  );
+}
+```
+
+`since`, when it was handed, never changes; of two handed in one
+millisecond, the one still in line came later.
+
+### The page: the line and the cancel
+
+A page follows the same way: the open assignments first, as they stand,
+then each change. It reads what settled earlier back from the app's route,
+at each delivery of `client.sessions.follow`, and takes only the settled
+records from it: the cockpit alone says what is open, so that an answer
+that comes late cannot reopen a row.
+
+From [examples/study-desk/page/page.js](../examples/study-desk/page/page.js):
+
+```js
+function told(assignment) {
+  work.told(assignment);
+  line.draw(work.list());
+}
+
+client.channel.followAssignments('answer', told);
+client.channel.followAssignments('check', told);
+client.channel.follow('clarify', line.asked, line.settled);
+// …
+const settled = (await answer.json()).filter((assignment) => !isOpen(assignment));
+for (const assignment of settled) work.told(assignment);
+```
+
+An agent's result fits the output schema and is otherwise text a model
+wrote: draw it as text, never as markup.
+
+`cancel(id)` is always allowed. An assignment still queued leaves the line;
+one taken is `cancelled` at once, and its agent learns at its next call on
+the channel, which tells it to stop and wait for the next. For one that
+settled first, `cancel` resolves `nothing-to-cancel`: it is no error, and
+the example then reads its store back. The row changes when the record
+comes, not when the cancel resolves.
+
+From [examples/study-desk/page/line-view.js](../examples/study-desk/page/line-view.js):
+
+```js
+button.addEventListener('click', async () => {
+  refusal.textContent = '';
+  try {
+    await cancel();
+  } catch (error) {
+    refusal.textContent = explain(error);
+  }
+});
+```
+
+### Presence, and what the person decides
+
+`followPresence` tells where each agent stands in the loop, read from its
+calls alone: `waiting`, `working` or `absent`; on the server,
+`presence({ key })` reads one now. An agent at work has `silentSince`, when
+its last call came, but not while a request of its waits for an answer.
+
+From [examples/study-desk/page/presence-view.js](../examples/study-desk/page/presence-view.js):
+
+```js
+function wordsOf({ state, silentSince }) {
+  if (state === 'waiting') return 'waiting for work';
+  if (state === 'absent') return 'absent';
+  // At work with no silence to count: a request of the agent's is open.
+  if (silentSince === undefined) return 'working — waits for your reply';
+  return `working — silent for ${lengthOf(Date.now() - Date.parse(silentSince))}`;
+}
+```
+
+The cockpit guesses nothing about a silent agent: a long silence may be
+long work. The page shows it, and the person, who can see the agent's
+terminal, cancels or sends the agent back. An interrupt settles no
+assignment either: the agent may still return it in a later turn. Behind
+them stands a limit (`silenceLimit`, an hour by default), after which the
+assignment is `lost`.
+
+So the page offers the prompt that puts the agent in the loop whenever the
+agent does not wait for work and its session can take a prompt. It reads
+the session too, since an agent stopped while it held an assignment still
+counts as `working`:
+
+From [examples/study-desk/page/page.js](../examples/study-desk/page/page.js):
+
+```js
+function canBePutToWork() {
+  const takesAPrompt = session === undefined || ['idle', 'ended'].includes(session.state);
+  return takesAPrompt && presence.state !== 'waiting';
+}
+```
+
+### The agent's question within an assignment
+
+A notice or a request the agent makes while it holds an assignment carries
+its id, in `assignment`: the cockpit sets it, the agent does not. The
+example draws the question under the row it belongs to. Cancelling the
+assignment settles the open request `cancelled`.
+
+From [examples/study-desk/page/line-view.js](../examples/study-desk/page/line-view.js):
+
+```js
+function placeQuestions() {
+  for (const { element, assignment } of questions.values()) {
+    const home = rows.get(assignment)?.element ?? elements.otherQuestions;
+    if (element.parentElement !== home) home.append(element);
+  }
+}
+```
+
+### A failure, and a result that says no
+
+`fail_assignment` is for work whose result cannot be given in the shape the
+declaration asks for; the assignment is `failed`, with the agent's reason
+in words. An answer that says no is a result: declare an output that can
+say it, as `check` does with `passed`, or every "no" comes back as a
+failure with free text. A result that does not fit the output schema never
+reaches the app: the agent is told what is wrong and corrects it.
+
+### A restart
+
+After a restart of the app's server no assignment is left. The client of a
+page that reconnects tells `lost` for each one it held open, and `absent`
+for the agent; a `cancel` of an earlier id is refused `unknown-id`; what an
+agent returns for one is dropped. The app that must not lose work hands it
+again, from its own store. An agent that waited finds its way back by
+itself, within about two minutes; until then `assign` is refused
+`agent-absent`. The [API reference](api.md#channel) has every member, field
+and refusal.
 
 ## The activity stream
 

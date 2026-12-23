@@ -36,7 +36,8 @@ test/
                 receiver, for both agents, and the recording of the real
                 agent's payloads), recorded-hooks.ts (their reader),
                 scripted-agent.ts (the examples' default agent, below)
-                and scripted-house.ts, its design of a house,
+                with scripted-house.ts, its design of a house, and
+                scripted-study-desk.ts, its work for the study desk,
                 generated-tests.ts (what the generated tests try)
   fixtures/     screens/ and input-box/ (the real agent's screens), hooks/
                 (its recorded hook payloads), one-shot/ (its recorded

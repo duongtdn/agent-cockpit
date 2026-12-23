@@ -1,0 +1,73 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  --rule: color-mix(in srgb, currentColor 20%, transparent);
+}
+body {
+  margin: 0 auto;
+  max-width: 48rem;
+  padding: 1rem;
+}
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+#connection {
+  margin: 0;
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+#presence {
+  font-weight: 600;
+}
+#presence[data-state="waiting"] {
+  color: #1d7a36;
+}
+#presence[data-state="working"] {
+  color: #b26b00;
+}
+form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+label {
+  display: flex;
+  flex: 1;
+  gap: 0.5rem;
+  align-items: center;
+}
+input {
+  flex: 1;
+}
+.result {
+  font-size: 0.9rem;
+  min-height: 1.2em;
+}
+.refusal {
+  flex-basis: 100%;
+  margin: 0;
+  color: #b3261e;
+}
+#line {
+  padding: 0;
+  list-style: none;
+}
+#line > li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+.message {
+  display: inline-block;
+  min-width: 4rem;
+  opacity: 0.7;
+}
+.state {
+  font-weight: 600;
+}
+.agent-question {
+  margin: 0.5rem 0 0 4rem;
+}

@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * The guide teaches some of its sections from an example: the channel from
- * `examples/house-design`, the one-shot call from
- * `examples/translate-and-access`. Each snippet of such a section is an
- * excerpt of the example's code, which the end-to-end tests run, so that
- * the guide shows code that works.
+ * `examples/house-design`, assignments from `examples/study-desk`, the
+ * one-shot call from `examples/translate-and-access`. Each snippet of such
+ * a section is an excerpt of an example's code, whose main path the
+ * end-to-end tests run, so that the guide shows code that works.
  */
 
 const repository = new URL('../../', import.meta.url);
@@ -22,6 +22,20 @@ const TAUGHT: readonly {
     example: 'house-design',
     // The declaration, the job, the rules, the server, the page.
     excerpted: ['channel.js', 'jobs.js', 'house-rules.js', 'server.js', 'page/'],
+  },
+  {
+    section: 'Assignments',
+    example: 'study-desk',
+    // The declaration, the prompt that enters the loop, the routes and follows, the store, the page.
+    excerpted: [
+      'channel.js',
+      'jobs.js',
+      'server.js',
+      'work.js',
+      'page/page.js',
+      'page/line-view.js',
+      'page/presence-view.js',
+    ],
   },
   // The app's route that calls it.
   { section: 'The one-shot call', example: 'translate-and-access', excerpted: ['server.js'] },

@@ -405,6 +405,9 @@ const working: ChannelPresence = {
   session: { key: 'explain-a' },
 };
 
+/** At work on the same assignment, a request of its open. */
+const { silentSince: _, ...workingWithoutSilence } = working;
+
 /** The channel's first message, with the assignment loop's part. */
 function first(
   given: {
@@ -584,7 +587,7 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
     expect(given).toEqual([taken('a-1')]);
   });
 
-  it("follows presence: each of the first message's it has not in that state, then each change; a state it gave is not given again at a reconnection", async () => {
+  it("follows presence: each of the first message's, then each change; one it gave is not given again, as it stands, at a reconnection", async () => {
     const given = followingPresence();
 
     connectedWith(first({ presence: [waiting] }), presenceTold(working));
@@ -594,6 +597,45 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
     connectedWith(first({ presence: [waiting] }));
 
     expect(given).toEqual([waiting, working, waiting]);
+  });
+
+  it.each<[string, ChannelPresence]>([
+    ['its last call came later', { ...working, silentSince: SETTLED_AT }],
+    ['a request of its opened: no silence to count', workingWithoutSilence],
+    ['it left the state and came back to it', { ...working, since: SETTLED_AT }],
+  ])(
+    'after a reconnection, gives again once an agent in the state it gave whose presence changed: %s',
+    async (_title, changed) => {
+      const given = followingPresence();
+      connectedWith(first({ presence: [working] }));
+
+      await droppedAndReconnected();
+      connectedWith(first({ presence: [changed] }));
+      await droppedAndReconnected();
+      connectedWith(first({ presence: [changed] }));
+
+      expect(given).toEqual([working, changed]);
+    },
+  );
+
+  it('after a reconnection, tells the agents that left before those in the loop: a session launched anew meanwhile ends on its new agent', async () => {
+    const given = followingPresence();
+    connectedWith(first({ presence: [waiting] }));
+
+    await droppedAndReconnected();
+    const anew: ChannelPresence = { ...waiting, since: SETTLED_AT, connection: 'c-2' };
+    connectedWith(first({ at: LATER_AT, presence: [anew] }));
+
+    expect(given).toEqual([
+      waiting,
+      {
+        state: 'absent',
+        since: LATER_AT,
+        connection: 'c-1',
+        session: { key: 'explain-a' },
+      },
+      anew,
+    ]);
   });
 
   it.each([

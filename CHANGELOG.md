@@ -24,6 +24,9 @@ may break.
   lineLimit, grace, silenceLimit } })`. New path: `POST /channel/cancel`.
   Assignments are kept in memory: a restart of the app's server keeps
   none.
+- `examples/study-desk`: assignments in an app, handed through its own
+  routes, followed and cancelled on its page; and the guide's section
+  [Assignments](docs/guide.md#assignments).
 
 ### Changed
 

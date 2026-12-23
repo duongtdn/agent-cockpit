@@ -1454,13 +1454,14 @@ made. `cancel` posts to `/channel/cancel`. At each connection the server
 sends the open assignments, the settled ones it remembers and the presence
 of each agent in the loop: `followAssignments` is given each change that
 came while the socket was down, the settlement of an assignment before any
-open one, never a record twice, and `followPresence` each presence that
-changed, `absent` for an agent no longer listed. An assignment the page
-held open that the server neither lists nor remembers is told `lost` when
-the server's process is another than the one that handed it (a restart
-keeps no assignment), and is told no more otherwise. Any page that holds
-the app's token follows every assignment, with its input and its result,
-and may cancel any.
+open one, never a record twice, and `followPresence` `absent` for each agent
+no longer listed, then each presence that changed, its `silentSince`
+included: a session launched anew meanwhile ends on its new agent. An
+assignment the page held open that the server neither lists nor remembers is
+told `lost` when the server's process is another than the one that handed it
+(a restart keeps no assignment), and is told no more otherwise. Any page
+that holds the app's token follows every assignment, with its input and its
+result, and may cancel any.
 
 ### One-shot call
 

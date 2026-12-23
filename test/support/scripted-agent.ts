@@ -21,6 +21,7 @@ import { PLAN, planFileNamedIn, TWO_QUESTIONS } from './questions-and-plans.ts';
 import { tearDownRun } from './real-agent/run-root.ts';
 import { startRealAgentShim } from './real-agent/shim.ts';
 import { houseDesignAnswer } from './scripted-house.ts';
+import { studyDeskAnswer } from './scripted-study-desk.ts';
 
 /** What the fake API answers to every question, at once, except one that asks for a thorough answer. */
 export const SCRIPTED_ANSWER =
@@ -120,7 +121,8 @@ const DESCRIBE_HOUSE_TOOL = 'mcp__plugin_forms_house__describe_house';
  * offers `StructuredOutput` gets {@link SCRIPTED_TRANSLATION} through it,
  * and one whose text holds {@link SCRIPTED_API_FAILURE} an API error 403.
  * A house's design, through the
- * channel of `examples/house-design`, is `scripted-house.ts`'s.
+ * channel of `examples/house-design`, is `scripted-house.ts`'s; the
+ * assignments of `examples/study-desk` are `scripted-study-desk.ts`'s.
  */
 export interface ScriptedAgent {
   /** The temporary folder that holds everything a session writes, removed by {@link close}. */
@@ -229,13 +231,13 @@ export async function startScriptedAgent(appName: string): Promise<ScriptedAgent
  * result, what follows from it (by the tool called); to any other prompt,
  * {@link THOROUGH_ANSWER} when it asks for that, else
  * {@link SCRIPTED_ANSWER}; a house's conversation as `houseDesignAnswer`
- * says. The prompt is read first: after a call the
+ * says, the study desk's as `studyDeskAnswer` says. The prompt is read first: after a call the
  * person interrupted, the agent sends the next prompt in the same message
  * as the call's result.
  */
 const scriptedAnswerTo: FallbackRule = (request) => {
-  const house = houseDesignAnswer(request);
-  if (house !== undefined) return house;
+  const ofAnExample = houseDesignAnswer(request) ?? studyDeskAnswer(request);
+  if (ofAnExample !== undefined) return ofAnExample;
   const messages = request.body?.messages ?? [];
   const last = messages.findLast(({ role }) => role === 'user');
   const prompt = messageText(last);

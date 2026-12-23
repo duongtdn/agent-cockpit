@@ -4,9 +4,10 @@ Drive coding agents, in their real terminal UI, from your app's own web UI.
 
 `@duongtdn/agent-cockpit` is a library for a Node app's server and its browser
 code. The coding agent does the work; the cockpit starts, resumes, watches and
-steers its sessions, and gives the app a framework-free client and, when the app
-wants one, a live terminal mounted in its page. It ships no web UI of its own.
-It works through drivers; Claude Code is the first.
+steers its sessions, carries the app's typed messages and the work it hands to
+the agent, and gives the app a framework-free client and, when the app wants
+one, a live terminal mounted in its page. It ships no web UI of its own. It
+works through drivers; Claude Code is the first.
 
 ## What it does
 
@@ -32,9 +33,13 @@ It works through drivers; Claude Code is the first.
   attaches.
 - **[The channel](docs/guide.md#the-channel)**: the app's messages reach
   the agent as tools of the cockpit's own MCP server: notices the app is
-  told of, and requests the agent waits on until the app answers, settled
-  by an interrupt or the session's end; a denied channel is reported on
-  the session.
+  told of, requests the agent waits on until the app answers, settled by
+  an interrupt or the session's end, and
+  [assignments](docs/guide.md#assignments): work the app's server hands an
+  agent that waits for it, queued while the agent is busy, cancelled when
+  the person says so, its result checked against the app's schema, with
+  the agent's place in the loop told to the page; a denied channel is
+  reported on the session.
 - **[The activity stream](docs/guide.md#the-activity-stream)**: what each
   session does, as events an app follows live from its server or its page,
   across a dropped connection, and read back from the agent's own record
@@ -252,6 +257,11 @@ ask settled, with what settled it.
 a model the agent publishes, drawn on the page; a review the agent waits
 for, answered there; and a review asked for later, which the app's own
 route sends as a prompt that resumes the session.
+[examples/study-desk](examples/study-desk/DEMO.md) shows assignments: a page
+that hands the agent a question to answer or an attempt to check through
+the app's own routes, the line with each one's state, place and result, a
+cancel, the agent's presence, and the agent's own question answered within
+an assignment.
 
 ## Documents
 

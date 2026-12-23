@@ -348,20 +348,17 @@ function takeAssignment(subscriber: AssignmentSubscriber, assignment: ChannelAss
 }
 
 /**
- * Takes the agents in the loop, at each connection: each presence the
- * subscriber has not in that state, then `absent` for each connection it
- * was told in the loop that is listed no longer.
+ * Takes the agents in the loop, at each connection: `absent` for each
+ * connection the subscriber was told in the loop that is listed no longer,
+ * then each presence that stands otherwise than last given. Those that left
+ * come first, as they do live: a session launched anew while the stream was
+ * down has another connection, and a page that keeps one presence for each
+ * key ends on the agent that is there.
  */
 function takePresences(subscriber: PresenceSubscriber, message: ChannelMessage): void {
-  const listed = new Set<string>();
-  for (const each of message.presence) {
-    if (each.connection === undefined) continue;
-    listed.add(each.connection);
-    if (subscriber.told.get(each.connection)?.state !== each.state) takePresence(subscriber, each);
-  }
-  for (const [connection, last] of [...subscriber.told]) {
+  const listed = new Set(message.presence.map(({ connection }) => connection));
+  for (const [connection, { session }] of [...subscriber.told]) {
     if (listed.has(connection)) continue;
-    const { session } = last;
     takePresence(subscriber, {
       state: 'absent',
       since: message.at,
@@ -369,6 +366,19 @@ function takePresences(subscriber: PresenceSubscriber, message: ChannelMessage):
       ...(session === undefined ? {} : { session }),
     });
   }
+  for (const each of message.presence) {
+    if (each.connection === undefined) continue;
+    if (!isSamePresence(subscriber.told.get(each.connection), each)) takePresence(subscriber, each);
+  }
+}
+
+/** Whether a connection's presence stands as last given: its state, since when, and its silence. */
+function isSamePresence(given: ChannelPresence | undefined, listed: ChannelPresence): boolean {
+  return (
+    given?.state === listed.state &&
+    given.since === listed.since &&
+    given.silentSince === listed.silentSince
+  );
 }
 
 /** A presence: given, and kept while its agent is in the loop. */

@@ -1373,6 +1373,46 @@ describe('a unit of work whose session is in the loop', () => {
     },
   );
 
+  it.each<[string, (units: UnitsOfWork) => Promise<unknown>]>([
+    ['a fresh run', (units) => units.run('explain', { file: 'readme' }, { fresh: true })],
+    ['a run with other settings', (units) => units.run('review', { file: 'readme' })],
+  ])(
+    "tells the old agent absent before the next one's first presence over %s, to the app's follower and to the wire's: the key ends on its new agent",
+    async (_title, act) => {
+      followLoop();
+      const wire: ChannelPresence[] = [];
+      world.channels.watch({
+        call: () => {},
+        settled: () => {},
+        assignment: () => {},
+        presence: (presence) => void wire.push(presence),
+      });
+      const units = await openUnits();
+      await awaitsWork();
+      const before = connectionOf();
+      await assign();
+      hook('/turn-ended');
+      world.host.show(KEY, stubScreen('input-box'));
+      const from = presencesTold().length;
+
+      const done = act(units);
+      done.catch(() => undefined);
+      await exits();
+      hook('/start-and-take');
+      await settle();
+      await done;
+      await awaitsWork();
+
+      const session = { key: KEY };
+      expect(connectionOf()).not.toBe(before);
+      expect(presencesTold().slice(from)).toEqual([
+        expect.objectContaining({ state: 'absent', connection: before, session }),
+        expect.objectContaining({ state: 'waiting', connection: connectionOf(), session }),
+      ]);
+      expect(wire).toEqual(presencesTold());
+    },
+  );
+
   it('refuses an assign agent-absent for a key whose session a fresh run is replacing', async () => {
     followLoop();
     exitOnSignal = false;
