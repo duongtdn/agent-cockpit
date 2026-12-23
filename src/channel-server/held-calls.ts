@@ -1,3 +1,4 @@
+import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { type JsonRpcId, rpcProgress, rpcResult } from './json-rpc.js';
 import type { ToolResult } from './tool-results.js';
@@ -19,6 +20,8 @@ export class ChannelClosedError extends Error {
 export interface HoldingCall {
   /** The connection the call came on. */
   readonly connection: string;
+  /** Who made it, where the runtime is told more of a caller than its connection. */
+  readonly caller?: ServedCaller | undefined;
   /** The call's JSON-RPC id: a cancellation names it, the result carries it. */
   readonly rpcId: JsonRpcId;
   /** The call's own progress token; no progress without one. */
@@ -50,6 +53,7 @@ export interface HeldCall {
 
 interface Held {
   readonly connection: string;
+  readonly caller: ServedCaller | undefined;
   readonly rpcId: JsonRpcId;
   readonly stream: EventStream;
   readonly timer: ReturnType<typeof setInterval> | undefined;
@@ -58,10 +62,13 @@ interface Held {
 
 /** A cancellation that matched nothing yet, waiting on the requests in flight when it came. */
 interface KeptCancellation {
-  readonly connection: string;
   readonly rpcId: JsonRpcId;
-  readonly waitingOn: Set<Arrival>;
+  /** The number of the request that carried it: it waits on those accepted before. */
+  readonly carriedBy: number;
 }
+
+/** How many cancellations that match nothing yet are kept for a connection: the oldest goes first. */
+const CANCELLATIONS_KEPT = 32;
 
 /**
  * An HTTP request the endpoint accepted, in flight until its JSON-RPC id and
@@ -76,9 +83,9 @@ export interface Arrival {
   call(connection: string, rpcId: JsonRpcId): ArrivingCall;
 }
 
-/** An HTTP request in flight, with what was in flight when it was accepted: a cancellation it carries waits on no other. */
+/** An HTTP request in flight, numbered as it was accepted: a cancellation it carries waits on none accepted after. */
 export interface AcceptedArrival extends Arrival {
-  readonly before: ReadonlySet<Arrival>;
+  readonly number: number;
 }
 
 /** A call of a tool of the server whose input is being checked. */
@@ -109,9 +116,13 @@ interface Arriving {
 export class HeldCalls {
   readonly #progressIntervalMs: number;
   readonly #held = new Set<Held>();
-  readonly #inFlight = new Set<Arrival>();
+  /** In the order they were accepted. */
+  readonly #inFlight = new Set<AcceptedArrival>();
+  /** How many requests were accepted. */
+  #accepted = 0;
   readonly #arriving = new Set<Arriving>();
-  readonly #kept = new Set<KeptCancellation>();
+  /** By connection, oldest first. */
+  readonly #kept = new Map<string, KeptCancellation[]>();
   /** The connection of each request in flight whose token was read, and whether it was closed since. */
   readonly #authenticated = new Map<Arrival, { readonly connection: string; closed: boolean }>();
   #closed = false;
@@ -127,16 +138,16 @@ export class HeldCalls {
   }
 
   /**
-   * Counts an HTTP request in flight from now on, remembering what was in
-   * flight before it, which a cancellation it carries may wait on.
+   * Counts an HTTP request in flight from now on, numbered: a cancellation
+   * it carries may wait on those in flight accepted before it.
    *
    * @returns The request in flight.
    */
   accept(): AcceptedArrival {
-    const before = new Set(this.#inFlight);
+    this.#accepted += 1;
     let settled = false;
-    const arrival = {
-      before,
+    const arrival: AcceptedArrival = {
+      number: this.#accepted,
       authenticated: (connection: string) => {
         this.#authenticated.set(arrival, { connection, closed: false });
       },
@@ -169,8 +180,8 @@ export class HeldCalls {
    * Acts on a `notifications/cancelled`: releases every held call of the
    * connection whose JSON-RPC id is `rpcId`, and drops every such call
    * arriving. Matching none, it waits, once, on the requests that were in
-   * flight when it came, and lapses when none is left: it never touches a
-   * call accepted after it.
+   * flight when it came, and lapses when none is left, or when 32 later ones
+   * of its connection wait: it never touches a call accepted after it.
    *
    * @param connection - The connection it came on.
    * @param rpcId - The id it names.
@@ -192,8 +203,26 @@ export class HeldCalls {
       }
     }
     if (matched) return;
-    const waitingOn = new Set([...carrier.before].filter((other) => this.#inFlight.has(other)));
-    if (waitingOn.size > 0) this.#kept.add({ connection, rpcId, waitingOn });
+    if (!this.#arrivesBefore(carrier.number)) return;
+    const kept = this.#kept.get(connection) ?? [];
+    kept.push({ rpcId, carriedBy: carrier.number });
+    if (kept.length > CANCELLATIONS_KEPT) kept.shift();
+    this.#kept.set(connection, kept);
+  }
+
+  /**
+   * Acts on a `notifications/cancelled` whose sender could not be judged:
+   * releases the held call it names, when it is one of those the sender may
+   * end. It waits on nothing.
+   *
+   * @param callers - The callers whose calls it may end.
+   * @param rpcId - The id it names.
+   */
+  cancelOf(callers: readonly ServedCaller[], rpcId: JsonRpcId): void {
+    for (const held of [...this.#held]) {
+      if (held.caller === undefined || held.rpcId !== rpcId) continue;
+      if (callers.includes(held.caller)) this.#release(held);
+    }
   }
 
   /**
@@ -204,7 +233,7 @@ export class HeldCalls {
    * @returns The held call.
    */
   hold(call: HoldingCall): HeldCall {
-    const { connection, rpcId, progressToken, stream, released } = call;
+    const { connection, caller, rpcId, progressToken, stream, released } = call;
     let progress = 0;
     const timer =
       progressToken === undefined
@@ -212,7 +241,7 @@ export class HeldCalls {
         : setInterval(() => {
             if (this.#held.has(held)) stream.send(rpcProgress(progressToken, ++progress));
           }, this.#progressIntervalMs);
-    const held: Held = { connection, rpcId, stream, timer, released };
+    const held: Held = { connection, caller, rpcId, stream, timer, released };
     this.#held.add(held);
     stream.onClose(() => this.#release(held));
     return {
@@ -248,7 +277,7 @@ export class HeldCalls {
     for (const read of this.#authenticated.values()) {
       if (read.connection === connection) read.closed = true;
     }
-    for (const kept of [...this.#kept]) if (kept.connection === connection) this.#kept.delete(kept);
+    this.#kept.delete(connection);
   }
 
   /**
@@ -268,22 +297,30 @@ export class HeldCalls {
   }
 
   /** An HTTP request in flight has its id known: as a call arriving, or as nothing to wait on. */
-  #known(arrival: Arrival, arriving: Arriving | undefined): void {
+  #known(arrival: AcceptedArrival, arriving: Arriving | undefined): void {
     this.#inFlight.delete(arrival);
     this.#authenticated.delete(arrival);
-    for (const kept of [...this.#kept]) {
-      if (!kept.waitingOn.delete(arrival)) continue;
-      if (
-        arriving !== undefined &&
-        arriving.connection === kept.connection &&
-        arriving.rpcId === kept.rpcId
-      ) {
-        arriving.cancelled = true;
-        this.#kept.delete(kept);
-      } else if (kept.waitingOn.size === 0) {
-        this.#kept.delete(kept);
-      }
+    for (const [connection, kept] of this.#kept) {
+      const left = kept.filter(({ rpcId, carriedBy }) => {
+        if (
+          arriving?.connection === connection &&
+          arriving.rpcId === rpcId &&
+          arrival.number < carriedBy
+        ) {
+          arriving.cancelled = true;
+          return false;
+        }
+        return this.#arrivesBefore(carriedBy);
+      });
+      if (left.length === 0) this.#kept.delete(connection);
+      else this.#kept.set(connection, left);
     }
+  }
+
+  /** Whether a request accepted before another, by its number, is still in flight. */
+  #arrivesBefore(number: number): boolean {
+    const [oldest] = this.#inFlight;
+    return oldest !== undefined && oldest.number < number;
   }
 
   /** The agent let go of a held call: its stream ended, its owner told. Nothing for one no longer held. */

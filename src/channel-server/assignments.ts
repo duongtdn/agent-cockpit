@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Channel } from '../channel/index.js';
 import { type Issue, issuesOf } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
+import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { ChannelClosedError, type HeldCall, type HeldCalls } from './held-calls.js';
 import type { JsonRpcId } from './json-rpc.js';
@@ -51,6 +52,8 @@ export type Checked = Awaited<ReturnType<Schema['safeParseAsync']>>;
 /** A call of the tool an agent waits on, at its step. */
 export interface WaitingCall {
   readonly connection: string;
+  /** Who made it, where the runtime is told more of a caller than its connection. */
+  readonly caller?: ServedCaller | undefined;
   readonly rpcId: JsonRpcId;
   /** The call's `_meta` as received, frozen. */
   readonly meta: Readonly<Record<string, unknown>>;
@@ -336,6 +339,7 @@ export class Assignments {
       meta: call.meta,
       call: this.#options.held.hold({
         connection,
+        caller: call.caller,
         rpcId: call.rpcId,
         progressToken: call.progressToken,
         stream: call.stream,

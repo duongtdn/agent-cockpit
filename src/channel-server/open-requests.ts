@@ -1,5 +1,6 @@
 import { CockpitError, issuesOf } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
+import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { ChannelClosedError, type HeldCall, type HeldCalls } from './held-calls.js';
 import type { JsonRpcId } from './json-rpc.js';
@@ -27,6 +28,8 @@ export interface Schema {
 export interface OpeningRequest {
   /** The call, frozen. */
   readonly call: ChannelCall;
+  /** Who made it, where the runtime is told more of a caller than its connection. */
+  readonly caller?: ServedCaller | undefined;
   /** The call's JSON-RPC id: a cancellation names it, the result carries it. */
   readonly rpcId: JsonRpcId;
   /** The request's output schema, which an answer must fit. */
@@ -79,9 +82,10 @@ export class OpenRequests {
    * @param request - See {@link OpeningRequest}.
    */
   open(request: OpeningRequest): void {
-    const { call, rpcId, output, progressToken, stream } = request;
+    const { call, caller, rpcId, output, progressToken, stream } = request;
     const held = this.#options.held.hold({
       connection: call.connection,
+      caller,
       rpcId,
       progressToken,
       stream,

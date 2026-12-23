@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classify } from '../../src/channel-server/json-rpc.ts';
+import { classify, isJsonRpcId } from '../../src/channel-server/json-rpc.ts';
 
 /** What a parsed body is to the endpoint: a request, a notification, a client's response, or invalid. */
 
@@ -48,5 +48,18 @@ describe('classifying a JSON-RPC message', () => {
     [{ jsonrpc: '2.0', id: 1 }],
   ])('finds invalid: %j', (message) => {
     expect(classify(message)).toEqual({ kind: 'invalid' });
+  });
+
+  it('takes an id of 256 characters and none longer: a request’s, a response’s, the one a cancellation names', () => {
+    const [most, over] = ['x'.repeat(256), 'x'.repeat(257)];
+
+    expect(classify({ jsonrpc: '2.0', id: most, method: 'ping' })).toMatchObject({ id: most });
+    expect(classify({ jsonrpc: '2.0', id: most, result: {} })).toMatchObject({ kind: 'response' });
+    expect(isJsonRpcId(most)).toBe(true);
+
+    expect(classify({ jsonrpc: '2.0', id: over, method: 'ping' })).toEqual({ kind: 'invalid' });
+    expect(classify({ jsonrpc: '2.0', id: over, result: {} })).toEqual({ kind: 'invalid' });
+    // What the endpoint reads the `requestId` of a cancellation with.
+    expect(isJsonRpcId(over)).toBe(false);
   });
 });

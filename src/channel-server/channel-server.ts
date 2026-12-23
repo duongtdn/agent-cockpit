@@ -11,7 +11,8 @@ import {
   type Checked,
   type EndingCall,
 } from './assignments.js';
-import { readBodyWithin } from './body.js';
+import { type BodyLimits, readBodyWhole, readBodyWithin } from './body.js';
+import type { Caller, RefusedCaller, ServedCaller } from './caller.js';
 import { checkedDeclaration, type Tool } from './declaration-check.js';
 import { type EventStream, openEventStream } from './event-stream.js';
 import { type AcceptedArrival, type Arrival, HeldCalls } from './held-calls.js';
@@ -19,6 +20,7 @@ import {
   classify,
   isJsonRpcId,
   type JsonRpcId,
+  type JsonRpcMessage,
   RPC_ERROR,
   rpcError,
   rpcResult,
@@ -41,6 +43,12 @@ const PROTOCOL_VERSIONS = ['2025-11-25'] as const;
 
 /** The largest body taken: far above any call an agent makes, so that a larger one is refused rather than held. */
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+/** The largest body read of a request whose token could not be judged: a cancellation is far smaller. */
+const MAX_CANCELLATION_BYTES = 8 * 1024;
+
+/** How long such a body may take where bodies have no limits of their own. */
+const CANCELLATION_WITHIN_MS = 30_000;
 
 /** How often a request's progress is sent by default: a keep-alive the agent's client resets its idle limit on. */
 const PROGRESS_INTERVAL_MS = 15_000;
@@ -82,9 +90,14 @@ export interface ChannelServerOptions {
    * one MCP client (in a session, one launch of the agent): calls and
    * cancellations are matched by connection and JSON-RPC id, and the
    * client's ids are unique only within it. It may look the token up
-   * asynchronously.
+   * asynchronously. One that tells clients apart by more than their token
+   * reads the request and answers a {@link Caller}: it may refuse the
+   * request, and is asked again, by the caller, whether it still stands.
    */
-  readonly authenticate: (token: string) => string | undefined | Promise<string | undefined>;
+  readonly authenticate: (
+    token: string,
+    request: IncomingMessage,
+  ) => string | undefined | Caller | Promise<string | undefined | Caller>;
   /** Told what the runtime learns. */
   readonly sinks: ChannelSinks;
   /**
@@ -111,6 +124,13 @@ export interface ChannelServerOptions {
    * assignment is lost (an hour).
    */
   readonly assignments?: Partial<AssignmentLimits> | undefined;
+  /**
+   * The limits of a request's body, for an endpoint anyone may reach: a body
+   * past one is refused and cut there, never read to its end, and every
+   * request refused before its body ended has its connection closed. Without
+   * it a body is read to its end, whatever its size, and refused over 16 MiB.
+   */
+  readonly body?: BodyLimits | undefined;
 }
 
 /** The channel's runtime: its endpoint, its requests and its assignments. */
@@ -245,6 +265,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const endpoint = new Endpoint({
     serverInfo: options.serverInfo,
     authenticate: options.authenticate,
+    body: options.body,
     reportFailure: options.reportFailure,
     channel,
     tools,
@@ -281,6 +302,7 @@ interface EndpointContext {
   readonly instructions: string | undefined;
   readonly serverInfo: ChannelServerOptions['serverInfo'];
   readonly authenticate: ChannelServerOptions['authenticate'];
+  readonly body: BodyLimits | undefined;
   readonly reportFailure: ChannelServerOptions['reportFailure'];
   readonly clock: () => Date;
   readonly sinks: ChannelSinks;
@@ -294,10 +316,26 @@ interface EndpointContext {
 interface ToolCall {
   readonly name: string;
   readonly connection: string;
+  readonly caller: ServedCaller | undefined;
   readonly rpcId: JsonRpcId;
   readonly args: Record<string, unknown>;
   readonly meta: Readonly<Record<string, unknown>>;
 }
+
+/** The client a request is from; no caller for one told by its token alone. */
+interface Client {
+  readonly connection: string;
+  readonly caller?: ServedCaller;
+}
+
+/** A sender that names no client. */
+interface Newcomer {
+  readonly caller: ServedCaller;
+  readonly begin: () => { readonly session: string } | RefusedCaller;
+}
+
+/** The methods that need a client. */
+const CLIENTS_METHODS: readonly string[] = ['tools/list', 'tools/call'];
 
 /** A message the agent calls: an assignment's name is no tool. */
 type CalledMessage = Notice | Request;
@@ -343,7 +381,9 @@ class Endpoint {
   ): Promise<void> {
     const admitted = await this.#admit(request, response, arrival);
     if (admitted === undefined) return;
-    const { connection, text } = admitted;
+    // One synchronous step from here, but for a tool's schema: what was read before the body is read anew.
+    const { client, text } = admitted;
+    if (client.caller?.valid() === false) return answer(response, 401);
     let body: unknown;
     try {
       body = JSON.parse(text);
@@ -351,17 +391,20 @@ class Endpoint {
       return writeJson(response, 400, rpcError(null, RPC_ERROR.parse));
     }
     const message = classify(body);
+    if (message.kind === 'invalid') {
+      return writeJson(response, 400, rpcError(null, RPC_ERROR.invalidRequest));
+    }
+    if (!('connection' in client)) return this.#serveNewcomer(response, client, message);
     switch (message.kind) {
-      case 'invalid':
-        return writeJson(response, 400, rpcError(null, RPC_ERROR.invalidRequest));
       case 'response':
         return answer(response, 202);
-      case 'notification':
-        if (message.method === 'notifications/cancelled') {
-          const requestId = (message.params as { requestId?: unknown } | undefined)?.requestId;
-          if (isJsonRpcId(requestId)) this.#context.held.cancel(connection, requestId, arrival);
+      case 'notification': {
+        const cancelled = cancelledBy(message);
+        if (cancelled !== undefined) {
+          this.#context.held.cancel(client.connection, cancelled, arrival);
         }
         return answer(response, 202);
+      }
       case 'request':
         if (message.method !== 'tools/call') {
           return writeJson(
@@ -370,44 +413,104 @@ class Endpoint {
             this.#answerOf(message.id, message.method, message.params),
           );
         }
-        return this.#call(response, arrival, connection, message.id, message.params);
+        return this.#call(response, arrival, client, message.id, message.params);
     }
+  }
+
+  /** Serves a sender that names no client: `initialize` makes it one; a `ping` or a method there is none of needs none. */
+  #serveNewcomer(
+    response: ServerResponse,
+    { begin }: Newcomer,
+    message: Exclude<JsonRpcMessage, { kind: 'invalid' }>,
+  ): undefined {
+    if (message.kind !== 'request' || CLIENTS_METHODS.includes(message.method)) {
+      return answer(response, 400);
+    }
+    const { id, method, params } = message;
+    const begun = method === 'initialize' ? begin() : undefined;
+    if (begun !== undefined && 'refused' in begun) return refuse(response, begun);
+    const named = begun === undefined ? {} : { 'mcp-session-id': begun.session };
+    writeJson(response, 200, this.#answerOf(id, method, params), named);
+    return undefined;
   }
 
   /**
    * The checks before a message is read: a browser-like request, the token,
-   * the method, the body's size. A request refused is answered here.
+   * the method, the body's limits. A request refused is answered here.
    *
-   * @returns The connection and the body's text; `undefined` once answered,
+   * @returns Who sent it and the body's text; `undefined` once answered,
    * or when the agent left while it sent the body.
    */
   async #admit(
     request: IncomingMessage,
     response: ServerResponse,
     arrival: AcceptedArrival,
-  ): Promise<{ connection: string; text: string } | undefined> {
+  ): Promise<{ client: Client | Newcomer; text: string } | undefined> {
     // Before the token: a page learns nothing of the runtime's answer to one.
-    if (request.headers.origin !== undefined) return answer(response, 403);
+    if (request.headers.origin !== undefined) return this.#turnAway(response, 403);
     const token = bearerToken(request.headers.authorization);
-    if (token === undefined) return answer(response, 401);
-    let connection: string | undefined;
+    if (token === undefined) return this.#turnAway(response, 401);
+    let given: string | undefined | Caller;
     try {
-      connection = await this.#context.authenticate(token);
+      given = await this.#context.authenticate(token, request);
     } catch (cause) {
       this.#context.reportFailure(cause);
       return answer(response, 500);
     }
-    if (connection === undefined) return answer(response, 401);
+    if (given === undefined) return this.#turnAway(response, 401);
+    if (typeof given === 'object' && 'refused' in given) {
+      if (given.mayCancel === undefined) return refuse(response, given);
+      await this.#cancelUnjudged(request, given.mayCancel);
+      return refuse(response, given, request);
+    }
+    const client = clientOf(given);
     // Known from here: closing the connection drops the call its body carries.
-    arrival.authenticated(connection);
-    if (request.method !== 'POST') return answer(response, 405, { allow: 'POST' });
-    const text = await readBodyWithin(request, MAX_BODY_BYTES).catch(
-      (): typeof CONNECTION_LOST => CONNECTION_LOST,
-    );
+    if ('connection' in client) arrival.authenticated(client.connection);
+    if (request.method !== 'POST') return this.#turnAway(response, 405, { allow: 'POST' });
+    const { body: limits } = this.#context;
+    const read = await (limits === undefined
+      ? readBodyWhole(request, MAX_BODY_BYTES)
+      : readBodyWithin(request, limits));
+    if ('text' in read) return { client, text: read.text };
     // The agent left while it sent the body: nothing to say.
-    if (text === CONNECTION_LOST) return;
-    if (text === undefined) return answer(response, 413);
-    return { connection, text };
+    if (read.failed === 'lost') return;
+    if (limits === undefined) return answer(response, 413);
+    return refuse(response, { refused: read.failed === 'too-large' ? 413 : 408 }, request);
+  }
+
+  /**
+   * Reads the body of a request whose token could not be judged, for the one
+   * thing still heard from it: a cancellation of a held call that very token
+   * opened, which the agent sends once only.
+   */
+  async #cancelUnjudged(
+    request: IncomingMessage,
+    mayCancel: readonly ServedCaller[],
+  ): Promise<void> {
+    const read = await readBodyWithin(request, {
+      maxBytes: MAX_CANCELLATION_BYTES,
+      withinMs: this.#context.body?.withinMs ?? CANCELLATION_WITHIN_MS,
+    });
+    if (!('text' in read)) return;
+    let body: unknown;
+    try {
+      body = JSON.parse(read.text);
+    } catch {
+      return;
+    }
+    // The calls held now, not when the token was looked up.
+    const cancelled = cancelledBy(classify(body));
+    if (cancelled !== undefined) this.#context.held.cancelOf(mayCancel, cancelled);
+  }
+
+  /** Answers a request the runtime's own checks refuse; where bodies have limits, its connection is closed. */
+  #turnAway(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string> = {},
+  ): undefined {
+    if (this.#context.body === undefined) return answer(response, status, headers);
+    return refuse(response, { refused: status });
   }
 
   /** The answer to a request other than `tools/call`. */
@@ -441,7 +544,7 @@ class Endpoint {
   async #call(
     response: ServerResponse,
     arrival: Arrival,
-    connection: string,
+    { connection, caller }: Client,
     rpcId: JsonRpcId,
     params: unknown,
   ): Promise<void> {
@@ -462,7 +565,7 @@ class Endpoint {
     }
     const arriving = arrival.call(connection, rpcId);
     const stream = openEventStream(response);
-    const call: ToolCall = { name, connection, rpcId, args, meta: deepFrozen(meta) };
+    const call: ToolCall = { name, connection, caller, rpcId, args, meta: deepFrozen(meta) };
     let checked: CheckedCall | undefined;
     try {
       checked = await this.#checked(called, args);
@@ -473,6 +576,7 @@ class Endpoint {
     // One synchronous step from here: what the agent let go meanwhile is dropped.
     try {
       if (arriving.dropped || stream.gone || this.#context.held.closed) return stream.end();
+      if (caller?.valid() === false) return stream.end();
       if (checked === undefined) {
         stream.send(rpcError(rpcId, RPC_ERROR.internal));
         return stream.end();
@@ -534,7 +638,7 @@ class Endpoint {
    */
   #answerTo(call: ToolCall, stream: EventStream, checked: CheckedCall): ToolResult | undefined {
     const { assignments } = this.#context;
-    const { connection, rpcId, meta } = call;
+    const { connection, caller, rpcId, meta } = call;
     const news = assignments.called(connection);
     if (news !== undefined) {
       // A message's call is told as a refusal that says what ended: its input was never judged.
@@ -545,6 +649,7 @@ class Endpoint {
       case 'next':
         return assignments.next({
           connection,
+          caller,
           rpcId,
           meta,
           progressToken: progressTokenOf(meta),
@@ -631,6 +736,7 @@ class Endpoint {
     }
     this.#context.requests.open({
       call: record,
+      caller: call.caller,
       rpcId: call.rpcId,
       output: message.output as unknown as Schema,
       progressToken: progressTokenOf(call.meta),
@@ -695,8 +801,6 @@ function protocolVersionFor(params: unknown): string {
   return typeof asked === 'string' && spoken.includes(asked) ? asked : (spoken.at(-1) ?? '');
 }
 
-const CONNECTION_LOST = Symbol('the connection was lost');
-
 /** A sink, told of the call, had it let go (its connection closed): its stream ends with no result. */
 const DROPPED = Symbol('the call was dropped at its step');
 
@@ -706,6 +810,45 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function bearerToken(header: string | undefined): string | undefined {
   return /^Bearer (\S+)$/.exec(header ?? '')?.[1];
+}
+
+/** What `authenticate` answered, as the endpoint reads it: a text names the connection alone. */
+function clientOf(given: string | Exclude<Caller, RefusedCaller>): Client | Newcomer {
+  if (typeof given === 'string') return { connection: given };
+  if ('begin' in given) return { caller: given, begin: given.begin };
+  return { connection: given.connection, caller: given };
+}
+
+/** The JSON-RPC id a `notifications/cancelled` names; nothing for any other message, or one that names none. */
+function cancelledBy(message: JsonRpcMessage): JsonRpcId | undefined {
+  if (message.kind !== 'notification' || message.method !== 'notifications/cancelled') return;
+  const requestId = (message.params as { requestId?: unknown } | undefined)?.requestId;
+  return isJsonRpcId(requestId) ? requestId : undefined;
+}
+
+/**
+ * Refuses a request, with a text its agent may read or none, and closes its
+ * connection, whatever is left of its body unread.
+ *
+ * @param response - Its response.
+ * @param refusal - The status, and the text.
+ * @param cut - The request, when its body was given up on the way: destroyed
+ * once the answer was written, or its client would read a broken connection
+ * in place of it.
+ */
+function refuse(
+  response: ServerResponse,
+  { refused, text }: { readonly refused: number; readonly text?: string },
+  cut?: IncomingMessage,
+): undefined {
+  if (cut !== undefined) response.once('finish', () => cut.destroy());
+  response.writeHead(refused, {
+    connection: 'close',
+    ...(refused === 405 ? { allow: 'POST' } : {}),
+    ...(text === undefined ? {} : { 'content-type': 'text/plain; charset=utf-8' }),
+  });
+  response.end(text);
+  return undefined;
 }
 
 /** Answers with a status and no body; gives nothing, so that a check can `return` it. */
@@ -718,6 +861,13 @@ function answer(
   return undefined;
 }
 
-function writeJson(response: ServerResponse, status: number, message: object): void {
-  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(message));
+function writeJson(
+  response: ServerResponse,
+  status: number,
+  message: object,
+  headers: Record<string, string> = {},
+): void {
+  response
+    .writeHead(status, { 'content-type': 'application/json', ...headers })
+    .end(JSON.stringify(message));
 }

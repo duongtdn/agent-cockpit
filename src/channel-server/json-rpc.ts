@@ -1,6 +1,9 @@
 /** A JSON-RPC id: a string or a number, compared by value and type. */
 export type JsonRpcId = string | number;
 
+/** The longest text taken for an id, in characters: each is kept, and no agent's comes near it. */
+const MAX_ID_LENGTH = 256;
+
 /** What a parsed body is to the endpoint. */
 export type JsonRpcMessage =
   | {
@@ -23,8 +26,8 @@ export const RPC_ERROR = {
 } as const;
 
 /**
- * Tells what a parsed body is: a request (a method and an id that is a
- * string or a number), a notification (a method and no id member), a
+ * Tells what a parsed body is: a request (a method and an id, see
+ * {@link isJsonRpcId}), a notification (a method and no id member), a
  * response of the client's (no method; a result or an error), or invalid —
  * a batch among them, since MCP 2025-11-25 has none.
  *
@@ -81,10 +84,11 @@ export function rpcProgress(progressToken: JsonRpcId, progress: number): object 
 const INVALID: JsonRpcMessage = { kind: 'invalid' };
 
 /**
- * Whether a value can be a JSON-RPC id: a string or a number.
+ * Whether a value can be a JSON-RPC id: a number, or a string of 256
+ * characters at most.
  *
  * @param id - The value, as it came.
  */
 export function isJsonRpcId(id: unknown): id is JsonRpcId {
-  return typeof id === 'string' || typeof id === 'number';
+  return typeof id === 'string' ? id.length <= MAX_ID_LENGTH : typeof id === 'number';
 }

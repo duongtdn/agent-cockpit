@@ -23,6 +23,7 @@ import {
   toldOf,
   toolCall,
 } from '../support/channel-client.ts';
+import { sendInMemory } from '../support/channel-in-memory.ts';
 import { eventually } from '../support/eventually.ts';
 
 /**
@@ -322,6 +323,33 @@ describe('a call let go before it opened', () => {
       'launch-1',
       'launch-2',
     ]);
+  });
+
+  it('keeps the latest 32 of a connection that match nothing yet, and another connection’s own', async () => {
+    const served = await serveChannel();
+    const send = (message: unknown, token = TOKEN, bodyHeld = false) =>
+      sendInMemory(served.server.handle, token, message, bodyHeld);
+    const ids = Array.from({ length: 33 }, (_, index) => index + 1);
+
+    // The other's comes first of all: the oldest cancellation kept.
+    const others = send(review(1), OTHER_TOKEN, true);
+    const calls = ids.map((id) => send(review(id), TOKEN, true));
+    const otherCancelled = send(cancellation(1), OTHER_TOKEN);
+    await eventually(() => expect(otherCancelled.status).toBe(202));
+    for (const id of ids) {
+      const sent = send(cancellation(id));
+      await eventually(() => expect(sent.status).toBe(202));
+    }
+    expect(served.told).toEqual([]);
+
+    for (const call of [others, ...calls]) call.release();
+    await afterARoundTrip(served);
+
+    expect(served.told).toEqual([
+      ['requestOpened', expect.objectContaining({ connection: 'launch-1' })],
+    ]);
+    expect(calls.filter(({ ended }) => !ended)).toEqual([calls[0]]);
+    expect(calls.slice(1).flatMap(({ frames }) => frames)).toEqual([]);
   });
 });
 
