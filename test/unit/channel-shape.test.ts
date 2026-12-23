@@ -7,6 +7,7 @@ import type {
   ChannelAssignment,
   ChannelCall,
   ChannelPresence,
+  ChannelRequest,
   ChannelSettled,
   Cockpit,
   CockpitOptions,
@@ -69,6 +70,121 @@ describe("a declaration's shape", () => {
     expect(() => channel.on('nope', () => {})).toBeDefined();
     // @ts-expect-error: a notice is not followed
     expect(() => channel.follow('publishModel', () => {})).toBeDefined();
+  });
+
+  it('types what `on` gives by the message named, a declaration’s only one too, on both sides', () => {
+    type One = { readonly say: (typeof QUEST)['say'] };
+    const channel = { on: () => () => {} } as unknown as Cockpit<One>['channel'];
+
+    channel.on('say', (call) =>
+      expectTypeOf(call).toEqualTypeOf<ChannelCall<'say', { text: string }>>(),
+    );
+    // @ts-expect-error: a name the declaration does not hold
+    expect(() => channel.on('ask', () => {})).toBeDefined();
+    expectTypeOf<CockpitClient<One>['channel']['on']>().toEqualTypeOf<(typeof channel)['on']>();
+  });
+
+  it('types what `follow` gives by the request named, a declaration’s only one too, on both sides', () => {
+    // Its members do nothing: what is checked is what the compiler takes.
+    const channel = { follow: () => () => {} } as unknown as Cockpit<typeof QUEST>['channel'];
+
+    channel.follow(
+      'ask',
+      (request) =>
+        expectTypeOf(request).toEqualTypeOf<ChannelRequest<'ask', { question: string }>>(),
+      (settled) => expectTypeOf(settled).toEqualTypeOf<ChannelSettled<'ask'>>(),
+    );
+    // @ts-expect-error: a notice is not followed
+    expect(() => channel.follow('say', () => {})).toBeDefined();
+    // @ts-expect-error: an assignment is not followed as a request
+    expect(() => channel.follow('check', () => {})).toBeDefined();
+    // @ts-expect-error: a name the declaration does not hold
+    expect(() => channel.follow('nope', () => {})).toBeDefined();
+    expectTypeOf<CockpitClient<typeof QUEST>['channel']['follow']>().toEqualTypeOf<
+      (typeof channel)['follow']
+    >();
+
+    // Of several requests, each has its own input.
+    const several = { follow: () => () => {} } as unknown as Cockpit<{
+      readonly ask: (typeof QUEST)['ask'];
+      readonly awaitReview: (typeof HOUSE)['awaitReview'];
+    }>['channel'];
+    several.follow('ask', ({ message, input }) => {
+      expectTypeOf(message).toEqualTypeOf<'ask'>();
+      expectTypeOf(input).toEqualTypeOf<{ question: string }>();
+    });
+    several.follow('awaitReview', ({ input }) => {
+      expectTypeOf(input).toEqualTypeOf<{ summary: string }>();
+    });
+  });
+
+  it('takes a name `on` and `follow` know only as a type parameter: a helper of an app’s, generic over the message or over the declaration', () => {
+    type Two = {
+      readonly say: (typeof QUEST)['say'];
+      readonly ask: (typeof QUEST)['ask'];
+      readonly awaitReview: (typeof HOUSE)['awaitReview'];
+    };
+    type One = { readonly ask: (typeof QUEST)['ask'] };
+    // Never called: what is checked is what the compiler takes, and what it types the handler's.
+    const helpers = {
+      served<M extends 'ask' | 'awaitReview'>(cockpit: Cockpit<Two>, message: M) {
+        cockpit.channel.on(message, (call) => {
+          sameType<typeof call.message, M>(true);
+          sameType<typeof call.input, CallInput<Two, M>>(true);
+        });
+        cockpit.channel.follow(
+          message,
+          (request) => {
+            sameType<typeof request.input, CallInput<Two, M>>(true);
+            const input: { question: string } | { summary: string } = request.input;
+            return input;
+          },
+          (settled) => sameType<typeof settled.message, M>(true),
+        );
+      },
+      browsed<M extends 'ask' | 'awaitReview'>(client: CockpitClient<Two>, message: M) {
+        client.channel.on(message, ({ input }) => sameType<typeof input, CallInput<Two, M>>(true));
+        client.channel.follow(message, ({ input }) =>
+          sameType<typeof input, CallInput<Two, M>>(true),
+        );
+      },
+      ofOne<M extends 'ask'>(cockpit: Cockpit<One>, client: CockpitClient<One>, message: M) {
+        cockpit.channel.follow(message, () => {});
+        client.channel.follow(message, () => {});
+      },
+      misnamed<M extends 'say' | 'ask'>(cockpit: Cockpit<Two>, message: M) {
+        // @ts-expect-error: one of the names is a notice's
+        cockpit.channel.follow(message, () => {});
+      },
+      anyServed<C extends ChannelShape, M extends Extract<keyof C, string>>(
+        cockpit: Cockpit<C>,
+        name: Extract<keyof C, string>,
+        message: M,
+      ) {
+        cockpit.channel.on(name, () => {});
+        cockpit.channel.on(message, (call) => sameType<typeof call.message, M>(true));
+      },
+      anyBrowsed<C extends ChannelShape, M extends Extract<keyof C, string>>(
+        client: CockpitClient<C>,
+        name: Extract<keyof C, string>,
+        message: M,
+      ) {
+        client.channel.on(name, () => {});
+        client.channel.on(message, () => {});
+      },
+      // A bare cockpit names no message: a name that is any's is taken, as a declaration of none has it.
+      bare(cockpit: Cockpit, client: CockpitClient, name: never, handler: never) {
+        cockpit.channel.on(name, handler);
+        cockpit.channel.follow(name, handler);
+        client.channel.on(name, handler);
+        client.channel.follow(name, handler);
+      },
+      forwarded(cockpit: Cockpit<Two>, ...given: Parameters<Cockpit<Two>['channel']['on']>) {
+        cockpit.channel.on(...given);
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(8);
   });
 
   it('tells a message’s kind at run time, and nothing of a name it lacks', () => {

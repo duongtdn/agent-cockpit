@@ -107,7 +107,11 @@
  * assignments and cancels them, the agent returns one, says it cannot be
  * done, names another id or returns a result that does not fit; and the
  * app's handler re-enters the cockpit when a command armed it: told of an
- * assignment, it cancels one or hands another, there and then. (W1) a live
+ * assignment, it cancels one or hands another, there and then, or starts a
+ * follower; and a follower started late re-enters it at the first record it
+ * is given, one that stood as it began or one told since; and a follower of
+ * the requests started late cancels the assignment the first request it is
+ * given was made within. (W1) a live
  * session lists `next-assignment` exactly while its agent's presence is
  * `waiting`, read at every list told and once each command ran, but for a
  * session being taken back; (W2) every assignment a cockpit told `queued`
@@ -125,7 +129,10 @@
  * assignment's message, and the wire's watch) is told the same sequence
  * for each assignment: `queued` any number of times at falling places,
  * then `taken` at most once, then one settlement, nothing after, and no
- * record twice.
+ * record twice; one started late is told the end of that sequence, for
+ * each assignment open as it began and each handed since; (W7) a follower
+ * of the requests started late is given each request open as it began and
+ * each opened since, once, then told it settled, once.
  *
  * What it tries is said in `test/support/generated-tests.ts`: a fixed seed,
  * unless its variables name another. A failure prints the shrunk sequence
@@ -435,12 +442,16 @@ const SETTLED_STATES: readonly string[] = ['done', 'failed', 'cancelled', 'lost'
 
 /** Who is told of a cockpit's assignments: two followers of the message, and the wire's watch. */
 const FOLLOWERS = ['first', 'second', 'wire'] as const;
-type Follower = (typeof FOLLOWERS)[number];
+/** One of them, or a follower of the message started late. */
+type Follower = (typeof FOLLOWERS)[number] | `late ${number}`;
 
-/** What the app's first follower does, once, from inside its handler as it is next told of an assignment. */
-type Reentry =
-  | { readonly act: 'cancel'; readonly which: 'same' | number }
+/** What a follower does of the loop, once, from inside its handler as it is told of an assignment. */
+type LoopAct =
+  | { readonly act: 'cancel'; readonly which: 'same' | 'newest-open' | number }
   | { readonly act: 'assign'; readonly key: string };
+
+/** What the app's first follower does so, once armed: an act of the loop, or a late follower started, itself armed. */
+type Reentry = LoopAct | { readonly act: 'follow'; readonly then: LoopAct };
 
 /** One telling of an assignment to a follower: its state, and its place while queued. */
 interface Telling {
@@ -474,7 +485,7 @@ interface AcrossRestarts {
   handed(key: string, id: string): void;
   /** Whether the key's session is being taken back by the cockpit open now. */
   isTakenBack(key: string): boolean;
-  /** Notes a breach of W1–W6. */
+  /** Notes a breach of W1–W7. */
   loopBreach(what: string): void;
 }
 
@@ -488,7 +499,7 @@ function listsWork(session: Session | undefined): boolean {
 /**
  * The channel as the world drives it: the agent's calls made in memory, the
  * app's answers, the assignments it hands and cancels, and what the
- * properties M1–M7 and W1–W6 look at.
+ * properties M1–M7 and W1–W7 look at.
  */
 class ChannelWatch {
   /** Each breach of M1–M7: `M<n> <what>`, in a list every cockpit's watch adds to. */
@@ -515,6 +526,10 @@ class ChannelWatch {
   readonly #tellings = new Map<Follower, Map<string, Telling[]>>(
     FOLLOWERS.map((each) => [each, new Map()]),
   );
+  /** The followers started late, in the order they began. */
+  readonly #late: Follower[] = [];
+  /** The requests each follower of them started late was given, by id: `opened`, then what settled it. */
+  readonly #lateRequests: Map<string, string>[] = [];
   /** The key of each assignment this cockpit issued, by id, in the order issued. */
   readonly #issued = new Map<string, string>();
   /** The assignments whose followers were seen to disagree: each noted once. */
@@ -652,9 +667,30 @@ class ChannelWatch {
     const armed = this.#armed;
     if (armed === undefined) return;
     this.#armed = undefined;
-    if (armed.act === 'assign') this.assign(armed.key, 'fits');
-    else if (armed.which === 'same') this.#cancel(told.id);
-    else this.cancelAssignment(armed.which);
+    if (armed.act === 'follow') this.followLate(armed.then);
+    else this.#act(armed, told);
+  }
+
+  /** A handler told of an assignment cancels one, or hands one, there and then. */
+  #act(act: LoopAct, told: ChannelAssignment): void {
+    if (act.act === 'assign') this.assign(act.key, 'fits');
+    else if (act.which === 'same') this.#cancel(told.id);
+    else if (act.which === 'newest-open') this.#cancel(this.#newestOpen() ?? told.id);
+    else this.cancelAssignment(act.which);
+  }
+
+  /** The app starts one more follower, whose handler acts at the first record it is given. */
+  followLate(then: LoopAct): void {
+    const follower: Follower = `late ${this.#late.length + 1}`;
+    this.#late.push(follower);
+    this.#tellings.set(follower, new Map());
+    let armed = true;
+    this.#channels.followAssignments('check', (told) => {
+      this.#toldAssignment(follower, told);
+      if (!armed || this.#isClosed()) return;
+      armed = false;
+      this.#act(then, told);
+    });
   }
 
   #breach(what: string): void {
@@ -680,6 +716,11 @@ class ChannelWatch {
     return [...this.#issued]
       .filter(([id, of]) => of === key && this.#settledStateOf(id) === undefined)
       .map(([id]) => id);
+  }
+
+  /** The assignment this cockpit issued last among those it has not told settled: one behind others, when a line stands. */
+  #newestOpen(): string | undefined {
+    return [...this.#issued.keys()].findLast((id) => this.#settledStateOf(id) === undefined);
   }
 
   /**
@@ -797,13 +838,52 @@ class ChannelWatch {
     }
   }
 
+  /** The app starts one more follower of the requests: at the first it is given, it cancels the assignment that one was made within. */
+  followRequestsLate(): void {
+    const given = new Map<string, string>();
+    const who = `W7 late follower ${this.#lateRequests.push(given)}`;
+    let armed = true;
+    this.#channels.follow(
+      'awaitReview',
+      ({ id, assignment }) => {
+        if (given.has(id)) this.#breach(`${who} given ${id} again, ${given.get(id)}`);
+        given.set(id, 'opened');
+        if (!armed || this.#isClosed()) return;
+        armed = false;
+        if (assignment !== undefined) this.#cancel(assignment);
+      },
+      ({ id, by }) => {
+        // One settled `lost` as its session is taken back was opened by no cockpit it follows.
+        if (by === 'lost') return;
+        if (given.get(id) !== 'opened')
+          this.#breach(`${who} told ${id} ${by}, ${given.get(id) ?? 'never given it'}`);
+        given.set(id, by);
+      },
+    );
+  }
+
+  /** Checks W7 once a command ran: what each late follower of the requests holds open is what is open. */
+  #checkLateRequests(): void {
+    const open = this.#channels
+      .snapshot()
+      .pending.filter(({ message }) => message === 'awaitReview')
+      .map(({ id }) => id);
+    this.#lateRequests.forEach((given, at) => {
+      const held = [...given].filter(([, last]) => last === 'opened').map(([id]) => id);
+      if (held.toSorted().join() !== open.toSorted().join())
+        this.#breach(`W7 late follower ${at + 1} holds [${held}] open, with [${open}] open`);
+    });
+  }
+
   /**
    * Checks the loop once a command ran: W1 on every session listed but one
    * being taken back, with the presence the app was last told; W6, that the
-   * followers were told the same of each assignment.
+   * followers were told the same of each assignment, those started late the
+   * end of it.
    */
   checkTheLoop(): void {
     if (this.#isClosed()) return;
+    this.#checkLateRequests();
     for (const session of this.#sessions().list()) {
       if (this.#restarts.isTakenBack(session.key)) continue;
       this.#checkTheWait(session, 'once the command ran');
@@ -812,17 +892,31 @@ class ChannelWatch {
       if (told !== state)
         this.#breach(`W1 ${session.key} told ${told}, its agent ${state}, once the command ran`);
     }
-    const sequences = FOLLOWERS.map((follower) => this.#tellings.get(follower) ?? new Map());
-    const ids = new Set(sequences.flatMap((each) => [...each.keys()]));
+    const ids = new Set([...this.#tellings.values()].flatMap((each) => [...each.keys()]));
     for (const id of ids) {
       if (this.#disagreed.has(id)) continue;
-      const told = sequences.map((each) =>
-        (each.get(id) ?? []).map(({ state, place }: Telling) => `${state}${place ?? ''}`).join(),
-      );
-      if (told.every((each) => each === told[0])) continue;
+      const whole = this.#sequenceOf('first', id);
+      const isOpen = this.#settledStateOf(id) === undefined;
+      const agree =
+        FOLLOWERS.every((follower) => this.#sequenceOf(follower, id) === whole) &&
+        this.#late.every((follower) => {
+          const end = this.#sequenceOf(follower, id);
+          // One settled before it began is told it nothing.
+          return end === '' ? !isOpen : whole.endsWith(end);
+        });
+      if (agree) continue;
       this.#disagreed.add(id);
-      this.#breach(`W6 ${id} told ${FOLLOWERS.map((who, at) => `${who} [${told[at]}]`).join(' ')}`);
+      const told = [...FOLLOWERS, ...this.#late].map(
+        (follower) => `${follower} [${this.#sequenceOf(follower, id)}]`,
+      );
+      this.#breach(`W6 ${id} told ${told.join(' ')}`);
     }
+  }
+
+  /** What a follower was told of an assignment, in order, as one text; empty when it was told nothing. */
+  #sequenceOf(follower: Follower, id: string): string {
+    const told = this.#tellings.get(follower)?.get(id) ?? [];
+    return told.map(({ state, place }) => `${state}${place ?? ''}`).join();
   }
 
   /**
@@ -4802,6 +4896,33 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
     ),
   },
   {
+    weight: 2,
+    arbitrary: fc
+      .tuple(
+        fc.boolean(),
+        fc.oneof(
+          fc
+            .constantFrom('same' as const, 'newest-open' as const, 'newest-open' as const)
+            .map((which): LoopAct => ({ act: 'cancel', which })),
+          file.map((file): LoopAct => ({ act: 'assign', key: keyOf(file) })),
+        ),
+      )
+      .map(([inATelling, then]) => {
+        const what = then.act === 'cancel' ? `cancel ${then.which}` : `assign ${then.key}`;
+        return inATelling
+          ? appCommand(`on-next-telling follow-and ${what}`, (world) =>
+              world.channel.arm({ act: 'follow', then }),
+            )
+          : appCommand(`follow-and ${what}`, (world) => world.channel.followLate(then));
+      }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.constant(
+      appCommand('follow-requests-and cancel', (world) => world.channel.followRequestsLate()),
+    ),
+  },
+  {
     weight: 8,
     arbitrary: fc
       .tuple(
@@ -5042,7 +5163,7 @@ afterEach(() => {
 
 describe('the sessions, whatever the order of what happens to them', () => {
   it(
-    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`, R-g one call of its own open behind a dialog listed by one ask of it answerable in the terminal only, no call with two asks, none taken back pending past its call’s end, R-h each of the channel’s calls open settled `lost` under the id the app was given, once per cockpit, no other, every answer to it refused, R-i a request settled `lost` listed only while its call is open; the assignment loop: W1 a session listing `next-assignment` exactly while its agent’s presence is `waiting`, W2 every assignment told open settled once before its agent is signalled, killed or gone, W3 no key over a wait for work but an interrupt’s, W4 no wait for work and no request `lost` taken back from a call of the loop open in the record, W5 every `assign` and `cancel` resolved or refused for a reason, W6 every follower told the same of each assignment, `queued` at falling places, `taken` once, settled once, from handlers that re-enter too',
+    'leave no session between two phases, every call settled, each end told once, nothing typed into a session being ended, no interrupt pressing twice or resolved on a session not idle, no removed key known nor its record come back, no session held ended for idleness, every ask settled and told once, a session waiting exactly on its pending asks, no hook held past its ask, no key pressed while an ask the app can answer is pending but an interrupt’s one press after its reply or for an oldest held ask that takes none, no reply to such an ask, a late answer refused with what settled its ask, an input request held exactly under `elicitations: app`, no hook with a closing reply let go, a form shown in the terminal closed before the turn is stopped, an answer told only with a terminal settlement; a background task’s ask: I1 never settled by the own turn, I2 never given the interrupt’s reply, I3 no key over one in the terminal, I4 a hand-over released once and written nothing, I5 handed over once, only to the terminal, never during an interrupt, I6 the session back to its own turn’s state, I7 an interrupt over only once its own turn is, I8 counted only while held, I9 none in the terminal while a key is pressed; a channel request: M1 never listed nor told on a closed channel, M2 listed exactly while open, in order, M3 settled and told once, M4 every answer resolved or refused for a reason, M5 settled before its agent is signalled or killed, M6 no key over one but an interrupt’s, M7 nothing opened by an earlier token, a closed channel or a body held across its close; the activity: A1 every key’s events in cursor order, its follower given exactly what is held, A2 a prompt the app sent and the agent took told `app` and one typed in the terminal never, A3 a marker or text of the record told in its own turn, none closing a newer one, A4 nothing held of before a removal, A5 once drained nothing held back and every prompt taken told once, A6 no turn or task of an earlier session told, A7 places in the record never back, A8 each move to a new conversation told once with its reason, E1 the app’s turns kept in the record; over restarts of the app’s server: R-a nothing of a found session told before its rebuilt course, which is told first, R-b every hook heard while it is taken back told after it, in order, every prompt taken once, R-c no ask open whose hook closed meanwhile, R-d no key written into it meanwhile, R-e once drained none still taken back, R-f one whose agent reports to a lost address, or that left no launch, ended `unobservable`, R-g one call of its own open behind a dialog listed by one ask of it answerable in the terminal only, no call with two asks, none taken back pending past its call’s end, R-h each of the channel’s calls open settled `lost` under the id the app was given, once per cockpit, no other, every answer to it refused, R-i a request settled `lost` listed only while its call is open; the assignment loop: W1 a session listing `next-assignment` exactly while its agent’s presence is `waiting`, W2 every assignment told open settled once before its agent is signalled, killed or gone, W3 no key over a wait for work but an interrupt’s, W4 no wait for work and no request `lost` taken back from a call of the loop open in the record, W5 every `assign` and `cancel` resolved or refused for a reason, W6 every follower told the same of each assignment, `queued` at falling places, `taken` once, settled once, from handlers that re-enter too, W7 a follower of the requests started late given each open one once, then told it settled',
     async () => {
       const { replayPath } = runOf(GENERATED_TESTS.interleavings);
       await checkGenerated(

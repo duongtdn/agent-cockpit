@@ -697,7 +697,7 @@ function protocolVersionFor(params: unknown): string {
 
 const CONNECTION_LOST = Symbol('the connection was lost');
 
-/** A call the sink told of it let go: its stream ends with no result. */
+/** A sink, told of the call, had it let go (its connection closed): its stream ends with no result. */
 const DROPPED = Symbol('the call was dropped at its step');
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -136,7 +136,7 @@ export interface BusySession extends LiveSessionBase {
   readonly state: 'busy';
 }
 
-/** A session that waits for a person. */
+/** A session that waits for a person or for the app. */
 export interface WaitingSession extends LiveSessionBase {
   /** Its state. */
   readonly state: 'waiting';

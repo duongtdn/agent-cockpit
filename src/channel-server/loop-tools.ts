@@ -84,6 +84,12 @@ export const LOOP_ANSWER = {
   /** A result given through another kind's tool. */
   otherKindsTool: ({ id, kind }: HeldNamed) =>
     `You hold the assignment ${id}, of kind "${kind}": return it with ${resultToolOf(kind)}.`,
+  /**
+   * A result that fits, and that its own schema turns into what JSON cannot
+   * write: no value of the agent's is at fault, so it is not told to correct one.
+   */
+  unwritable: ({ id, kind }: HeldNamed, why: string) =>
+    `Your result fits, but the app cannot take it: what its own schema makes of it cannot be written as JSON (${why}). Nothing was returned, and the same result will be refused again. You still hold the assignment ${id}: return another result with ${resultToolOf(kind)} only if a different one is also true, else call ${FAIL_ASSIGNMENT} and give this as the reason.`,
   /** A result taken. */
   returned: (id: string) =>
     `Returned to the app as the result of the assignment ${id}. ${WAIT_FOR_NEXT}`,

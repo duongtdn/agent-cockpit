@@ -76,7 +76,8 @@ export interface ChannelSettlement {
   readonly message: string;
   /**
    * `app` when answered; `cancelled` when the agent cancelled it, its
-   * connection closed, or an answer found the connection gone; `lost` when
+   * connection closed, an answer found the connection gone, or the app
+   * cancelled the assignment it was made within; `lost` when
    * it was pending in an earlier process of the app, whose stream to the
    * agent went with it.
    */

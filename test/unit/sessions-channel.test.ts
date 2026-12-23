@@ -835,6 +835,26 @@ describe('the public members and events', () => {
     expect(settledOf).toEqual(['awaitReview']);
   });
 
+  it('give a follower that answers the first pending as it is given it the second too, then the settlement', async () => {
+    await busySession();
+    await requestOf({ rpcId: 1 });
+    await requestOf({ rpcId: 2 });
+    const [one, two] = world.channels.snapshot().pending.map(({ id }) => id);
+    const told: string[] = [];
+
+    world.channels.follow(
+      'awaitReview',
+      ({ id }) => {
+        told.push(`${id} opened`);
+        if (id === one) void world.channels.respond(id, ANSWER);
+      },
+      ({ id, by }) => void told.push(`${id} ${by}`),
+    );
+    await settle();
+
+    expect(told).toEqual([`${one} opened`, `${two} opened`, `${one} app`]);
+  });
+
   it('give a request once to a follow started from an on handler of its message as it opens', async () => {
     const followed: string[] = [];
     const stopOn = world.channels.on('awaitReview', () => {

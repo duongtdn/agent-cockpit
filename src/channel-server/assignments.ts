@@ -351,7 +351,7 @@ export class Assignments {
   /**
    * Takes a result: the assignment `done` when the call names the one its
    * connection holds, through that assignment's own tool, with a result
-   * that fits.
+   * that fits and that JSON can write as its schema gives it.
    *
    * @param call - What the call named.
    * @param message - The assignment the tool called returns.
@@ -363,6 +363,10 @@ export class Assignments {
     if ('refusal' in held) return held.refusal;
     if (held.record.message !== message) return toolError(LOOP_ANSWER.otherKindsTool(named(held)));
     if (!result.success) return misfitError(under('result', result.error.issues));
+    const unwritable = jsonIssue(result.data);
+    if (unwritable !== undefined) {
+      return toolError(LOOP_ANSWER.unwritable(named(held), unwritable.message));
+    }
     this.#release(held.loop);
     const { id } = this.#settle(held.record, 'done', { output: result.data });
     return textResult(LOOP_ANSWER.returned(id));
@@ -714,7 +718,7 @@ function handedOver({ id, message, input }: ChannelAssignment): ToolResult {
   return textResult(JSON.stringify({ id, kind: message, input }));
 }
 
-/** Why JSON cannot write a value, as an issue of the whole input; nothing when it can. */
+/** Why JSON cannot write a value, as an issue of the whole value; nothing when it can. */
 function jsonIssue(value: unknown): Issue | undefined {
   try {
     JSON.stringify(value);

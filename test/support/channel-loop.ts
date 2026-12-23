@@ -52,6 +52,8 @@ export const LOOP_TEXT = {
   otherTool: (id: string, kind: string) =>
     `You hold the assignment ${id}, of kind "${kind}": return it with return_${kind}.`,
   misfit: (...lines: string[]) => ['The input does not fit:', ...lines].join('\n'),
+  unwritable: (id: string, kind: string, why: string) =>
+    `Your result fits, but the app cannot take it: what its own schema makes of it cannot be written as JSON (${why}). Nothing was returned, and the same result will be refused again. You still hold the assignment ${id}: return another result with return_${kind} only if a different one is also true, else call fail_assignment and give this as the reason.`,
   returned: (id: string) =>
     `Returned to the app as the result of the assignment ${id}. Call next_assignment to wait for the next one.`,
   failed: (id: string) =>

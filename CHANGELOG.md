@@ -47,6 +47,12 @@ may break.
   `channel-presence` messages. A client of an earlier version ignores
   them.
 
+### Fixed
+
+- `channel.on` and `channel.follow`, on both sides, type what their handler
+  is given also when the declaration holds one message, or one request,
+  alone: its `input` was `never`, and its `message` any string.
+
 ## 0.5.5 - 2026-12-23
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.356.

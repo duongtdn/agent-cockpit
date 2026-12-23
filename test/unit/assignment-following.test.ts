@@ -7,6 +7,7 @@ import {
   type AssignmentFollowing,
   createAssignmentFollowing,
 } from '../../src/server/assignment-following.ts';
+import { createTellings } from '../../src/server/tellings.ts';
 import type { ChannelAssignment, ChannelPresence } from '../../src/shared/channel.ts';
 
 // What an app follows of the assignment loop, alone: given the runtime's records through its
@@ -75,6 +76,7 @@ beforeEach(() => {
   following = createAssignmentFollowing({
     sessionOf: (connection) => sessions.get(connection),
     open: () => open,
+    tellings: createTellings(),
     clock: () => new Date(NOW),
   });
 });
@@ -312,6 +314,105 @@ describe('following the assignments of a message', () => {
   });
 });
 
+describe('a handler that makes a fact while it is given what stands', () => {
+  /** Follows `check`, noting each record as `<id> <state><place>`; `act` runs once each is noted. */
+  function follow(act: (assignment: ChannelAssignment) => void = () => {}) {
+    const given: string[] = [];
+    const stop = following.followAssignments('check', (assignment) => {
+      const place = assignment.state === 'queued' ? assignment.place : '';
+      given.push(`${assignment.id} ${assignment.state}${place}`);
+      act(assignment);
+    });
+    return { given, stop };
+  }
+
+  /** Cancels one in line, as the runtime does within the call: settled, then the one behind it moved up. */
+  function cancelB(): void {
+    settle(runtime('b', { state: 'cancelled', settledAt: SETTLED }));
+    queue(queuedAt('c', 1));
+  }
+
+  beforeEach(() => {
+    take(runtime('a'));
+    queue(queuedAt('b', 1));
+    queue(queuedAt('c', 2));
+  });
+
+  const STANDING = ['a taken', 'b queued1', 'c queued2'];
+
+  it('is told it after all that stood, within the call; the others are told it once', () => {
+    const other = follow();
+
+    const { given } = follow(({ id, state }) => {
+      if (id === 'a' && state === 'taken') cancelB();
+    });
+
+    expect(given).toEqual([...STANDING, 'b cancelled', 'c queued1']);
+    expect(other.given).toEqual(given);
+  });
+
+  it('is told it the same when it throws, what it threw to console.error', () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { given } = follow(({ id }) => {
+      if (id !== 'a') return;
+      cancelB();
+      throw new Error('the handler broke');
+    });
+
+    expect(given).toEqual([...STANDING, 'b cancelled', 'c queued1']);
+    expect(reported).toHaveBeenCalledTimes(1);
+  });
+
+  it('added from inside a telling, is given what stands before its call returns, then each fact made since, once', () => {
+    let inner: string[] = [];
+    let atReturn: string[] = [];
+    const outer = follow(({ state }) => {
+      if (state !== 'done') return;
+      inner = follow((each) => {
+        if (each.id === 'b' && each.state === 'queued') cancelB();
+      }).given;
+      atReturn = [...inner];
+    });
+
+    settle(doneOf('a'));
+
+    expect(atReturn).toEqual(['b queued1', 'c queued2']);
+    expect(inner).toEqual(['b queued1', 'c queued2', 'b cancelled', 'c queued1']);
+    expect(outer.given).toEqual([...STANDING, 'a done', 'b cancelled', 'c queued1']);
+  });
+
+  it('stops another midway, or itself once its call returned: neither is told what follows', () => {
+    const other = follow();
+
+    const self = follow((assignment) => {
+      if (assignment.id === 'a' && assignment.state === 'taken') {
+        cancelB();
+        other.stop();
+      }
+      if (assignment.state === 'done') self.stop();
+    });
+    settle(doneOf('a'));
+    take(runtime('c'));
+
+    expect(other.given).toEqual(STANDING);
+    expect(self.given).toEqual([...STANDING, 'b cancelled', 'c queued1', 'a done']);
+  });
+
+  it('holds for the presence: a change made meanwhile is told after each agent that stood', () => {
+    following.sinks.presenceChanged(presenceOf('c-1', 'working', { silentSince: TAKEN }));
+    following.sinks.presenceChanged(presenceOf('c-2', 'waiting'));
+    const given: string[] = [];
+
+    following.followPresence(({ connection, state }) => {
+      given.push(`${connection} ${state}`);
+      if (given.length === 1) following.sinks.presenceChanged(presenceOf('c-2', 'absent'));
+    });
+
+    expect(given).toEqual(['c-1 working', 'c-2 waiting', 'c-2 absent']);
+  });
+});
+
 describe('following the presence', () => {
   it('gives each agent in the loop now, then each change, absent among them, with nothing of the waiting call’s own', () => {
     following.sinks.presenceChanged(
@@ -437,6 +538,21 @@ describe('its part of the first message', () => {
 
     expect(remembered()).toEqual(['a-1', 'a-3']);
     expect(told).toContain('a-2 done');
+  });
+});
+
+describe('a settlement that cannot be remembered', () => {
+  it('is told all the same, and what failed is thrown to who told it; the next is remembered', () => {
+    const told: string[] = [];
+    following.followAssignments('check', ({ id, state }) => told.push(`${id} ${state}`));
+    take(runtime('a-1'));
+
+    expect(() => settle(doneOf('a-1', { lines: 1n }))).toThrow(TypeError);
+    take(runtime('a-2'));
+    settle(doneOf('a-2'));
+
+    expect(told).toEqual(['a-1 taken', 'a-1 done', 'a-2 taken', 'a-2 done']);
+    expect(following.snapshot().assignmentsSettled.map(({ id }) => id)).toEqual(['a-2']);
   });
 });
 

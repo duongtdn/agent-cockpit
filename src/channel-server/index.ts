@@ -15,6 +15,7 @@ export {
 } from './channel-server.js';
 export { declarationIssues } from './declaration-check.js';
 export { ChannelClosedError } from './held-calls.js';
+export { SETTLEMENTS_KEPT } from './recent-settlements.js';
 export type {
   AssignOutcome,
   CancelOutcome,

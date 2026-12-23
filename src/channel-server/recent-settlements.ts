@@ -1,5 +1,9 @@
-/** How many settlements are remembered: enough that an answer or a cancel that comes late is told what happened. */
-const SETTLEMENTS_KEPT = 1_000;
+/**
+ * How many settlements are remembered, by the runtime and by the core for a
+ * page's first message alike: enough that an answer or a cancel that comes
+ * late is told what happened.
+ */
+export const SETTLEMENTS_KEPT = 1_000;
 
 /**
  * How the most recent of what the runtime settled ended, by id: so that

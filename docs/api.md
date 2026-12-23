@@ -1333,7 +1333,8 @@ A session waiting on a request is `waiting`, the request listed `{ kind:
 task's request carries its `task`, and leaves the session's own turn as it
 was beneath it. A request is settled `app` by the answer; `cancelled` when
 the agent cancels it (an interrupt: one Esc, the agent's cancellation
-settles the request, then the turn ends), when its connection closes, or
+settles the request, then the turn ends), when the app cancels the
+assignment it was made within, when its connection closes, or
 as its session's end begins: from the step that ends the session (its agent
 asked to end, a kill, its going), the launch's channel takes no more calls
 (the agent is answered 401, the call it sends again as it exits included)
@@ -1372,7 +1373,10 @@ turn. `assign` then hands it work:
 - The agent holds one assignment at a time. `return_<name>` settles it
   `done`, its `result` checked against the output schema: one that does
   not fit is the agent's tool error, naming each fault under `result`,
-  told to no one, and the agent corrects it in the same turn. A
+  told to no one, and the agent corrects it in the same turn. So is one
+  that fits and that the schema turns into what JSON cannot write (a
+  `BigInt` of a transform): the agent is told that the app cannot take it,
+  and to fail the assignment when no other result is true. A
   `fail_assignment` settles it `failed` with the agent's `reason`. A
   result for an assignment the agent does not hold, a `return_<name>` of
   another kind than the one it holds, and a `next_assignment` while it
@@ -1399,7 +1403,10 @@ A session whose agent waits for an assignment is `waiting`, listed with
 While its agent works on an assignment the session is `busy` (or `waiting`
 on what the work asks). An interrupt then settles nothing: the assignment
 stays `taken`, its line stays, and the agent may return it in a later
-turn, until `silenceLimit`. A background task that calls `next_assignment`
+turn, until the app cancels it or it is `lost`: when its session ends, which
+`idleTimeout` brings to a session left `idle` (30 minutes by default), or at
+`silenceLimit` (an hour by default) where nothing ends the session first. A
+background task that calls `next_assignment`
 is listed the same way, beside its session's own turn.
 
 The cockpit keeps assignments in memory, for the life of the app's server

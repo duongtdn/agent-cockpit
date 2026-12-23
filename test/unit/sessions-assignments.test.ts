@@ -794,6 +794,64 @@ describe('a handler of followAssignments that cancels and assigns', () => {
   });
 });
 
+describe('a handler of the requests that cancels the assignment they were made within', () => {
+  /** An agent on an assignment, two requests of its open within it. */
+  async function askingTwice(): Promise<{ taken: ChannelAssignment; ids: string[] }> {
+    const taken = await holding();
+    await agentCalls('ask', { question: 'One?' });
+    await agentCalls('ask', { question: 'Two?' });
+    return { taken, ids: world.channels.snapshot().pending.map(({ id }) => id) };
+  }
+
+  /** Follows the requests, noting what is told; `act` runs once each request is noted. */
+  function followAsks(act: () => void = () => {}): string[] {
+    const given: string[] = [];
+    world.channels.follow(
+      'ask',
+      ({ id }) => {
+        given.push(`${id} opened`);
+        act();
+      },
+      ({ id, by }) => void given.push(`${id} ${by}`),
+    );
+    return given;
+  }
+
+  it('as it is given the first of two that stood: given both, then told both settled, within the call', async () => {
+    const { taken, ids } = await askingTwice();
+    const other = followAsks();
+
+    const given = followAsks(() => void world.channels.cancel(taken.id));
+
+    const [one, two] = ids;
+    expect(given).toEqual([
+      `${one} opened`,
+      `${two} opened`,
+      `${one} cancelled`,
+      `${two} cancelled`,
+    ]);
+    expect(other).toEqual(given);
+  });
+
+  it('as an `on` handler told one as it opens: every follower and the wire are told it opened, then settled, once', async () => {
+    const taken = await holding();
+    world.channels.on('ask', () => void world.channels.cancel(taken.id));
+    const followed = followAsks();
+    const wire: string[] = [];
+    world.channels.watch({
+      call: () => void wire.push('call'),
+      settled: () => void wire.push('settled'),
+      assignment: ({ state }) => void wire.push(state),
+      presence: () => {},
+    });
+
+    await agentCalls('ask', { question: 'One?' });
+
+    expect(followed.map((each) => each.split(' ')[1])).toEqual(['opened', 'cancelled']);
+    expect(wire).toEqual(['call', 'cancelled', 'settled']);
+  });
+});
+
 describe('with no assignment declared, or no channel', () => {
   it.each([
     ['a declaration with no assignment', () => world.channels],

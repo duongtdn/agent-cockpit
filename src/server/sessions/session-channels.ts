@@ -21,6 +21,7 @@ import {
   type ChannelSinks,
   createChannelServer,
   type ChannelPresence as RuntimePresence,
+  SETTLEMENTS_KEPT,
 } from '../../channel-server/index.js';
 import type { AskingTask } from '../../shared/ask.js';
 import type {
@@ -40,17 +41,12 @@ import {
 } from '../../shared/channel-shape.js';
 import { CockpitError } from '../../shared/cockpit-error.js';
 import { deepFrozen } from '../../shared/deep-frozen.js';
-import {
-  type AssignmentFollowing,
-  createAssignmentFollowing,
-  tellHandler,
-} from '../assignment-following.js';
+import { type AssignmentFollowing, createAssignmentFollowing } from '../assignment-following.js';
 import type { ChannelWatcher, FollowedChannel } from '../http/handler.js';
+import { tellHandler } from '../tell-handler.js';
+import { createTellings, type Recipient } from '../tellings.js';
 import { requestIdOf } from './request-ids.js';
 import type { Sessions, SessionsChannel } from './sessions.js';
-
-/** How many settlements the snapshot keeps, as the runtime keeps them to refuse a late answer. */
-const SETTLED_KEPT = 1_000;
 
 /** What the core's channel is made with. */
 export interface SessionChannelsOptions {
@@ -145,11 +141,9 @@ export interface SessionChannels extends SessionsChannel, FollowedChannel {
   close(): void;
 }
 
-/** A follower of a request message. */
-interface Follower {
-  readonly message: string;
-  readonly handler: (request: ChannelRequest) => void;
-  readonly settled: ((settled: ChannelSettled) => void) | undefined;
+/** Someone told what a message's calls bring: an `on`, a `follow`, or for the wire, of every message. */
+interface Follower<Fact> extends Recipient<Fact> {
+  readonly message?: string;
 }
 
 /**
@@ -179,9 +173,14 @@ class CoreChannel implements SessionChannels {
   readonly #refs = new Map<string, string>();
   /** The settlements remembered for the snapshot, oldest first. */
   readonly #settled: ChannelSettled[] = [];
-  readonly #handlers = new Map<string, Set<(call: ChannelCall) => void>>();
-  readonly #followers = new Set<Follower>();
-  readonly #watchers = new Set<Pick<ChannelWatcher, 'call' | 'settled'>>();
+  /** Told each call: the `on` handlers and the wire's watchers. */
+  readonly #callFollowers = new Set<Follower<ChannelCall>>();
+  /** Told each request: the `follow` handlers. */
+  readonly #requestFollowers = new Set<Follower<ChannelRequest>>();
+  /** Told each settlement: the `follow`s given a handler of them, and the wire's watchers. */
+  readonly #settlementFollowers = new Set<Follower<ChannelSettled>>();
+  /** One order for all the channel tells, the assignments and the presence among it. */
+  readonly #tellings = createTellings();
   readonly #following: AssignmentFollowing;
   readonly #recordListeners = new Set<(record: ChannelRecord) => void>();
   readonly #now: () => Date;
@@ -200,6 +199,7 @@ class CoreChannel implements SessionChannels {
         return key === undefined ? undefined : { key };
       },
       open: () => this.#runtime.assignments(),
+      tellings: this.#tellings,
       ...(options.clock === undefined ? {} : { clock: options.clock }),
     });
     this.#now = options.clock ?? (() => new Date());
@@ -239,12 +239,7 @@ class CoreChannel implements SessionChannels {
 
   on(message: string, handler: (call: ChannelCall) => void): () => void {
     checkMessageName(this.#declaration, message, false);
-    // A handler given twice is two subscriptions, each stopped by its own function.
-    const subscription = (call: ChannelCall): void => handler(call);
-    const handlers = this.#handlers.get(message) ?? new Set();
-    handlers.add(subscription);
-    this.#handlers.set(message, handlers);
-    return () => void handlers.delete(subscription);
+    return added(this.#callFollowers, { message, handler, stopped: false });
   }
 
   follow(
@@ -253,12 +248,16 @@ class CoreChannel implements SessionChannels {
     settled?: (settled: ChannelSettled) => void,
   ): () => void {
     checkMessageName(this.#declaration, message, true);
-    const follower: Follower = { message, handler, settled };
-    for (const request of this.snapshot().pending) {
-      if (request.message === message) tellHandler(handler, request);
+    const pending = this.#pending().filter((request) => request.message === message);
+    const follower: Follower<ChannelRequest> = { message, handler, stopped: false };
+    const stops = [added(this.#requestFollowers, follower)];
+    if (settled !== undefined) {
+      stops.push(added(this.#settlementFollowers, { message, handler: settled, stopped: false }));
     }
-    this.#followers.add(follower);
-    return () => void this.#followers.delete(follower);
+    this.#tellings.giveStanding(follower, pending);
+    return () => {
+      for (const stop of stops) stop();
+    };
   }
 
   respond(id: string, output: unknown): Promise<void> {
@@ -346,20 +345,21 @@ class CoreChannel implements SessionChannels {
   }
 
   snapshot(): ReturnType<FollowedChannel['snapshot']> {
-    const pending = this.#runtime
-      .pending()
-      // Read live: in the step a request opens, its session lists it before it is told.
-      .map((call) => this.#requests.get(call.id) ?? (this.#publicCall(call) as ChannelRequest));
-    return { pending, settled: [...this.#settled], ...this.#following.snapshot() };
+    return {
+      pending: this.#pending(),
+      settled: [...this.#settled],
+      ...this.#following.snapshot(),
+    };
   }
 
   watch({ call, settled, assignment, presence }: ChannelWatcher): () => void {
-    const watcher = { call, settled };
-    this.#watchers.add(watcher);
-    const stopLoop = this.#following.watch(assignment, presence);
+    const stops = [
+      added(this.#callFollowers, { handler: call, stopped: false }),
+      added(this.#settlementFollowers, { handler: settled, stopped: false }),
+      this.#following.watch(assignment, presence),
+    ];
     return () => {
-      this.#watchers.delete(watcher);
-      stopLoop();
+      for (const stop of stops) stop();
     };
   }
 
@@ -373,10 +373,20 @@ class CoreChannel implements SessionChannels {
     this.#runtime.close();
   }
 
+  /** The requests pending, as the app is given them, in the order they opened. */
+  #pending(): ChannelRequest[] {
+    return (
+      this.#runtime
+        .pending()
+        // Read live: in the step a request opens, its session lists it before it is told.
+        .map((call) => this.#requests.get(call.id) ?? (this.#publicCall(call) as ChannelRequest))
+    );
+  }
+
   #noticed(call: CallRecord): void {
     const told = this.#publicCall(call);
     this.#record({ type: 'call', ...placeOf(told, this.#callRefOf(call.meta)), ...call });
-    this.#tellCall(told);
+    this.#tellings.tell(followersOf(this.#callFollowers, told), told);
   }
 
   /**
@@ -387,7 +397,7 @@ class CoreChannel implements SessionChannels {
   #opened(call: CallRecord): void {
     // The followers before the step: one a handler or a sessions listener starts during it is
     // given the request by its own replay of the pending, once.
-    const followers = [...this.#followers];
+    const followers = followersOf(this.#requestFollowers, call);
     const ref = this.#callRefOf(call.meta);
     const place = this.#sessions?.requestOpened(call.connection, call.id, ref);
     if (place === undefined) {
@@ -398,12 +408,8 @@ class CoreChannel implements SessionChannels {
     this.#requests.set(call.id, told);
     if (ref !== undefined) this.#refs.set(call.id, ref);
     this.#record({ type: 'call', ...placeOf(told, ref), ...call });
-    this.#tellCall(told);
-    for (const follower of followers) {
-      if (follower.message === call.message && this.#followers.has(follower)) {
-        tellHandler(follower.handler, told);
-      }
-    }
+    // One telling: a handler that settles it has that told once all were told it opened.
+    this.#tellings.tell([...followersOf(this.#callFollowers, told), ...followers], told);
   }
 
   /** A request settled: dropped from its session's list, then told, remembered for the snapshot. */
@@ -429,11 +435,7 @@ class CoreChannel implements SessionChannels {
     });
     this.#remember(told);
     this.#record({ type: 'settled', ...place, ...settlement });
-    for (const follower of [...this.#followers]) {
-      if (follower.message === message && follower.settled !== undefined)
-        tellHandler(follower.settled, told);
-    }
-    for (const watcher of [...this.#watchers]) tellHandler(watcher.settled, told);
+    this.#tellings.tell(followersOf(this.#settlementFollowers, told), told);
   }
 
   /**
@@ -460,7 +462,11 @@ class CoreChannel implements SessionChannels {
     );
   }
 
-  /** A call refused for an input that does not fit: the agent's tool error, a record only. */
+  /**
+   * A call of a message answered with a tool error, for an input that does
+   * not fit or with the news that the assignment its connection held ended:
+   * a record only.
+   */
   #refused(refusal: ChannelRefusal): void {
     const key = this.#sessions?.keyOfConnection(refusal.connection);
     const ref = this.#callRefOf(refusal.meta);
@@ -526,20 +532,32 @@ class CoreChannel implements SessionChannels {
     });
   }
 
-  #tellCall(told: ChannelCall): void {
-    for (const handler of [...(this.#handlers.get(told.message) ?? [])]) tellHandler(handler, told);
-    for (const watcher of [...this.#watchers]) tellHandler(watcher.call, told);
-  }
-
   #remember(told: ChannelSettled): void {
     this.#settled.push(told);
-    if (this.#settled.length > SETTLED_KEPT) this.#settled.shift();
+    if (this.#settled.length > SETTLEMENTS_KEPT) this.#settled.shift();
   }
 
   #record(record: ChannelRecord): void {
     const frozen = deepFrozen(record);
     for (const listener of [...this.#recordListeners]) tellHandler(listener, frozen);
   }
+}
+
+/** Adds a follower, and gives the function that stops it: one per call, a handler given twice being two followers. */
+function added<Fact>(followers: Set<Follower<Fact>>, follower: Follower<Fact>): () => void {
+  followers.add(follower);
+  return () => {
+    follower.stopped = true;
+    followers.delete(follower);
+  };
+}
+
+/** Those told what happens to a call of a message, now, in the order they began. */
+function followersOf<Fact>(
+  followers: Iterable<Follower<Fact>>,
+  { message }: { readonly message: string },
+): Follower<Fact>[] {
+  return [...followers].filter((each) => each.message === undefined || each.message === message);
 }
 
 /** Where a told call came from, as its record carries it. */

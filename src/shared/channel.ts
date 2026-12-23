@@ -61,8 +61,9 @@ export interface ChannelRequest<Message extends string = string, Input = unknown
 
 /**
  * A request that left the pending ones: answered by the app (`app`),
- * cancelled by the agent, its turn interrupted, its connection closed or
- * its session ended (`cancelled`), or pending across a restart of the
+ * cancelled by the agent, its turn interrupted, its connection closed, its
+ * session ended or the assignment it was made within cancelled by the app
+ * (`cancelled`), or pending across a restart of the
  * app's server (`lost`: its stream to the agent went with the stopped
  * process; told by the new one, by the id the app was given).
  */
@@ -195,7 +196,11 @@ export interface CancelResult {
  * The channel's members, as `cockpit.channel` and `client.channel` give
  * them, typed by the declaration. A message is typed `M & MessageNames<C>`,
  * not `M extends MessageNames<C>`, so that a cockpit of any declaration
- * passes where one of another is taken (an app's helper of `Cockpit`).
+ * passes where one of another is taken (an app's helper of `Cockpit`), and
+ * so that a caller's own type parameter is taken as a name. `M` has a
+ * default for the declaration that holds one such name alone: the compiler
+ * then takes the literal given for the names' own part, infers no `M`, and
+ * falls back on that one name.
  */
 export interface ChannelMembers<C> {
   /**
@@ -207,7 +212,7 @@ export interface ChannelMembers<C> {
    * @throws `TypeError` for a name the declaration does not hold, or any
    * name with no declaration.
    */
-  on<M extends string>(
+  on<M extends string = MessageNames<C>>(
     message: M & MessageNames<C>,
     handler: (call: ChannelCall<M, CallInput<C, M>>) => void,
   ): () => void;
@@ -222,7 +227,7 @@ export interface ChannelMembers<C> {
    * @throws `TypeError` for a name the declaration does not hold, a notice,
    * or any name with no declaration.
    */
-  follow<M extends string>(
+  follow<M extends string = RequestNames<C>>(
     message: M & RequestNames<C>,
     handler: (request: ChannelRequest<M, CallInput<C, M>>) => void,
     settled?: (settled: ChannelSettled<M>) => void,

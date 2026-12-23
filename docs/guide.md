@@ -379,7 +379,8 @@ state: `starting` (the agent is launching), `busy` (it works on a turn),
 `idle` (it waits for a prompt; `lastMessage` is the last turn's answer,
 `error` why it failed when it ended on an error of the model's API, and
 `backgroundTasks` the tasks the agent still runs in the background),
-`waiting` (it waits for a person) and `ended` (no agent runs; `reason` says
+`waiting` (it waits for a person, or for the app: an answer, or its next
+assignment) and `ended` (no agent runs; `reason` says
 why, `canResume` whether its conversation is still kept). Each state carries
 `since`, when it began. A turn the person interrupts in the terminal ends
 `idle`; a background task's work never makes the session `busy`, but the
@@ -909,7 +910,8 @@ client.channel.follow('awaitReview', reviews.requested, reviews.settled);
 
 `respond` answers a request; the panel closes when its settlement comes,
 whatever settled it: the app's answer (`by: 'app'`), or the agent no longer
-waiting (`cancelled`: an interrupt, the session's end). An answer that does
+waiting (`cancelled`: an interrupt, the session's end, the app's cancel of
+the assignment the request was made within). An answer that does
 not fit the output schema is refused `invalid-answer`, with its issues; one
 already settled, by another page, `already-settled`.
 
@@ -1216,9 +1218,11 @@ function wordsOf({ state, silentSince }) {
 The cockpit guesses nothing about a silent agent: a long silence may be
 long work. The page shows it, and the person, who can see the agent's
 terminal, cancels or sends the agent back. An interrupt settles no
-assignment either: the agent may still return it in a later turn. Behind
-them stands a limit (`silenceLimit`, an hour by default), after which the
-assignment is `lost`.
+assignment either: the agent may still return it in a later turn. It is
+`lost` when its session ends: an interrupted session left `idle` ends by
+itself after `idleTimeout` (30 minutes by default). Where nothing ends the
+session first, a limit stands behind (`silenceLimit`, an hour by default),
+after which the assignment is `lost`.
 
 So the page offers the prompt that puts the agent in the loop whenever the
 agent does not wait for work and its session can take a prompt. It reads
@@ -1259,7 +1263,10 @@ declaration asks for; the assignment is `failed`, with the agent's reason
 in words. An answer that says no is a result: declare an output that can
 say it, as `check` does with `passed`, or every "no" comes back as a
 failure with free text. A result that does not fit the output schema never
-reaches the app: the agent is told what is wrong and corrects it.
+reaches the app: the agent is told what is wrong and corrects it. Declare
+one whose value JSON can write: a result the schema turns into something
+else (a `BigInt`) is refused to the agent, which can only give another or
+fail the assignment.
 
 ### A restart
 

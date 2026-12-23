@@ -1,14 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import type {
-  ChannelSinks,
-  ChannelAssignment as RuntimeAssignment,
-  ChannelPresence as RuntimePresence,
+import {
+  type ChannelSinks,
+  type ChannelAssignment as RuntimeAssignment,
+  type ChannelPresence as RuntimePresence,
+  SETTLEMENTS_KEPT,
 } from '../channel-server/index.js';
 import type { ChannelAssignment, ChannelPresence } from '../shared/channel.js';
 import type { ChannelMessage } from '../shared/wire.js';
-
-/** How many settled assignments are remembered for the first message. */
-const SETTLED_KEPT = 1000;
+import type { Recipient, Tellings } from './tellings.js';
 
 /** How many bytes of JSON the settled assignments remembered may hold together. */
 const SETTLED_BYTES_KEPT = 1024 * 1024;
@@ -47,7 +46,8 @@ export interface AssignmentFollowing {
   publicPresence(record: RuntimePresence): ChannelPresence;
   /**
    * Follows the assignments of a message: each open one as it stands, in
-   * the runtime's order, before this returns; then each record as told.
+   * the runtime's order, before this returns; then each record as told,
+   * one the handler itself makes meanwhile among them.
    *
    * @param message - The assignment's name in the declaration.
    * @param handler - Receives each record; what it throws goes to the console.
@@ -56,7 +56,8 @@ export interface AssignmentFollowing {
   followAssignments(message: string, handler: (assignment: ChannelAssignment) => void): () => void;
   /**
    * Follows the agents in the loop: each one waiting or working now,
-   * before this returns; then each change, `absent` among them.
+   * before this returns; then each change, `absent` among them, one the
+   * handler itself makes meanwhile too.
    *
    * @param handler - Receives each presence; what it throws goes to the console.
    * @returns A function that stops following.
@@ -93,27 +94,27 @@ export interface AssignmentFollowingOptions {
   readonly sessionOf: (connection: string) => SessionNamed | undefined;
   /** The open assignments, in the runtime's order: each connection's taken one, then its line. */
   readonly open: () => readonly RuntimeAssignment[];
+  /** Tells the followers, in one order with what else the channel tells. */
+  readonly tellings: Tellings;
   /** The clock the first message's time is read from. */
   readonly clock?: () => Date;
 }
 
-/** Someone told the facts of one kind: a follower of a message, of the presence, or a watcher. */
-interface Told<Fact> {
-  /** For a follower of assignments: the one message it is told of. */
+/** A follower of assignments: of one message, or for a watcher of them all. */
+interface AssignmentFollower extends Recipient<ChannelAssignment> {
   readonly message?: string;
-  readonly handler: (fact: Fact) => void;
-  stopped: boolean;
 }
 
 /**
  * Creates what an app follows of the assignment loop.
  *
- * @param options - The session of a connection, the runtime's open assignments, a clock.
+ * @param options - The session of a connection, the runtime's open assignments, the channel's tellings, a clock.
  * @returns The following.
  */
 export function createAssignmentFollowing({
   sessionOf,
   open,
+  tellings,
   clock = () => new Date(),
 }: AssignmentFollowingOptions): AssignmentFollowing {
   const epoch = randomBytes(6).toString('hex');
@@ -129,11 +130,8 @@ export function createAssignmentFollowing({
   const presences = new Map<string, ChannelPresence>();
   const settled: { readonly record: ChannelAssignment; readonly bytes: number }[] = [];
   let settledBytes = 0;
-  const assignmentFollowers = new Set<Told<ChannelAssignment>>();
-  const presenceFollowers = new Set<Told<ChannelPresence>>();
-  /** The tellings still to make, in the order of the facts. */
-  const tellings: (() => void)[] = [];
-  let telling = false;
+  const assignmentFollowers = new Set<AssignmentFollower>();
+  const presenceFollowers = new Set<Recipient<ChannelPresence>>();
 
   /** The session a connection's records name: read at its first record, kept while it is in the loop. */
   function sessionKept(connection: string): SessionNamed | undefined {
@@ -182,33 +180,13 @@ export function createAssignmentFollowing({
     return told.get(record) ?? assignmentOf(record, sessionRead(record.connection));
   }
 
-  /**
-   * Tells a fact to those who followed it when it happened, after every
-   * fact before it: a handler that makes another fact (a cancel, an assign)
-   * has it told once this one reached everyone, so all are told in one order.
-   */
-  function tell<Fact>(recipients: readonly Told<Fact>[], fact: Fact): void {
-    tellings.push(() => {
-      for (const recipient of recipients) {
-        if (!recipient.stopped) tellHandler(recipient.handler, fact);
-      }
-    });
-    if (telling) return;
-    telling = true;
-    try {
-      for (let next = tellings.shift(); next !== undefined; next = tellings.shift()) next();
-    } finally {
-      telling = false;
-    }
-  }
-
   function tellAssignment(record: RuntimeAssignment): ChannelAssignment {
     const made = assignmentOf(record, sessionKept(record.connection));
     told.set(record, made);
     return made;
   }
 
-  function toldOf(assignment: ChannelAssignment): Told<ChannelAssignment>[] {
+  function toldOf(assignment: ChannelAssignment): AssignmentFollower[] {
     return [...assignmentFollowers].filter(
       ({ message }) => message === undefined || message === assignment.message,
     );
@@ -220,7 +198,7 @@ export function createAssignmentFollowing({
       openCount.set(record.connection, (openCount.get(record.connection) ?? 0) + 1);
     }
     const made = tellAssignment(record);
-    tell(toldOf(made), made);
+    tellings.tell(toldOf(made), made);
   }
 
   function remember(record: ChannelAssignment): void {
@@ -229,7 +207,7 @@ export function createAssignmentFollowing({
     if (bytes > SETTLED_BYTES_KEPT) return;
     settled.push({ record, bytes });
     settledBytes += bytes;
-    while (settled.length > SETTLED_KEPT || settledBytes > SETTLED_BYTES_KEPT) {
+    while (settled.length > SETTLEMENTS_KEPT || settledBytes > SETTLED_BYTES_KEPT) {
       settledBytes -= settled.shift()?.bytes ?? 0;
     }
   }
@@ -241,8 +219,12 @@ export function createAssignmentFollowing({
       if (left > 0) openCount.set(record.connection, left);
       else openCount.delete(record.connection);
     }
-    remember(made);
-    tell(toldOf(made), made);
+    try {
+      // Before it is told: a handler that reads the first message finds it there.
+      remember(made);
+    } finally {
+      tellings.tell(toldOf(made), made);
+    }
   }
 
   function presenceChanged(record: RuntimePresence): void {
@@ -252,18 +234,17 @@ export function createAssignmentFollowing({
       // Out of the loop with nothing open: the connection's next record reads its session again.
       if (!openCount.has(record.connection)) sessions.delete(record.connection);
     } else presences.set(record.connection, made);
-    tell([...presenceFollowers], made);
+    tellings.tell([...presenceFollowers], made);
   }
 
-  function follow<Fact>(
-    followers: Set<Told<Fact>>,
-    follower: Told<Fact>,
+  /** Starts a follower: given what stands, then each fact made from here on. */
+  function follow<Fact, Follower extends Recipient<Fact>>(
+    followers: Set<Follower>,
+    follower: Follower,
     standing: readonly Fact[],
   ): () => void {
     followers.add(follower);
-    for (const fact of standing) {
-      if (!follower.stopped) tellHandler(follower.handler, fact);
-    }
+    tellings.giveStanding(follower, standing);
     return () => {
       follower.stopped = true;
       followers.delete(follower);
@@ -301,8 +282,8 @@ export function createAssignmentFollowing({
       };
     },
     watch(onAssignment, onPresence) {
-      const assignments: Told<ChannelAssignment> = { handler: onAssignment, stopped: false };
-      const presence: Told<ChannelPresence> = { handler: onPresence, stopped: false };
+      const assignments: AssignmentFollower = { handler: onAssignment, stopped: false };
+      const presence: Recipient<ChannelPresence> = { handler: onPresence, stopped: false };
       assignmentFollowers.add(assignments);
       presenceFollowers.add(presence);
       return () => {
@@ -313,19 +294,4 @@ export function createAssignmentFollowing({
       };
     },
   };
-}
-
-/**
- * Gives a fact to a handler of the app's: what it throws goes to
- * `console.error`, and the handlers after it are still told.
- *
- * @param handler - The app's handler.
- * @param fact - What it is told.
- */
-export function tellHandler<Fact>(handler: (fact: Fact) => void, fact: Fact): void {
-  try {
-    handler(fact);
-  } catch (error) {
-    console.error(error);
-  }
 }

@@ -255,6 +255,42 @@ describe('a result', () => {
     ]);
   });
 
+  it('that fits, and that its schema turns into what JSON cannot write, is a tool error that says so and the way out: nothing told, still taken, then another one taken', async () => {
+    const served = await serveLoop({
+      declaration: defineChannel({
+        count: assignment({
+          description: 'Count the lines.',
+          input: z.object({ file: z.string() }),
+          output: z.object({
+            lines: z
+              .string()
+              .transform((digits) => (digits.length < 16 ? Number(digits) : BigInt(digits))),
+          }),
+        }),
+      }),
+    });
+    const count = { kind: 'count', input: { file: 'a.txt' } };
+    const { id, assignment: taken } = await holdAssignment(served, 1, {}, count);
+    const toldBefore = besidesLoopCalls(served.told);
+
+    const unwritable = await callTool(served, 2, 'return_count', {
+      assignment: id,
+      result: { lines: '9007199254740993' },
+    });
+
+    expect(unwritable).toEqual(
+      toolError(LOOP_TEXT.unwritable(id, 'count', 'Do not know how to serialize a BigInt')),
+    );
+    expect(besidesLoopCalls(served.told)).toEqual(toldBefore);
+    expect(served.server.assignments()).toEqual([taken]);
+    expect(
+      await callTool(served, 3, 'return_count', { assignment: id, result: { lines: '12' } }),
+    ).toEqual(textResult(LOOP_TEXT.returned(id)));
+    expect(settledTold(served.told)).toEqual([
+      expect.objectContaining({ id, state: 'done', output: { lines: 12 } }),
+    ]);
+  });
+
   const NO_TEXT = '- assignment: Invalid input: expected string, received';
 
   it.each<{
