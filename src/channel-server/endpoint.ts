@@ -124,13 +124,13 @@ export class Endpoint {
    * @returns A promise fulfilled once it is answered, or its call held open. It never rejects.
    */
   async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (this.#context.held.closed) return answer(response, 503);
+    if (this.#context.held.closed) return this.#turnAway(response, 503);
     const arrival = this.#context.held.accept();
     try {
       await this.#serve(request, response, arrival);
     } catch (cause) {
       this.#context.reportFailure(cause);
-      if (!response.headersSent) answer(response, 500);
+      if (!response.headersSent) this.#turnAway(response, 500);
       else response.end();
     } finally {
       arrival.answered();
@@ -219,7 +219,7 @@ export class Endpoint {
       given = await this.#context.authenticate(token, request);
     } catch (cause) {
       this.#context.reportFailure(cause, 'authenticate');
-      return answer(response, 500);
+      return this.#turnAway(response, 500);
     }
     if (given === undefined) return this.#turnAway(response, 401);
     if (typeof given === 'object' && 'refused' in given) {
@@ -267,7 +267,10 @@ export class Endpoint {
     if (cancelled !== undefined) this.#context.held.cancelOf(mayCancel, cancelled);
   }
 
-  /** Answers a request the runtime's own checks refuse; where bodies have limits, its connection is closed. */
+  /**
+   * Answers a request the runtime itself refuses or fails, its body perhaps
+   * unread; where bodies have limits, its connection is closed.
+   */
   #turnAway(response: ServerResponse, status: number): undefined {
     if (this.#context.body === undefined) return answer(response, status);
     return refuse(response, { refused: status });

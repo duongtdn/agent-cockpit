@@ -207,7 +207,8 @@ describe('agents of an app’s users, over real connections', () => {
 });
 
 describe('a body with no end', () => {
-  it('is answered 413 and cut, little more of it sent than the limit; the next request is served', async () => {
+  /** Sends one until its connection ends, `most` at most: a connection open still by then fails the test. */
+  async function sendWithNoEnd(): Promise<{ answer: string; sent: number; most: number }> {
     const socket = connect(port, '127.0.0.1');
     await once(socket, 'connect');
     let answer = '';
@@ -240,10 +241,24 @@ describe('a body with no end', () => {
     send();
 
     await eventually(() => expect(closed).toBe(true));
+    return { answer, sent, most };
+  }
+
+  it('is answered 413 and cut, little more of it sent than the limit; the next request is served', async () => {
+    const { answer, sent, most } = await sendWithNoEnd();
+
     expect(answer).toMatch(/^HTTP\/1\.1 413 /);
     expect(answer.toLowerCase()).toContain('connection: close');
     expect(sent).toBeLessThanOrEqual(most);
     expect(await new Agent('ann', 'k1').begin()).toBe(200);
+  });
+
+  it('has its connection ended by a closed cockpit too', async () => {
+    await cockpit.close();
+
+    const { sent, most } = await sendWithNoEnd();
+
+    expect(sent).toBeLessThanOrEqual(most);
   });
 });
 

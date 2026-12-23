@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ServedCaller } from '../../src/channel-server/index.ts';
+import type { Caller, ServedCaller } from '../../src/channel-server/index.ts';
 import { cancellation, toolCall } from '../support/channel-client.ts';
 import {
   isHeld,
@@ -98,6 +98,28 @@ describe('a body with a limit', () => {
     await pass(1000);
     expect(never.requestDestroyed).toBe(true);
   });
+});
+
+describe('an answer given before the body is whole', () => {
+  it.each<[string, number, () => Caller | Promise<Caller>, (world: RemoteChannel) => void]>([
+    ['once the runtime is closed', 503, () => ({ refused: 401 }), (world) => world.server.close()],
+    ['when the lookup throws', 500, () => Promise.reject(new Error('Away.')), () => {}],
+    ['when the lookup gives no caller', 500, () => 7 as unknown as Caller, () => {}],
+  ])(
+    'closes the connection where bodies have limits, and there alone: %s',
+    async (_name, status, as, before) => {
+      const connections: (string | undefined)[] = [];
+      for (const options of [LIMITS, {}]) {
+        const world = remoteChannel(options);
+        before(world);
+        const answer = await world.agent('c1').send(PING, { as: as(), openBody: '{' });
+        expect(answer.status).toBe(status);
+        connections.push(answer.headers.connection);
+      }
+
+      expect(connections).toEqual(['close', undefined]);
+    },
+  );
 });
 
 /** An agent that waits and one that asks, each with a call open of the same JSON-RPC id. */

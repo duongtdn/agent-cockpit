@@ -369,6 +369,7 @@ describe('close', () => {
     ];
     expect(answers.map(({ status }) => status)).toEqual([503, 503, 503, 503]);
     expect(answers.map(({ pulled }) => pulled)).toEqual([0, 0, 0, 0]);
+    expect(answers.map(({ headers }) => headers.connection)).toEqual(answers.map(() => 'close'));
     expect(world.asked).toHaveLength(lookups);
 
     const { channel } = cockpit;
