@@ -341,10 +341,12 @@ describe('what cannot be sent to one open page', () => {
       const page = await world.page(ANN);
       const [beside, other] = [await world.page(ANN), await world.page(BOB)];
       const from = world.told.length;
-      page.failsNext(broken);
+      // A ping carries nothing: its one write is the first thing done of it.
+      page.failsNext(broken, what === 'a record' ? 'cork' : 'write');
 
       if (what === 'a record') await ann.says('The first.');
       else await pass(PAGES.beatMs);
+      expect(page.closed).toBe(1011);
       await bob.says('Hello.');
       await ann.says('The next.');
 

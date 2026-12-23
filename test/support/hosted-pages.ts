@@ -80,6 +80,8 @@ export interface HostedPage {
   reads(reads: boolean): void;
   /** Reads the first of what waits for it, and no more. */
   readsOne(): void;
+  /** Reads so many bytes of what waits for it, in the middle of a message or not, and no more. */
+  readsSome(bytes: number): void;
   /** Whether it answers a ping, or how long after it came. */
   pongs(pongs: boolean | number): void;
   /** How many pings it was sent. */
@@ -91,8 +93,8 @@ export interface HostedPage {
   /** Never answers the closing of its socket: the browser froze. */
   freezes(): void;
   sends(message: string | Buffer): void;
-  /** Has the app's end fail its next frame. */
-  failsNext(cause: unknown): void;
+  /** Has the app's end fail its next frame that carries something, or, at its `write`, the very next one. */
+  failsNext(cause: unknown, at?: 'cork' | 'write'): void;
   /** Told each message as it comes. */
   onMessage: ((message: ChannelServerMessage) => void) | undefined;
 }
@@ -416,6 +418,7 @@ export function madePages(
         },
         reads: (reads) => app.takes(reads),
         readsOne: () => app.takesOne(),
+        readsSome: (bytes) => app.takesSome(bytes),
         pongs(now) {
           pongs = now;
         },
@@ -427,7 +430,7 @@ export function madePages(
           browser.takes(false);
         },
         sends: (message) => socket.send(message),
-        failsNext: (cause) => app.failsNext('cork', cause),
+        failsNext: (cause, at = 'cork') => app.failsNext(at, cause),
         onMessage: undefined,
       };
       return page;

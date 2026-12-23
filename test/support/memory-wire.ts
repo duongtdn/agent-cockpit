@@ -11,14 +11,23 @@ import type { ServedApp } from './handshake-text.ts';
  * the byte.
  */
 
+/** A write that waits to be taken, or the end of all of them. */
+interface Held {
+  /** What of it is not taken yet; `null` for the end. */
+  left: Buffer | null;
+  /** Tells the writer that all of it was. */
+  readonly done: () => void;
+}
+
 /** One end of a connection. What it is written reaches the other a step later. */
 export class WireEnd extends Duplex {
   /** All it was sent, in order. */
   readonly arrived: Buffer[] = [];
   #peer: WireEnd | undefined;
   /** What was written and is not taken, in order. */
-  readonly #held: (() => void)[] = [];
-  #takes = true;
+  readonly #held: Held[] = [];
+  /** How many bytes more it takes. */
+  #room = Number.POSITIVE_INFINITY;
   /** Whether it stops taking once the answer to the handshake went. */
   #stopsAfterHead = false;
   /** Whether it ends by a reset, which the other end is told. */
@@ -44,14 +53,22 @@ export class WireEnd extends Duplex {
    * @param takes - Whether it takes it; what waits then goes.
    */
   takes(takes: boolean): void {
-    this.#takes = takes;
     this.#stopsAfterHead = false;
-    if (takes) for (const send of this.#held.splice(0)) send();
+    this.takesSome(takes ? Number.POSITIVE_INFINITY : 0);
   }
 
-  /** Takes the first of what waits, and holds the rest. */
+  /** Takes the first write of those that wait, and holds the rest. */
   takesOne(): void {
-    this.#held.shift()?.();
+    this.takesSome(this.#held[0]?.left?.length ?? 0);
+  }
+
+  /**
+   * Takes so many bytes of what waits, or of what comes, and holds the rest.
+   * As the system does it: of a write taken in part, the writer is told nothing.
+   */
+  takesSome(bytes: number): void {
+    this.#room = bytes;
+    this.#take();
   }
 
   /** Has this end take the head of an HTTP answer, and hold all that follows it. */
@@ -89,22 +106,14 @@ export class WireEnd extends Duplex {
 
   override _write(given: Buffer | string, encoding: BufferEncoding, done: () => void): void {
     const chunk = typeof given === 'string' ? Buffer.from(given, encoding) : given;
-    const send = (): void => {
-      process.nextTick(() => (this.#peer as WireEnd).#arrives(chunk));
-      done();
-    };
-    if (this.#takes) send();
-    else this.#held.push(send);
+    this.#held.push({ left: chunk, done });
+    this.#take();
     if (this.#stopsAfterHead && chunk.includes('\r\n\r\n')) this.takes(false);
   }
 
   override _final(done: () => void): void {
-    const end = (): void => {
-      process.nextTick(() => (this.#peer as WireEnd).#arrives(null));
-      done();
-    };
-    if (this.#takes) end();
-    else this.#held.push(end);
+    this.#held.push({ left: null, done });
+    this.#take();
   }
 
   override _destroy(error: Error | null, done: (error: Error | null) => void): void {
@@ -115,6 +124,22 @@ export class WireEnd extends Duplex {
       : undefined;
     process.nextTick(() => this.#peer?.destroy(told));
     done(error);
+  }
+
+  #take(): void {
+    for (let first = this.#held[0]; first !== undefined; first = this.#held[0]) {
+      if (this.#room === 0) return;
+      const { left } = first;
+      const taken = left?.subarray(0, this.#room) ?? null;
+      process.nextTick(() => (this.#peer as WireEnd).#arrives(taken));
+      if (left !== null && taken !== null) {
+        this.#room -= taken.length;
+        first.left = left.subarray(taken.length);
+        if (first.left.length > 0) return;
+      }
+      this.#held.shift();
+      first.done();
+    }
   }
 
   #failAt(at: 'cork' | 'write'): void {
