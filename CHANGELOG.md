@@ -24,6 +24,13 @@ may break.
   no token, and tells `no-user` when its person is signed out. Types
   `HostedCockpitClient`, `HostedCockpitClientOptions`,
   `HostedClientMembersOf` and `PagePlace`.
+- `claudeCodeSetup({ name, url, key })`, in
+  `@duongtdn/agent-cockpit/claude-code`: the commands with which a user of a
+  hosted cockpit connects their own Claude Code to one key (keep the token,
+  add the entry, start, and their undoing). None holds a token: the user
+  types theirs into their own terminal. Types `ClaudeCodeSetup` and
+  `ClaudeCodeSetupOptions`. See
+  [A user's Claude Code](docs/api.md#a-users-claude-code).
 - `agentFastify(cockpit)`, in `@duongtdn/agent-cockpit/fastify`: mounts a
   hosted cockpit's `handleAgent` on Fastify. `cockpitFastify` mounts its pages'
   side, as it does a cockpit of sessions.

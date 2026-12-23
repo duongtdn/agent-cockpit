@@ -115,16 +115,20 @@ Runs in Node, in the app's server: the Fastify adapter.
 
 ### `@duongtdn/agent-cockpit/claude-code`
 
-Runs in Node, in the app's server: the Claude Code driver.
+Runs in Node, in the app's server: the Claude Code driver, and the commands
+that connect a user's own Claude Code to a hosted cockpit.
 
-| Export              | Kind     | What it is                                                                                                                                                             |
-| ------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claudeCode`        | function | `claudeCode(options?)` creates the driver `createCockpit` takes; see [Options](#options). Throws `invalid-options`. `claudeCode.job(part)` builds a job's driver part. |
-| `ClaudeCodeOptions` | type     | `{ permissionMode?, permissions?, acceptOpenNetwork?, model?, pluginDir?, settingSources?, otherMcpServers?, sandbox? }`: the driver's options.                        |
-| `PermissionMode`    | type     | `'default' \| 'acceptEdits' \| 'plan' \| 'auto' \| 'dontAsk' \| 'bypassPermissions'`: the mode a session is launched in.                                               |
-| `PermissionRules`   | type     | `{ allow?, ask?, deny? }`: permission rules, as Claude Code's settings write them (`Read`, `Bash(git push:*)`).                                                        |
-| `ClaudeCodeJobPart` | type     | `{ permissionMode?, permissions?, model? }`: a job's driver part, as `claudeCode.job(part)` builds it (throwing `invalid-options` when it does not fit).               |
-| `ClaudeCodeSandbox` | type     | `{ excludedCommands?, allowUnsandboxedCommands?, allowedDomains? }`: the sandbox's exceptions, when the app asks for the sandbox.                                      |
+| Export                   | Kind     | What it is                                                                                                                                                                                                 |
+| ------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claudeCode`             | function | `claudeCode(options?)` creates the driver `createCockpit` takes; see [Options](#options). Throws `invalid-options`. `claudeCode.job(part)` builds a job's driver part.                                     |
+| `ClaudeCodeOptions`      | type     | `{ permissionMode?, permissions?, acceptOpenNetwork?, model?, pluginDir?, settingSources?, otherMcpServers?, sandbox? }`: the driver's options.                                                            |
+| `PermissionMode`         | type     | `'default' \| 'acceptEdits' \| 'plan' \| 'auto' \| 'dontAsk' \| 'bypassPermissions'`: the mode a session is launched in.                                                                                   |
+| `PermissionRules`        | type     | `{ allow?, ask?, deny? }`: permission rules, as Claude Code's settings write them (`Read`, `Bash(git push:*)`).                                                                                            |
+| `ClaudeCodeJobPart`      | type     | `{ permissionMode?, permissions?, model? }`: a job's driver part, as `claudeCode.job(part)` builds it (throwing `invalid-options` when it does not fit).                                                   |
+| `ClaudeCodeSandbox`      | type     | `{ excludedCommands?, allowUnsandboxedCommands?, allowedDomains? }`: the sandbox's exceptions, when the app asks for the sandbox.                                                                          |
+| `claudeCodeSetup`        | function | `claudeCodeSetup({ name, url, key })` gives the commands with which a user connects their own Claude Code to a hosted cockpit; see [A user's Claude Code](#a-users-claude-code). Throws `invalid-options`. |
+| `ClaudeCodeSetupOptions` | type     | `{ name, url, key }`: the MCP server's name on the user's machine, the address `handleAgent` is mounted at, the key to work at.                                                                            |
+| `ClaudeCodeSetup`        | type     | `{ tokenFile, commands: { keepToken, addEntry, start, removeEntry, forgetToken } }`: the file that keeps the user's token, and the commands to copy.                                                       |
 
 ### `@duongtdn/agent-cockpit/hosted`
 
@@ -1667,6 +1671,57 @@ connected agents, the one longest idle making room; the 200 assignments and
 requests settled last, 1 MiB of them, for 24 hours. A call counts until its
 agent's connection took its answer. An agent with nothing open for 24 hours is
 forgotten, and connects anew at its next call.
+
+#### A user's Claude Code
+
+`claudeCodeSetup` (`@duongtdn/agent-cockpit/claude-code`) gives an app the
+commands its page shows a user, who runs them on their own machine:
+
+```ts
+import { claudeCodeSetup } from '@duongtdn/agent-cockpit/claude-code';
+
+const { tokenFile, commands } = claudeCodeSetup({
+  name: 'quest',
+  url: 'https://learn.example/agent',
+  key: 'rust-3',
+});
+```
+
+| Option | What it is                                                                                                                                                                           |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name` | The MCP server's name on the user's machine: 1 to 57 letters, digits, `_` or `-`, the first no `-`, and none Claude Code keeps for itself (`workspace`, say).                        |
+| `url`  | The public address `handleAgent` is mounted at, without the key: `https:`, or `http:` for `localhost`, `127.0.0.1` and `[::1]` alone. It holds no user, password, query or fragment. |
+| `key`  | The key the agent is to work at.                                                                                                                                                     |
+
+What does not fit throws `invalid-options`, every issue at once, no value
+repeated; so does any other option. It reads and starts nothing. The commands
+are for a POSIX shell (Linux, macOS, WSL): show them as text, escaped as any.
+
+| Command       | When the user runs it                     | What it does                                                                                                                                                                                                              |
+| ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `keepToken`   | Once a machine, and again for a new token | Asks for the token, shows nothing of it, and keeps it in `tokenFile`, which their account alone can read. What is typed before its question appears, the terminal does show. A waiting agent takes a new token by itself. |
+| `addEntry`    | Once a folder, in it                      | Adds the server to Claude Code's own configuration, for that folder alone. Where the folder has one of that name, the agent says so and changes nothing: `removeEntry` first.                                             |
+| `start`       | Each time, in the folder                  | Starts Claude Code in `default` mode.                                                                                                                                                                                     |
+| `removeEntry` | In the folder                             | Undoes `addEntry`.                                                                                                                                                                                                        |
+| `forgetToken` | Once a machine                            | Undoes `keepToken`, for every folder.                                                                                                                                                                                     |
+
+**No command holds a token, and no option takes one**: the user types theirs
+into their own terminal, so it is in no shell's history, no folder and no
+configuration of the agent's. A token given as `name`, as `key` or in the path
+of `url` cannot be told from one: never put a token in `name`, `url` or `key`.
+A token is made of `A-Z a-z 0-9 . _ ~ + / = -`, and `keepToken` refuses any
+other. One token serves every key at the same name, host and port. Every
+program the user runs can read its file, the agent's commands included.
+
+**`start` asks for `default` mode**, where the agent asks its person before it
+acts, the loop's own tools at their first call among it. Until that first
+answer the site sees no agent. By itself Claude Code may start in `auto`, where
+a check of Anthropic's, not the person, judges what runs: a user who starts it
+otherwise has not the same asks.
+
+**A folder, one key.** Within one git repository Claude Code keeps one entry
+of a name, whatever the folder: two keys need two repositories, or folders in
+none.
 
 #### Its pages
 

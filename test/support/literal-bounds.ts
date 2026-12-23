@@ -135,6 +135,12 @@ export const ALLOWED_LITERALS: readonly AllowedLiteral[] = [
     reason: 'a duration written into recorded data or an expected event; nothing waits on it',
   },
   {
+    file: 'integration/claude-code-setup.test.ts',
+    literal: 'timeout: 2_592_000_000',
+    reason:
+      "what the user's entry says to the agent, 30 days, read back as written; nothing waits on it",
+  },
+  {
     file: 'contract/mcp-calls.test.ts',
     literal: 'CHANNEL_PROGRESS_MS = 15_000',
     reason: 'the interval of the progress ticks the test plays, not a wait',

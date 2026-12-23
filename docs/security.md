@@ -394,6 +394,12 @@ page and no terminal, and knows only the channel.
   call the endpoint with their token and no agent. The input of a request and
   the result of an assignment are checked against the declaration and nothing
   else.
+- **On the user's machine**, the commands of `claudeCodeSetup` hold no token:
+  the user types it into their terminal, unseen, and it is kept in a file of
+  their account's alone, outside every folder of work, which the agent reads at
+  each connection. Every program of that account can read it, the agent's
+  commands included. They let nothing through, and start the agent in the mode
+  that asks its person before it acts.
 - **Left to the app**: TLS; a rate limiter, since each bad token costs one
   `authenticate`; the tokens themselves, how one is made, given to a person,
   kept and taken back.
