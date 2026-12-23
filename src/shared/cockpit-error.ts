@@ -280,9 +280,10 @@ export interface CockpitErrorFields {
   'internal-failure': {
     /**
      * Where: the browser-facing handler, the app's `authorize`, or the
-     * agent-facing listener.
+     * agent-facing listener; or the app's `authenticate`, asked again about
+     * an agent's token.
      */
-    where: 'handler' | 'authorize' | 'agent-listener';
+    where: 'handler' | 'authorize' | 'agent-listener' | 'authenticate';
   };
 }
 

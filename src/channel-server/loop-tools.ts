@@ -68,6 +68,10 @@ export const LOOP_ANSWER = {
     `You hold the assignment ${id}, of kind "${kind}", and have not returned it. Return its result with ${resultToolOf(kind)}, or call ${FAIL_ASSIGNMENT} with a reason if you cannot do it. Then call ${NEXT_ASSIGNMENT} again.`,
   /** The waiting call, refused: another one is open on the connection. */
   alreadyWaiting: `A call of ${NEXT_ASSIGNMENT} is already open on this connection. Wait for its result: one call at a time.`,
+  /** The same across a network, where the call open may be one its agent let go of unheard. */
+  alreadyWaitingAcross: `A call of ${NEXT_ASSIGNMENT} is already open on this connection. Wait for its result: one call at a time. If you know of no such call, because it was interrupted or stopped, the app was not told of it: tell the person to close this agent and start it again, and then to ask it to wait for work.`,
+  /** The waiting call of an agent whose other one has its place. */
+  replaced: 'Another call of yours waits in place of this one. Nothing is to be done.',
   /** Any call: the app cancelled the assignment the connection held. */
   cancelled: (id: string) =>
     `The app cancelled the assignment ${id}. Stop working on it: nothing more is returned for it. ${WAIT_FOR_NEXT}`,

@@ -111,7 +111,10 @@ export class OpenRequests {
    * then settled `cancelled`); `unknown-id` for an id never opened, a
    * notice's, or forgotten; `invalid-answer` with `issues` for an answer
    * that does not fit, or that JSON cannot write. What the output schema's
-   * check throws is thrown as it is.
+   * check throws is thrown as it is. Across a network, an answer whose agent
+   * could not be asked about is refused `internal-failure` where
+   * `authenticate`, with its `cause`, and the request stays open; one whose
+   * agent is there no more, `already-settled`.
    * @throws {@link ChannelClosedError} once closed, before any check.
    */
   async respond(id: string, output: unknown): Promise<void> {
@@ -119,6 +122,10 @@ export class OpenRequests {
     const parsed = await schema.safeParseAsync(output);
     if (!parsed.success) throw invalidAnswer(id, issuesOf(parsed.error.issues));
     const text = jsonText(id, parsed.data);
+    if (this.#options.held.remote) {
+      const standing = await this.#answerable(id).held.ask();
+      if (standing.is === 'unjudged') throw unjudged(id, standing.cause);
+    }
     const open = this.#answerable(id);
     if (open.held.gone) {
       this.#letGo(open);
@@ -228,6 +235,14 @@ function invalidAnswer(
     id,
     issues,
   });
+}
+
+function unjudged(id: string, cause: unknown): CockpitError<'internal-failure'> {
+  return new CockpitError(
+    'internal-failure',
+    `The answer to the channel request ${id} was not given: the app could not tell whether its agent's token still stands.`,
+    { where: 'authenticate', cause },
+  );
 }
 
 function alreadySettled(id: string, by: ChannelSettlement['by']): CockpitError<'already-settled'> {

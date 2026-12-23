@@ -187,6 +187,11 @@ export class HeldCalls {
     return this.#closed;
   }
 
+  /** Whether the agents are across a network: a call held is then asked about before anything is written for it. */
+  get remote(): boolean {
+    return this.#remote !== undefined;
+  }
+
   /**
    * Counts an HTTP request in flight from now on, numbered: a cancellation
    * it carries may wait on those in flight accepted before it.

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Channel } from '../channel/index.js';
 import { type Issue, issuesOf } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
+import type { Standing } from './asked-call.js';
 import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { ChannelClosedError, type HeldCall, type HeldCalls } from './held-calls.js';
@@ -116,6 +117,8 @@ interface Loop {
   readonly connection: string;
   /** The open waiting call. */
   waiting?: Waiting | undefined;
+  /** Across a network: a second one, standing by to have the first's place if nobody is there to hear that one. */
+  standing?: Waiting | undefined;
   held?: Holding | undefined;
   /** Its place was given to another, and its agent was not told yet: what its next call is answered with. */
   displaced?: { readonly text: string; readonly ended: LoopNews['ended'] } | undefined;
@@ -142,7 +145,8 @@ interface Loop {
  * presence, the grace after an assignment ended and the silence limit.
  *
  * After every step: a waiting call is open only while its connection holds
- * nothing and its line is empty; an assignment is taken only as the one its
+ * nothing, and its line is empty, but across a network, where the head waits
+ * until the call was asked about; an assignment is taken only as the one its
  * connection holds; each open assignment is in one place, a line or a
  * connection's hold.
  *
@@ -226,7 +230,8 @@ export class Assignments {
     return this.step((): AssignOutcome => {
       if (this.#options.held.closed) throw closed();
       const loop = this.#loops.get(connection);
-      if (loop?.waiting?.call.gone === true) this.#letGo(loop);
+      // The one that stood by has its place then, and may be gone too.
+      while (loop?.waiting?.call.gone === true) this.#letGo(loop);
       if (loop === undefined || this.#stateOf(loop) === 'absent') return { refused: 'no-agent' };
       return this.#hand(loop, message, parsed.data);
     });
@@ -315,8 +320,10 @@ export class Assignments {
       newer.displaced = undefined;
       this.#moved.add(older);
       this.#moved.add(newer);
-      const { waiting } = older;
+      const { waiting, standing } = older;
       older.waiting = undefined;
+      older.standing = undefined;
+      standing?.call.answer(toolError(how.told));
       const answered = waiting?.call.gone === false;
       waiting?.call.answer(toolError(how.told));
       this.#endGrace(older);
@@ -343,8 +350,9 @@ export class Assignments {
    * @param connection - The connection.
    */
   marksOf(connection: string): readonly string[] {
-    const { waiting } = this.#loops.get(connection) ?? {};
-    const refs = waiting === undefined ? [this.#served.get(connection)] : [waiting.ref];
+    const { waiting, standing } = this.#loops.get(connection) ?? {};
+    const refs =
+      waiting === undefined ? [this.#served.get(connection)] : [waiting.ref, standing?.ref];
     return refs.filter((ref) => ref !== undefined);
   }
 
@@ -405,7 +413,9 @@ export class Assignments {
    * Takes a waiting call: refused while its connection holds an assignment
    * or waits already; given the head of the line when there is one, each
    * one behind it then told its new place; else held open until an
-   * assignment is handed.
+   * assignment is handed. Across a network, one made while another is open
+   * is held too, one at most, until the first's agent answers a ping, and it
+   * is then refused, or does not, and it has the first's place.
    *
    * @param call - See {@link WaitingCall}.
    * @returns The call's result; nothing when the call is held.
@@ -414,7 +424,7 @@ export class Assignments {
     const { connection } = call;
     const known = this.#loops.get(connection);
     if (known?.held !== undefined) return toolError(LOOP_ANSWER.holdsOne(named(known.held)));
-    if (known?.waiting !== undefined) return toolError(LOOP_ANSWER.alreadyWaiting);
+    if (known?.waiting !== undefined) return this.#second(known, known.waiting, call);
     const loop = known ?? this.#begin(connection);
     this.#endGrace(loop);
     this.#moved.add(loop);
@@ -425,21 +435,7 @@ export class Assignments {
       this.#tellPlaces(loop);
       return handedOver(taken);
     }
-    const waiting: Waiting = {
-      meta: call.meta,
-      ref: call.ref,
-      call: this.#options.held.hold({
-        connection,
-        caller: call.caller,
-        rpcId: call.rpcId,
-        progressToken: call.progressToken,
-        stream: call.stream,
-        released: () => {
-          if (loop.waiting === waiting) this.step(() => this.#letGo(loop));
-        },
-      }),
-    };
-    loop.waiting = waiting;
+    loop.waiting = this.#holdOpen(loop, call);
     return undefined;
   }
 
@@ -518,6 +514,8 @@ export class Assignments {
     if (waiting?.waiting !== undefined) {
       this.step(() => {
         this.#endGrace(waiting);
+        waiting.standing?.call.drop();
+        waiting.standing = undefined;
         this.#letGo(waiting);
       });
     }
@@ -543,6 +541,8 @@ export class Assignments {
     for (const loop of this.#loops.values()) {
       clearTimeout(loop.grace);
       clearTimeout(loop.silence);
+      loop.waiting = undefined;
+      loop.standing = undefined;
     }
     this.#loops.clear();
     this.#open.clear();
@@ -619,7 +619,9 @@ export class Assignments {
   /** Hands an assignment to a connection in the loop: to its waiting call, else into its line while it has room. */
   #hand(loop: Loop, message: string, input: unknown): AssignOutcome {
     const { lineLimit } = this.#options.limits;
-    if (loop.waiting === undefined && loop.line.length >= lineLimit) {
+    // The one being delivered to the call that waits is not behind any work.
+    const room = lineLimit + (loop.waiting === undefined ? 0 : 1);
+    if (loop.line.length >= room) {
       return { refused: 'line-full', limit: lineLimit };
     }
     const handed = {
@@ -631,17 +633,106 @@ export class Assignments {
       since: this.#now(),
     } as const;
     this.#open.set(handed.id, loop);
-    if (loop.waiting === undefined) {
+    if (loop.waiting === undefined || this.#options.held.remote) {
       const queued: ChannelAssignment = deepFrozen({ ...handed, place: loop.line.length + 1 });
       loop.line.push(queued);
       this.#options.told.assignmentQueued(queued);
+      // Asked once `assign` resolved: whoever handed it learns that it is in line before what came of it.
+      queueMicrotask(() => {
+        if (loop.waiting !== undefined && loop.line[0]?.id === queued.id) {
+          this.#deliver(loop, loop.waiting, loop.waiting.call.ask());
+        }
+      });
       return { assignment: queued };
     }
-    const { call } = loop.waiting;
+    return { assignment: this.#handOver(loop, loop.waiting, handed) };
+  }
+
+  /** Makes an assignment the one a connection holds, and writes it as its waiting call's result. */
+  #handOver(loop: Loop, waiting: Waiting, handed: ChannelAssignment): ChannelAssignment {
     loop.waiting = undefined;
     const taken = this.#take(loop, handed);
-    call.answer(handedOver(taken));
-    return { assignment: taken };
+    waiting.call.answer(handedOver(taken));
+    this.#refuseStanding(loop);
+    return taken;
+  }
+
+  /**
+   * Gives a waiting call the head of the line once it is known how the call
+   * stands: at once when its agent is there, at a later round when nobody
+   * could tell. The head is one that came before the question was asked: a
+   * token may have been given up since.
+   */
+  #deliver(loop: Loop, waiting: Waiting, standing: Promise<Standing>): void {
+    const asked = new Set(loop.line.map(({ id }) => id));
+    void standing.then(({ is }) => {
+      if (is !== 'there') return;
+      this.step(() => {
+        if (loop.waiting !== waiting) return;
+        const [head] = loop.line;
+        if (head === undefined) return;
+        if (!asked.has(head.id)) return this.#deliver(loop, waiting, waiting.call.ask());
+        if (waiting.call.gone) return this.#letGo(loop);
+        loop.line.shift();
+        this.#handOver(loop, waiting, head);
+        this.#tellPlaces(loop);
+      });
+    });
+  }
+
+  /** Holds a waiting call open, whether it waits or stands by for the one that does. */
+  #holdOpen(loop: Loop, call: WaitingCall): Waiting {
+    const waiting: Waiting = {
+      meta: call.meta,
+      ref: call.ref,
+      call: this.#options.held.hold({
+        connection: call.connection,
+        caller: call.caller,
+        rpcId: call.rpcId,
+        progressToken: call.progressToken,
+        stream: call.stream,
+        released: () => {
+          if (loop.waiting === waiting) this.step(() => this.#letGo(loop));
+          else if (loop.standing === waiting) loop.standing = undefined;
+        },
+        round: (standing) => {
+          if (loop.waiting !== waiting) return;
+          if (loop.standing !== undefined) this.#standBy(loop, waiting, loop.standing);
+          if (loop.line.length > 0) this.#deliver(loop, waiting, standing);
+        },
+        missed: () => {
+          if (loop.waiting !== waiting || loop.standing === undefined) return;
+          waiting.call.answer(toolError(LOOP_ANSWER.replaced));
+          this.step(() => this.#letGo(loop));
+        },
+      }),
+    };
+    return waiting;
+  }
+
+  /** A waiting call beside the one open: refused, or, across a network, standing by for it. */
+  #second(loop: Loop, first: Waiting, call: WaitingCall): ToolResult | undefined {
+    if (!this.#options.held.remote) return toolError(LOOP_ANSWER.alreadyWaiting);
+    if (loop.standing !== undefined) return toolError(LOOP_ANSWER.alreadyWaitingAcross);
+    const second = this.#holdOpen(loop, call);
+    loop.standing = second;
+    this.#standBy(loop, first, second);
+    return undefined;
+  }
+
+  /** Refuses the call that stands by once the first's agent answered the ping out, or one sent now. */
+  #standBy(loop: Loop, first: Waiting, second: Waiting): void {
+    void first.call.ping().then(({ is }) => {
+      if (is !== 'there' || loop.waiting !== first || loop.standing !== second) return;
+      this.#refuseStanding(loop);
+    });
+  }
+
+  /** The first call was heard, or answered: the one that stood by for it is not needed. */
+  #refuseStanding(loop: Loop): void {
+    const { standing } = loop;
+    loop.standing = undefined;
+    standing?.call.answer(toolError(LOOP_ANSWER.alreadyWaitingAcross));
   }
 
   #begin(connection: string): Loop {
@@ -738,11 +829,19 @@ export class Assignments {
     loop.grace = undefined;
   }
 
-  /** The agent let go of its waiting call, or its stream is gone: it waits no more. */
+  /**
+   * The agent let go of its waiting call, or its stream is gone: it waits no
+   * more, unless by the call that stood by, which has the place at once.
+   */
   #letGo(loop: Loop): void {
     loop.waiting?.call.drop();
-    loop.waiting = undefined;
+    const { standing } = loop;
+    loop.waiting = standing;
+    loop.standing = undefined;
     this.#moved.add(loop);
+    if (standing === undefined) return;
+    this.#serve(loop.connection, standing.ref);
+    if (loop.line.length > 0) this.#deliver(loop, standing, standing.call.ask());
   }
 
   /** The connection was heard from: its silence is counted from now. */

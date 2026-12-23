@@ -186,6 +186,8 @@ export interface ChannelServer {
    * @returns A promise fulfilled once the answer is written to the agent.
    * @throws `CockpitError` `already-settled`, `unknown-id` or
    * `invalid-answer`, checked in this order; what the output check throws;
+   * with `remote`, `internal-failure` where `authenticate` when nobody could
+   * tell whether the agent's token stands, the request still open;
    * `ChannelClosedError` once closed.
    */
   respond(id: string, output: unknown): Promise<void>;
