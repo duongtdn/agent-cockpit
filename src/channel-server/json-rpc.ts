@@ -13,7 +13,8 @@ export type JsonRpcMessage =
       readonly params: unknown;
     }
   | { readonly kind: 'notification'; readonly method: string; readonly params: unknown }
-  | { readonly kind: 'response' }
+  /** An answer to a message of the runtime's own: a ping. */
+  | { readonly kind: 'response'; readonly id: JsonRpcId }
   | { readonly kind: 'invalid' };
 
 /** The JSON-RPC errors the runtime answers with. */
@@ -41,7 +42,7 @@ export function classify(value: unknown): JsonRpcMessage {
   const { id, method, params } = message;
   if (method === undefined) {
     const answers = 'result' in message || 'error' in message;
-    return answers && isJsonRpcId(id) ? { kind: 'response' } : INVALID;
+    return answers && isJsonRpcId(id) ? { kind: 'response', id } : INVALID;
   }
   if (typeof method !== 'string') return INVALID;
   if (!('id' in message)) return { kind: 'notification', method, params };
@@ -79,6 +80,15 @@ export function rpcError(
  */
 export function rpcProgress(progressToken: JsonRpcId, progress: number): object {
   return { jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress } };
+}
+
+/**
+ * A ping, as a JSON-RPC request: its agent answers it at once, busy or not.
+ *
+ * @param id - Its id, which the answer carries.
+ */
+export function rpcPing(id: JsonRpcId): object {
+  return { jsonrpc: '2.0', id, method: 'ping' };
 }
 
 const INVALID: JsonRpcMessage = { kind: 'invalid' };

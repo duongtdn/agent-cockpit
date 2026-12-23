@@ -1,3 +1,4 @@
+import { AskedCall, type AskingTimes, type Standing } from './asked-call.js';
 import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { type JsonRpcId, rpcProgress, rpcResult } from './json-rpc.js';
@@ -30,16 +31,44 @@ export interface HoldingCall {
   readonly stream: EventStream;
   /**
    * The agent let go of the call: it cancelled it, its stream closed, or
-   * its connection was closed. Called once at most, never after `answer` or
+   * its connection was closed; or, across a network, it is there no more.
+   * Called once at most, never after `answer` or
    * `drop`, never by `close()`.
    */
   readonly released: () => void;
+  /**
+   * Across a network, the call was asked about in a round of its own, with
+   * nothing written for it: how it stands, once known.
+   */
+  readonly round?: ((standing: Promise<Standing>) => void) | undefined;
+  /**
+   * Across a network, its agent did not answer: called before the call is
+   * released for it, unless this answers it.
+   */
+  readonly missed?: (() => void) | undefined;
+}
+
+/** What holding calls open across a network needs. */
+export interface RemoteHolding extends AskingTimes {
+  readonly clock: () => Date;
+  /** Closes the connection of a call whose token is no longer its user's. */
+  readonly closeConnection: (connection: string) => void;
+  /** Told what the app's own function threw, asked about a token. */
+  readonly reportFailure: (cause: unknown) => void;
 }
 
 /** A call held open, as its owner uses it. */
 export interface HeldCall {
-  /** Whether its stream can no longer carry an event. */
+  /** Whether its stream can no longer carry an event, or nobody can be taken to hear it. */
   readonly gone: boolean;
+  /**
+   * Asks whether something may be written to it: whether the app still knows
+   * its token, and its agent is there. Nothing to ask of one that is not
+   * across a network: it is `there`.
+   */
+  ask(): Promise<Standing>;
+  /** Asks its agent alone, by the ping out already or by one sent now. */
+  ping(): Promise<Standing>;
   /**
    * Writes its result, stops its progress and ends its stream. Once: it
    * does nothing for a call answered, dropped or released before.
@@ -58,7 +87,17 @@ interface Held {
   readonly stream: EventStream;
   readonly timer: ReturnType<typeof setInterval> | undefined;
   readonly released: () => void;
+  readonly missed: (() => void) | undefined;
+  /** Across a network: how it is asked about. */
+  asked?: AskedCall;
+  /** When its stream was last written to. */
+  writtenAt: number;
 }
+
+/** How long a stream across a network may stay unwritten before its agent is taken to have given the call up. */
+const STILL_MS = 120_000;
+
+const THERE = Promise.resolve<Standing>({ is: 'there' });
 
 /** A cancellation that matched nothing yet, waiting on the requests in flight when it came. */
 interface KeptCancellation {
@@ -115,6 +154,9 @@ interface Arriving {
  */
 export class HeldCalls {
   readonly #progressIntervalMs: number;
+  readonly #remote: RemoteHolding | undefined;
+  /** The connections an agent answered a ping of, each kept until it is closed. */
+  readonly #answering = new Set<string>();
   readonly #held = new Set<Held>();
   /** In the order they were accepted. */
   readonly #inFlight = new Set<AcceptedArrival>();
@@ -127,9 +169,17 @@ export class HeldCalls {
   readonly #authenticated = new Map<Arrival, { readonly connection: string; closed: boolean }>();
   #closed = false;
 
-  /** @param options - `progressIntervalMs`, the interval of a held call's progress notifications. */
-  constructor(options: { readonly progressIntervalMs: number }) {
+  /**
+   * @param options - `progressIntervalMs`, the interval of a held call's
+   * progress notifications; `remote`, for agents across a network: without
+   * it a call lives as long as its stream.
+   */
+  constructor(options: {
+    readonly progressIntervalMs: number;
+    readonly remote?: RemoteHolding | undefined;
+  }) {
     this.#progressIntervalMs = options.progressIntervalMs;
+    this.#remote = options.remote;
   }
 
   /** Whether {@link close} was called. */
@@ -233,30 +283,65 @@ export class HeldCalls {
    * @returns The held call.
    */
   hold(call: HoldingCall): HeldCall {
-    const { connection, caller, rpcId, progressToken, stream, released } = call;
+    const { connection, caller, rpcId, progressToken, stream, released, missed } = call;
     let progress = 0;
     const timer =
       progressToken === undefined
         ? undefined
         : setInterval(() => {
-            if (this.#held.has(held)) stream.send(rpcProgress(progressToken, ++progress));
+            if (this.#held.has(held)) this.#write(held, rpcProgress(progressToken, ++progress));
           }, this.#progressIntervalMs);
-    const held: Held = { connection, caller, rpcId, stream, timer, released };
+    const held: Held = {
+      connection,
+      caller,
+      rpcId,
+      stream,
+      timer,
+      released,
+      missed,
+      writtenAt: this.#now(),
+    };
     this.#held.add(held);
     stream.onClose(() => this.#release(held));
+    if (this.#remote !== undefined) {
+      held.asked = this.#asking(held, this.#remote, call.round);
+      void held.asked.ping();
+    }
+    const still = () => this.#isStill(held);
     return {
       get gone() {
-        return stream.gone;
+        return stream.gone || still();
       },
+      ask: () => held.asked?.ask() ?? THERE,
+      ping: () => held.asked?.ping() ?? THERE,
       answer: (result) => {
         if (!this.#takenOut(held)) return;
         stream.send(rpcResult(rpcId, result));
         stream.end();
       },
       drop: () => {
-        if (this.#takenOut(held)) stream.end();
+        const cut = still();
+        if (!this.#takenOut(held)) return;
+        if (cut) stream.end('cut');
+        else stream.end();
       },
     };
+  }
+
+  /**
+   * A connection answered a message of the runtime's: the ping out on one of
+   * its held calls, or nothing. One that comes late revives nothing.
+   *
+   * @param connection - The connection.
+   * @param id - The id answered.
+   */
+  answered(connection: string, id: JsonRpcId): void {
+    for (const { connection: asked, asked: call } of this.#held) {
+      if (asked === connection && call?.answered(id) === true) {
+        this.#answering.add(connection);
+        return;
+      }
+    }
   }
 
   /**
@@ -278,6 +363,7 @@ export class HeldCalls {
       if (read.connection === connection) read.closed = true;
     }
     this.#kept.delete(connection);
+    this.#answering.delete(connection);
   }
 
   /**
@@ -290,8 +376,10 @@ export class HeldCalls {
     for (const held of this.#held) {
       clearInterval(held.timer);
       held.stream.end();
+      held.asked?.end();
     }
     this.#held.clear();
+    this.#answering.clear();
     for (const arriving of this.#arriving) arriving.cancelled = true;
     this.#kept.clear();
   }
@@ -323,6 +411,53 @@ export class HeldCalls {
     return oldest !== undefined && oldest.number < number;
   }
 
+  /** How a held call is asked about across a network. */
+  #asking(held: Held, remote: RemoteHolding, round: HoldingCall['round']): AskedCall {
+    return new AskedCall({
+      ...remote,
+      caller: held.caller,
+      write: (message) => this.#write(held, message),
+      everAnswered: () => this.#answering.has(held.connection),
+      missed: () => {
+        held.missed?.();
+        this.#cut(held);
+      },
+      refused: () => remote.closeConnection(held.connection),
+      round: (standing) => round?.(standing),
+    });
+  }
+
+  /** Writes a message on a held call's stream; `false`, and the call over, when it stayed unwritten too long. */
+  #write(held: Held, message: object): boolean {
+    if (this.#isStill(held)) {
+      this.#cut(held);
+      return false;
+    }
+    held.stream.send(message);
+    held.writtenAt = this.#now();
+    return true;
+  }
+
+  /**
+   * Whether nothing was written to a held call for so long that its agent
+   * gave it up, telling nobody: the process, or its machine, stood still.
+   */
+  #isStill(held: Held): boolean {
+    return this.#remote !== undefined && this.#now() - held.writtenAt >= STILL_MS;
+  }
+
+  /** The time by the clock; none is read where no agent is across a network. */
+  #now(): number {
+    return this.#remote?.clock().getTime() ?? 0;
+  }
+
+  /** Nobody hears a held call any more: its connection destroyed, its owner told. */
+  #cut(held: Held): void {
+    if (!this.#takenOut(held)) return;
+    held.stream.end('cut');
+    held.released();
+  }
+
   /** The agent let go of a held call: its stream ended, its owner told. Nothing for one no longer held. */
   #release(held: Held): void {
     if (!this.#takenOut(held)) return;
@@ -334,6 +469,7 @@ export class HeldCalls {
   #takenOut(held: Held): boolean {
     if (!this.#held.delete(held)) return false;
     clearInterval(held.timer);
+    held.asked?.end();
     return true;
   }
 }

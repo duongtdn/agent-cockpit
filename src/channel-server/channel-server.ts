@@ -5,6 +5,7 @@ import type { Channel, Notice, Request } from '../channel/index.js';
 import { type LoopTool, loopToolOf } from '../shared/channel-shape.js';
 import { issuesOf } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
+import type { AskingTimes } from './asked-call.js';
 import {
   type AssignmentLimits,
   Assignments,
@@ -51,6 +52,9 @@ const MAX_CANCELLATION_BYTES = 8 * 1024;
 /** How long such a body may take where bodies have no limits of their own. */
 const CANCELLATION_WITHIN_MS = 30_000;
 
+/** Asks a proxy between not to hold a stream's events back. */
+const UNBUFFERED = { 'x-accel-buffering': 'no' };
+
 /** How often a request's progress is sent by default: a keep-alive the agent's client resets its idle limit on. */
 const PROGRESS_INTERVAL_MS = 15_000;
 
@@ -78,6 +82,13 @@ export interface ChannelCallOrigin {
   readonly message: string;
   /** The call's `_meta` as received, frozen; `{}` when none. */
   readonly meta: Readonly<Record<string, unknown>>;
+}
+
+/** What a runtime whose agents are across a network is given. */
+export interface RemoteOptions extends AskingTimes {
+  readonly giveAgainFirstMs: number;
+  readonly giveAgainMs: number;
+  readonly instructions: string;
 }
 
 /** What the runtime is given. */
@@ -132,6 +143,16 @@ export interface ChannelServerOptions {
    * it a body is read to its end, whatever its size, and refused over 16 MiB.
    */
   readonly body?: BodyLimits | undefined;
+  /**
+   * For agents across a network, where a call held open may be dead with
+   * nobody told: every `askEveryMs`, and as it opens, each held call's agent
+   * is asked, by a ping on the call's stream, whether it is there, and has
+   * `pingWithinMs` to answer; and the caller whether its token still stands.
+   * A call whose agent does not answer is over; the connection of a token
+   * that no longer stands is closed. Without it a call lives as long as its
+   * stream.
+   */
+  readonly remote?: RemoteOptions | undefined;
   /**
    * Asked first in the step of every call of the loop's tools, and of a
    * declared request whose input fits: a text refuses the call with it, as a
@@ -276,8 +297,16 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const { channel, tools, instructions } = checkedDeclaration(options.declaration);
   const clock = options.clock ?? (() => new Date());
   const sinks = reportingSinks(options.sinks, options.reportFailure);
+  const { remote } = options;
   const held = new HeldCalls({
     progressIntervalMs: options.progressIntervalMs ?? PROGRESS_INTERVAL_MS,
+    remote: remote && {
+      askEveryMs: remote.askEveryMs,
+      pingWithinMs: remote.pingWithinMs,
+      clock,
+      closeConnection: (connection) => assignments.closeConnection(connection),
+      reportFailure: options.reportFailure,
+    },
   });
   const requests = new OpenRequests({
     clock,
@@ -307,6 +336,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     serverInfo: options.serverInfo,
     authenticate: options.authenticate,
     body: options.body,
+    streamHeaders: remote === undefined ? {} : UNBUFFERED,
     gate: options.gate,
     callRefOf: options.callRefOf ?? (() => undefined),
     reportFailure: options.reportFailure,
@@ -348,6 +378,8 @@ interface EndpointContext {
   readonly serverInfo: ChannelServerOptions['serverInfo'];
   readonly authenticate: ChannelServerOptions['authenticate'];
   readonly body: BodyLimits | undefined;
+  /** The headers of a call's event stream, beside its own. */
+  readonly streamHeaders: Record<string, string>;
   readonly gate: ChannelServerOptions['gate'];
   readonly callRefOf: NonNullable<ChannelServerOptions['callRefOf']>;
   readonly reportFailure: ChannelServerOptions['reportFailure'];
@@ -444,6 +476,7 @@ class Endpoint {
     if (!('connection' in client)) return this.#serveNewcomer(response, client, message);
     switch (message.kind) {
       case 'response':
+        this.#context.held.answered(client.connection, message.id);
         return answer(response, 202);
       case 'notification': {
         const cancelled = cancelledBy(message);
@@ -611,7 +644,7 @@ class Endpoint {
       );
     }
     const arriving = arrival.call(connection, rpcId);
-    const stream = openEventStream(response);
+    const stream = openEventStream(response, this.#context.streamHeaders);
     const call: ToolCall = { name, connection, caller, rpcId, args, meta: deepFrozen(meta) };
     let checked: CheckedCall | undefined;
     try {

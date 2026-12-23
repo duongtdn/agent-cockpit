@@ -32,7 +32,7 @@ describe('classifying a JSON-RPC message', () => {
     { jsonrpc: '2.0', id: 4, result: {} },
     { jsonrpc: '2.0', id: 'x', error: { code: -1, message: 'no' } },
   ])("takes a response of the client's: %j", (message) => {
-    expect(classify(message)).toEqual({ kind: 'response' });
+    expect(classify(message)).toEqual({ kind: 'response', id: message.id });
   });
 
   it.each([

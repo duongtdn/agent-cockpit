@@ -8,8 +8,13 @@ import type { ServerResponse } from 'node:http';
 export interface EventStream {
   /** Writes one message as an event; nothing once the connection is gone. */
   send(message: unknown): void;
-  /** Ends the stream. */
-  end(): void;
+  /**
+   * Ends the stream.
+   *
+   * @param cut - Destroys its connection instead, with nothing more written:
+   * for one nobody is there to read.
+   */
+  end(cut?: 'cut'): void;
   /**
    * Whether the stream can no longer carry an event: ended, its response
    * destroyed or closed, or its socket no longer writable though Node has
@@ -24,22 +29,31 @@ export interface EventStream {
  * Begins an event stream on a response: its headers sent at once.
  *
  * @param response - The response, nothing written yet.
+ * @param headers - Any header of its own.
  * @returns The stream.
  */
-export function openEventStream(response: ServerResponse): EventStream {
+export function openEventStream(
+  response: ServerResponse,
+  headers: Record<string, string> = {},
+): EventStream {
   let closed = false;
   response.on('close', () => {
     closed = true;
   });
-  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  response.writeHead(200, {
+    'content-type': 'text/event-stream',
+    'cache-control': 'no-cache',
+    ...headers,
+  });
   response.flushHeaders();
   const stream: EventStream = {
     send(message) {
       if (stream.gone) return;
       response.write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
     },
-    end() {
-      if (!response.writableEnded) response.end();
+    end(cut) {
+      if (cut !== undefined) response.destroy();
+      else if (!response.writableEnded) response.end();
     },
     get gone() {
       if (closed || response.writableEnded || response.destroyed) return true;
