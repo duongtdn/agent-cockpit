@@ -37,7 +37,7 @@ export interface ServedCaller {
 
 /** A request refused before its body is read (or, from `begin`, before it is served). */
 export interface RefusedCaller {
-  readonly refused: 400 | 401 | 403 | 404 | 405 | 503;
+  readonly refused: 400 | 401 | 404 | 405 | 429 | 503;
   /** What the agent may read; none for 401. */
   readonly text?: string;
   /**

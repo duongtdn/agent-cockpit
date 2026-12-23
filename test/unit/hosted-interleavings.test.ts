@@ -1942,7 +1942,7 @@ class World {
       }
     }
     for (const { came, token, exchange } of this.#sent) {
-      if (came.step !== this.#step || exchange.status !== 403) continue;
+      if (came.step !== this.#step || exchange.status !== 429) continue;
       const user = userOf(token);
       const most = (before.receivedOf.get(user) ?? 0) + this.#receivedInStep(user);
       if (most < CALLS_PER_USER) breach('H11 refused unread under the bound', { token });

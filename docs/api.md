@@ -1609,13 +1609,17 @@ key: `a-z`, `0-9` and `-`, 100 characters at most.
 | 403    | It carries an `Origin`: a browser's request is never an agent's.                                                                                                     |
 | 401    | No bearer token, or `authenticate` gives `undefined` or `null` for it. The same whatever the address.                                                                |
 | 503    | `authenticate` threw, gave no user's id or took over 10 seconds: nothing was done, and a sentence tells the agent to make the call again. Reported by `on('error')`. |
-| 403    | The user has `callsPerUser` requests being received already, or begins an agent with 64 of theirs connected, each with something open.                               |
+| 429    | The user has `callsPerUser` requests being received already, or begins an agent with 64 of theirs connected, each with something open.                               |
 | 400    | The address names no key; or the message is no JSON-RPC, or needs a session and names none.                                                                          |
 | 405    | It is no `POST`.                                                                                                                                                     |
 | 404    | Its session is not one of this user and key: the agent then begins anew.                                                                                             |
 | 413    | Its body is over `callBytes`.                                                                                                                                        |
 | 408    | Its body did not come whole within 30 seconds.                                                                                                                       |
 | 500    | A body parser of the app's read its body first (above).                                                                                                              |
+
+A proxy in front that refuses a request answers 429 or 503 too, never 401 or
+403 for anything but a bad token: Claude Code takes either for a token
+rejected, and hides the text from its model.
 
 **One agent has the work of a place**, a place being a user and a key: the
 one that came to wait there last.

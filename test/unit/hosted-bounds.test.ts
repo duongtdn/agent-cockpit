@@ -127,7 +127,7 @@ describe('the requests of a user being received', () => {
 
     for (const given of [{}, { path: '/' }, { method: 'GET' }, { sessionId: 'none' }]) {
       const refused = await agent.send(PING, given);
-      expect(refused.status).toBe(403);
+      expect(refused.status).toBe(429);
       expect(refused.body).toBe(HOSTED_TEXT.tooManyCalls);
       expect(refused.headers.connection).toBe('close');
       expect(refused.pulled).toBe(0);
@@ -148,7 +148,7 @@ describe('the requests of a user being received', () => {
     await pass(HOSTED.bodyMs);
     expect(sent.map(({ status }) => status)).toEqual(sent.map(() => 408));
     await pass(HOSTED.refusedBodyMs - 1);
-    expect((await agent.send(PING)).status).toBe(403);
+    expect((await agent.send(PING)).status).toBe(429);
     await pass(1);
 
     expect((await agent.send(PING)).status).toBe(200);
@@ -170,7 +170,7 @@ describe('the requests of a user being received', () => {
     await pass(HOSTED.bodyMs);
     expect(sent.status).toBe(UNJUDGED_STATUS);
     await pass(HOSTED.refusedBodyMs - 1);
-    expect(await statusOfAnother()).toBe(403);
+    expect(await statusOfAnother()).toBe(429);
     await pass(1);
 
     expect(await statusOfAnother()).toBe(200);
@@ -359,7 +359,7 @@ describe('the sessions of a user', () => {
     for (const agent of agents) expect(isHeld(await agent.ask())).toBe(true);
 
     const refused = await world.agent('ann', 'k1').initialize();
-    expect(refused.status).toBe(403);
+    expect(refused.status).toBe(429);
     expect(refused.body).toBe(HOSTED_TEXT.tooManyAgents);
     expect(refused.headers).not.toHaveProperty('mcp-session-id');
     expect((await world.agent('bob', 'k1').initialize()).status).toBe(200);

@@ -139,7 +139,7 @@ export class Places {
   begin(target: HostedTarget): AgentSession | RefusedCaller {
     if ((this.#users.get(target.user)?.size ?? 0) >= SESSIONS_PER_USER) {
       const idlest = this.#idlestOf(target.user);
-      if (idlest === undefined) return { refused: 403, text: TOO_MANY_AGENTS };
+      if (idlest === undefined) return { refused: 429, text: TOO_MANY_AGENTS };
       this.end(idlest);
     }
     const session = new AgentSession(target);

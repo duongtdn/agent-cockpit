@@ -171,7 +171,7 @@ export class Admission {
       return { refused: 503, text: UNJUDGED, ...(mayCancel && { mayCancel }) };
     }
     const { user } = judged;
-    if (this.#isFull(user)) return { refused: 403, text: TOO_MANY_CALLS };
+    if (this.#isFull(user)) return { refused: 429, text: TOO_MANY_CALLS };
     const key = keyOf(request.url);
     if (key === undefined) return { refused: 400 };
     // Before the session's id: one that is wrong says so at a method the endpoint has.

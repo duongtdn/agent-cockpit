@@ -23,7 +23,7 @@ const PING = { jsonrpc: '2.0', id: 1, method: 'ping' };
 const LIST = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
 
 describe('a caller refused', () => {
-  it.each([400, 401, 403, 404, 405, 503] as const)(
+  it.each([400, 401, 404, 405, 429, 503] as const)(
     'is answered %i with its text, or none, and the connection closed, its body never read',
     async (refused) => {
       const world = remoteChannel();
@@ -150,9 +150,9 @@ describe('a sender that names no client', () => {
     expect(known.headers).not.toHaveProperty('mcp-session-id');
 
     const refused = await agent.send(INITIALIZE, {
-      as: newcomer(() => ({ refused: 403, text: 'Too many.' })),
+      as: newcomer(() => ({ refused: 429, text: 'Too many.' })),
     });
-    expect(refused.status).toBe(403);
+    expect(refused.status).toBe(429);
     expect(refused.body).toBe('Too many.');
     expect(refused.headers).not.toHaveProperty('mcp-session-id');
     expect(begun).toEqual(['begun']);

@@ -355,7 +355,7 @@ const pong = (id: string | number) => ({ jsonrpc: '2.0', id, result: {} });
 
 /** A sender that names no client yet, as `authenticate` gives it: `initialize` makes it one, by `begin`. */
 export function newcomer(
-  begin: () => { readonly session: string } | { readonly refused: 403; readonly text: string },
+  begin: () => { readonly session: string } | { readonly refused: 429; readonly text: string },
   valid: () => boolean = () => true,
 ): Caller {
   return { valid, stands: async () => true, unjudgedSince: async () => undefined, begin };
