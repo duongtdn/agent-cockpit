@@ -699,9 +699,9 @@ person.
 A failure the cockpit cannot tell a page or the agent of goes to
 `cockpit.on('error', handler)` as `internal-failure`, with `where` and the
 `cause` that was thrown: the handler's own (it answered 500, with no body,
-so nothing of the server's inside reaches the wire; a kill that failed
-under an app's `end` or `remove` among them), an `authorize` that
-threw or rejected (the request was refused), and the agent-facing
+or closed the socket, so nothing of the server's inside reaches the wire;
+a kill that failed under an app's `end` or `remove` among them), an
+`authorize` that threw or rejected (the request was refused), and the agent-facing
 listener's (it answered 500). While the app has no handler, they go to
 `console.error`.
 

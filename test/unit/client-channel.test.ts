@@ -200,6 +200,28 @@ describe("client.channel, over the channel's WebSocket", () => {
     expect(settled).toEqual(['r-1']);
   });
 
+  it('takes the settlement of a request the server never told it, live and in a snapshot, tells it to no follow, and gives what comes next', () => {
+    const followed: string[] = [];
+    const settled: string[] = [];
+    stops.push(
+      client.channel.follow(
+        'awaitReview',
+        (request) => void followed.push(request.id),
+        (each) => void settled.push(each.id),
+      ),
+    );
+
+    connectedWith(
+      snapshot([], [settledOf(second)]),
+      sent({ type: 'channel-settled', ...settledOf(third) }),
+      sent({ type: 'channel-call', call: review }),
+      sent({ type: 'channel-settled', ...settledOf(review) }),
+    );
+
+    expect(followed).toEqual(['r-1']);
+    expect(settled).toEqual(['r-1']);
+  });
+
   it('tells a request lost to a restart once, to a follow that was given it only, whatever restarts follow', async () => {
     const settled: ChannelSettled[] = [];
     const joinedLate: ChannelSettled[] = [];

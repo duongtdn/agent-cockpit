@@ -55,8 +55,8 @@ const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 /** The close code of a socket whose first message was not the terminal's size. */
 const POLICY_VIOLATION = 1008;
 
-/** The close code of a socket the server could not serve: the terminal reconnects. */
-const SERVER_ERROR = 1011;
+/** The close code of a socket the server could not serve: the client reconnects. */
+export const SERVER_ERROR = 1011;
 
 /**
  * The largest side of a terminal taken, in cells: far beyond any screen, and

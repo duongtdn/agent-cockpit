@@ -1305,7 +1305,25 @@ the agent's turn until the app answers it, however long that takes (the
 channel's server gives the agent a timeout of 30 days, which wins over the
 agent's own tool timeout). The agent's input is checked against the
 message's input schema: one that does not fit is the agent's tool error,
-told to no one. `cockpit.channel` gives:
+told to no one.
+
+What the schema makes of an input, its transforms run, is what the server's
+handlers are given, and a page's too as far as JSON can write it: a notice
+or a request whose input a transform turned into what JSON cannot (a
+`BigInt`) is left out of what a page's `on` and `follow` give and of the
+`requests` of an activity snapshot, and reported once on the server's
+`console.error`, with its message and why, never its input. The rest is
+told as always, the settlement of such a request included (a page's
+`follow` never gave the request, so it is not told it); the session lists
+the request in its `pending`, and `respond` answers it by that id, from the
+server or a page. Keep an input that pages follow to what JSON writes.
+
+A page that follows the key's activity still sees such a call: the
+`channel-call` event, live and in history, carries the arguments as the
+agent sent them, before the schema. A transform is no way to keep an
+argument from a page.
+
+`cockpit.channel` gives:
 
 | Member                                | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1648,4 +1666,4 @@ they would have.
 | `refused`               | `cause`                     | 403  | The request checks refused a request. `cause` is `'remote'`, `'forwarded'`, `'origin'`, `'host'`, `'local-address'` or `'terminal-off'`.                                                                                                                                                                                                                                                                                                                                                                                    |
 | `no-token`              | —                           | 401  | A browser request carries no valid token: the person must open the app's link.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `unreachable`           | —                           | 500  | The client cannot reach the server.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `internal-failure`      | `where`                     | 500  | Never on the wire: a failure inside the cockpit, or in the app's `authorize`, while it served a request, given to `cockpit.on('error')`. `where` is `'handler'`, `'authorize'` or `'agent-listener'`; `cause` is what was thrown.                                                                                                                                                                                                                                                                                           |
+| `internal-failure`      | `where`                     | 500  | Never on the wire: a failure inside the cockpit, or in the app's `authorize`, while it served a request (answered 500) or opened a page's WebSocket (closed `1011`, and the client reconnects), given to `cockpit.on('error')`. `where` is `'handler'`, `'authorize'` or `'agent-listener'`; `cause` is what was thrown.                                                                                                                                                                                                    |

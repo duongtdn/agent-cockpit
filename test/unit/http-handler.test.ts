@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type ActivityPresent,
   type ActivityStream,
@@ -98,6 +98,8 @@ let cancelOutcome: () => Promise<CancelResult>;
 let channelAssignments: ChannelAssignment[];
 let channelAssignmentsSettled: ChannelAssignment[];
 let channelPresence: ChannelPresence[];
+/** Thrown as the handler reads where the channel stands, when set. */
+let snapshotThrows: Error | undefined;
 const CHANNEL_EPOCH = '0123456789ab';
 const CHANNEL_AT = '2026-11-29T10:00:00.000Z';
 
@@ -132,6 +134,7 @@ beforeEach(async () => {
   channelAssignments = [];
   channelAssignmentsSettled = [];
   channelPresence = [];
+  snapshotThrows = undefined;
   activityStream = createActivityStream({
     handlerThrew: (thrown) => failures.push({ where: 'activity', cause: thrown }),
   });
@@ -187,15 +190,18 @@ beforeEach(async () => {
       },
     },
     channel: {
-      snapshot: () => ({
-        pending: channelPending,
-        settled: channelSettled,
-        epoch: CHANNEL_EPOCH,
-        at: CHANNEL_AT,
-        assignments: channelAssignments,
-        assignmentsSettled: channelAssignmentsSettled,
-        presence: channelPresence,
-      }),
+      snapshot: () => {
+        if (snapshotThrows !== undefined) throw snapshotThrows;
+        return {
+          pending: channelPending,
+          settled: channelSettled,
+          epoch: CHANNEL_EPOCH,
+          at: CHANNEL_AT,
+          assignments: channelAssignments,
+          assignmentsSettled: channelAssignmentsSettled,
+          presence: channelPresence,
+        };
+      },
       watch(watcher: ChannelWatcher) {
         channelWatchers.add(watcher);
         return () => void channelWatchers.delete(watcher);
@@ -866,6 +872,38 @@ describe('following the activity', () => {
     follower.opened.socket.close();
   });
 
+  it('leaves a pending request JSON cannot write out of the snapshot, at the opening and at a gap, and gives the rest', async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const request: ChannelRequest = {
+      id: 'r-1',
+      message: 'awaitReview',
+      kind: 'request',
+      input: { summary: 'Two floors.' },
+      since: '2026-11-29T10:00:00.000Z',
+      connection: 'c-1',
+      session: { key: 'explain-a' },
+    };
+    activitySnapshot = {
+      ...activitySnapshot,
+      requests: [{ ...request, id: 'r-0', input: { rooms: 2n } }, request],
+    };
+    const first = activityStream.append(message('first'));
+    activityStream.remove('explain-a');
+
+    const fresh = await activityFollower(followActivityPath('explain-a'));
+    const resumed = await activityFollower(followActivityPath('explain-a', first?.cursor));
+
+    expect(await fresh.next(1)).toMatchObject([{ snapshot: { requests: [request] } }]);
+    expect(await resumed.next(2)).toMatchObject([
+      { type: 'activity-opened', snapshot: { requests: [request] } },
+      { type: 'activity', event: { type: 'gap', snapshot: { requests: [request] } } },
+    ]);
+    expect(reported).toHaveBeenCalledTimes(1);
+    reported.mockRestore();
+    fresh.opened.socket.close();
+    resumed.opened.socket.close();
+  });
+
   it.each([
     ['no key', FOLLOW_ACTIVITY_PATH],
     ['a key that is no key', `${FOLLOW_ACTIVITY_PATH}?key=A`],
@@ -1193,6 +1231,95 @@ describe("the channel's wire", () => {
     ]);
     opened.socket.close();
     await eventually(() => expect(channelWatchers.size).toBe(0));
+  });
+
+  describe('with an input JSON cannot write', () => {
+    const cyclic: Record<string, unknown> = { secret: 'of the input' };
+    cyclic.self = cyclic;
+    const throwing = {
+      toJSON() {
+        throw new RangeError('no such date: of the input');
+      },
+    };
+    let reported: string[];
+
+    beforeEach(() => {
+      reported = [];
+      vi.spyOn(console, 'error').mockImplementation((line: unknown) => {
+        reported.push(String(line));
+      });
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const parsed = (opened: OpenSocket) =>
+      opened.messages.map((message) => JSON.parse(String(message)) as Record<string, unknown>);
+
+    it('leaves the request out of the first message and the call out of the live ones, tells every other record, and its settlement', async () => {
+      const unwritable: ChannelRequest = { ...request, id: 'r-big', input: { rooms: 2n } };
+      channelPending = [unwritable, request];
+      const opened = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+      await opened.next(() => opened.messages.length >= 1);
+      const notice: ChannelCall = { ...request, id: 'n-1', kind: 'notice' };
+
+      for (const watcher of channelWatchers) {
+        watcher.call({ ...notice, id: 'n-big', input: 3n });
+        watcher.call(notice);
+        watcher.settled({ ...settled, id: 'r-big' });
+      }
+      await opened.next(() => opened.messages.length >= 3);
+
+      expect(parsed(opened)).toEqual([
+        expect.objectContaining({ type: 'channel', pending: [request], epoch: CHANNEL_EPOCH }),
+        { type: 'channel-call', call: notice },
+        { type: 'channel-settled', ...settled, id: 'r-big' },
+      ]);
+      expect(failures).toEqual([]);
+      opened.socket.close();
+    });
+
+    it('reports each such record once, whatever the pages and their reconnections: its message and why, nothing of its input', async () => {
+      const calls: ChannelRequest[] = [
+        { ...request, id: 'r-big', input: { secret: 'of the input', rooms: 2n } },
+        { ...request, id: 'r-cycle', input: cyclic },
+        { ...request, id: 'r-throws', input: throwing },
+      ];
+      const pages: OpenSocket[] = [];
+      for (let page = 0; page < 2; page += 1) {
+        const opened = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+        await opened.next(() => opened.messages.length >= 1);
+        pages.push(opened);
+      }
+      for (const each of calls) for (const watcher of channelWatchers) watcher.call(each);
+      channelPending = calls;
+      const reconnected = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+      await reconnected.next(() => reconnected.messages.length >= 1);
+      pages.push(reconnected);
+
+      expect(reported).toEqual([
+        expect.stringMatching(/"awaitReview" \(r-big\).*BigInt/),
+        expect.stringMatching(/"awaitReview" \(r-cycle\).*circular/),
+        expect.stringMatching(/"awaitReview" \(r-throws\).*RangeError/),
+      ]);
+      for (const line of reported) expect(line).not.toMatch(/of the input|secret|self/);
+      for (const page of pages) page.socket.close();
+    });
+  });
+
+  it('closes a socket whose first message fails, for the page to reconnect, the failure reported, and serves the next', async () => {
+    snapshotThrows = new Error('no snapshot');
+    const opened = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+
+    expect(await opened.closed).toBe(1011);
+    expect(failures).toEqual([{ where: 'handler', cause: snapshotThrows }]);
+    expect(channelWatchers.size).toBe(0);
+
+    snapshotThrows = undefined;
+    const next = await openedSocket(ws(FOLLOW_CHANNEL_PATH), { token: TOKEN });
+    await next.next(() => next.messages.length >= 1);
+    next.socket.close();
   });
 
   it.each<[string, CancelResult]>([

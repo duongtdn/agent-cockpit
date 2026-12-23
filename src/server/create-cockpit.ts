@@ -473,9 +473,9 @@ export interface Cockpit<C extends ChannelShape | undefined = ChannelShape | und
   verify(request: RequestHeaders): boolean;
   /**
    * Tells the app of a failure the browser or the agent is not told of: the
-   * handler's own (it answered 500), an `authorize` that threw or rejected
-   * (the request was refused), the agent-facing listener's (it answered
-   * 500). Each is an `internal-failure` whose `cause` is what was thrown.
+   * handler's own (it answered 500, or closed the socket), an `authorize`
+   * that threw or rejected (the request was refused), the agent-facing
+   * listener's (it answered 500). Each is an `internal-failure` whose `cause` is what was thrown.
    * While the app has no handler, they go to `console.error`.
    *
    * @param event - `'error'`.

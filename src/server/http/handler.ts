@@ -2,7 +2,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { type WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
-import type { ActivityHistoryOptions, ActivityPage } from '../../shared/activity.js';
+import type {
+  ActivityHistoryOptions,
+  ActivityPage,
+  ActivitySnapshot,
+} from '../../shared/activity.js';
 import type { Ask, AskSettled } from '../../shared/ask.js';
 import type {
   CancelResult,
@@ -50,7 +54,7 @@ import {
 import type { CockpitOptions } from '../cockpit-options.js';
 import type { FailureSite } from '../failures.js';
 import { readBodyWithin } from './body.js';
-import { type BridgedSessions, bridgeTerminal } from './pty-bridge.js';
+import { type BridgedSessions, bridgeTerminal, SERVER_ERROR } from './pty-bridge.js';
 import {
   type AccessRules,
   type Admission,
@@ -59,7 +63,7 @@ import {
   terminalRefusalOf,
 } from './request-checks.js';
 import { headerToken, subprotocolToken } from './request-token.js';
-import { requestRouteOf, socketRouteOf } from './router.js';
+import { requestRouteOf, type SocketRoute, socketRouteOf } from './router.js';
 import {
   answerOfFailure,
   errorAnswer,
@@ -67,6 +71,7 @@ import {
   type WireAnswer,
   writeAnswer,
 } from './wire-errors.js';
+import { createWritableCalls } from './writable-calls.js';
 
 /**
  * The largest body of a request taken: a job's arguments are small, and a
@@ -204,7 +209,7 @@ export interface HandlerOptions {
   readonly terminal: 'on' | 'loopback' | 'off';
   /**
    * Gives the app a failure the browser is not told of: a 500 of the
-   * handler's, an `authorize` that throws.
+   * handler's, a socket it could not serve, an `authorize` that throws.
    */
   readonly reportFailure: (
     where: Extract<FailureSite, 'handler' | 'authorize'>,
@@ -263,6 +268,7 @@ export function createHandler(options: HandlerOptions): Handler {
     handleProtocols: () => WIRE_SUBPROTOCOL,
   });
   const bridges = new Set<Promise<void>>();
+  const isWritable = createWritableCalls();
   const rules: AccessRules = {
     origins: options.origins,
     ...(options.authorize === undefined ? {} : { authorize: options.authorize }),
@@ -335,6 +341,28 @@ export function createHandler(options: HandlerOptions): Handler {
     );
   };
 
+  const serveSocket = (webSocket: WebSocket, route: SocketRoute): void => {
+    if (route.route === 'follow-sessions') {
+      followSessions(webSocket, options.sessions);
+      return;
+    }
+    if (route.route === 'follow-asks') {
+      followAsks(webSocket, options.asks, route.scope);
+      return;
+    }
+    if (route.route === 'follow-channel') {
+      followChannel(webSocket, options.channel, isWritable);
+      return;
+    }
+    if (route.route === 'follow-activity') {
+      followActivity(webSocket, options.activity, route.key, route.after, isWritable);
+      return;
+    }
+    const bridge = bridgeTerminal(webSocket, route.key, options.terminals, options.keyRules);
+    bridges.add(bridge);
+    void bridge.then(() => bridges.delete(bridge));
+  };
+
   const upgradeAdmitted = (
     request: IncomingMessage,
     socket: Duplex,
@@ -347,25 +375,13 @@ export function createHandler(options: HandlerOptions): Handler {
       route.route === 'terminal' ? terminalRefusalOf(options.terminal, reach) : undefined;
     if (refusal) return refuseUpgrade(socket, errorAnswer(refusal));
     sockets.handleUpgrade(request, socket, head, (webSocket) => {
-      if (route.route === 'follow-sessions') {
-        followSessions(webSocket, options.sessions);
-        return;
+      try {
+        serveSocket(webSocket, route);
+      } catch (error) {
+        // Nobody awaits the upgrade: what is thrown here ends this connection, never the server.
+        options.reportFailure('handler', error);
+        webSocket.close(SERVER_ERROR, 'The server could not serve the socket.');
       }
-      if (route.route === 'follow-asks') {
-        followAsks(webSocket, options.asks, route.scope);
-        return;
-      }
-      if (route.route === 'follow-channel') {
-        followChannel(webSocket, options.channel);
-        return;
-      }
-      if (route.route === 'follow-activity') {
-        followActivity(webSocket, options.activity, route.key, route.after);
-        return;
-      }
-      const bridge = bridgeTerminal(webSocket, route.key, options.terminals, options.keyRules);
-      bridges.add(bridge);
-      void bridge.then(() => bridges.delete(bridge));
     });
   };
 
@@ -630,41 +646,65 @@ function followAsks(socket: WebSocket, asks: FollowedAsks, scope: string): void 
     if (streaming) send({ type: 'ask', ask });
     else pending.push(ask);
   });
+  socket.once('close', stopFollowing);
   send({ type: 'asks', pending, settled: asks.settled(scope) });
   streaming = true;
   const stopTelling = asks.on('settled', (settled) => {
     if (scope === EVERY_SESSION || settled.key === scope) send({ type: 'settled', ...settled });
   });
-  socket.once('close', () => {
-    stopFollowing();
-    stopTelling();
-  });
+  socket.once('close', stopTelling);
 }
 
 /**
  * Sends the key's activity, as the activity's connection gives it, until
- * the socket closes.
+ * the socket closes; the snapshots' `requests` leave out those whose input
+ * JSON cannot write, and the events are sent as they are.
  */
 function followActivity(
   socket: WebSocket,
   activity: FollowedActivity,
   key: string,
   after: string | undefined,
+  isWritable: (call: ChannelCall) => boolean,
 ): void {
-  const stop = activity.connect(key, after, (message) => socket.send(JSON.stringify(message)));
+  const written = (snapshot: ActivitySnapshot): ActivitySnapshot => ({
+    ...snapshot,
+    requests: snapshot.requests.filter(isWritable),
+  });
+  const writtenOf = (message: ActivityServerMessage): ActivityServerMessage => {
+    if (message.type === 'activity-opened') {
+      return { ...message, snapshot: written(message.snapshot) };
+    }
+    const { event } = message;
+    return event.type === 'gap'
+      ? { ...message, event: { ...event, snapshot: written(event.snapshot) } }
+      : message;
+  };
+  const stop = activity.connect(key, after, (message) =>
+    socket.send(JSON.stringify(writtenOf(message))),
+  );
   socket.once('close', stop);
 }
 
 /**
  * Sends where the channel stands, then each call accepted, each settlement,
  * each change of an assignment and of a presence, in the order they happen,
- * until the socket closes.
+ * until the socket closes. A call whose input JSON cannot write is left
+ * out, here and not of the activity, whose event has the arguments as sent;
+ * its settlement, which holds no input, is told as any other.
  */
-function followChannel(socket: WebSocket, channel: FollowedChannel): void {
+function followChannel(
+  socket: WebSocket,
+  channel: FollowedChannel,
+  isWritable: (call: ChannelCall) => boolean,
+): void {
   const send = (message: ChannelServerMessage): void => socket.send(JSON.stringify(message));
-  send({ type: 'channel', ...channel.snapshot() });
+  const now = channel.snapshot();
+  send({ type: 'channel', ...now, pending: now.pending.filter(isWritable) });
   const stop = channel.watch({
-    call: (call) => send({ type: 'channel-call', call }),
+    call: (call) => {
+      if (isWritable(call)) send({ type: 'channel-call', call });
+    },
     settled: (each) => send({ type: 'channel-settled', ...each }),
     assignment: (assignment) => send({ type: 'channel-assignment', assignment }),
     presence: (presence) => send({ type: 'channel-presence', presence }),

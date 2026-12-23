@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { defineChannel, request } from '../../src/channel/index.ts';
 import { claudeCode } from '../../src/claude-code/index.ts';
 import { cockpitFastify } from '../../src/fastify/index.ts';
 import {
@@ -26,7 +27,11 @@ import {
 } from '../../src/server/index.ts';
 import { createTmuxSessionHost } from '../../src/server/session-host/tmux-session-host.ts';
 import { SessionsClosedError } from '../../src/server/sessions/sessions.ts';
-import type { ChannelAssignment, ChannelPresence } from '../../src/shared/channel.ts';
+import type {
+  ChannelAssignment,
+  ChannelPresence,
+  ChannelRequest,
+} from '../../src/shared/channel.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { SESSION_ENDED_CLOSE_CODE } from '../../src/shared/wire.ts';
 import { writeAgentShim } from '../support/agent-shim.ts';
@@ -888,6 +893,55 @@ describe("the channel's endpoint, on real sockets", () => {
     // The app's server closes only once its sockets are gone.
     follower.socket.close();
     await follower.closed;
+  });
+
+  it('serves a page that connects while a request JSON cannot write is pending: its first message without it, the settlement of the answer it gives by id', async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    cleanups.push(async () => reported.mockRestore());
+    const survey = defineChannel({
+      confirmArea: request({
+        description: 'Confirms the area of the house.',
+        input: z.object({ area: z.string().transform((area) => BigInt(area)) }),
+        output: z.object({ right: z.boolean() }),
+      }),
+    });
+    const { cockpit, token, directory, stateDirectory } = await newCockpit(
+      [explain as unknown as Job],
+      { channel: survey } as Partial<CockpitOptions>,
+    );
+    const { base } = await mount(onFastify, cockpit);
+    const opened: ChannelRequest[] = [];
+    (cockpit as unknown as Cockpit<typeof survey>).channel.follow('confirmArea', (each) => {
+      opened.push(each);
+    });
+    writeScript(directory, [{ do: 'stay-busy' }]);
+    await cockpit.run('explain', { file: 'README.md' });
+    const agent = agentsClientOf(stateDirectory, 'explain-readme-md');
+    const waiting = await agent.call(1, 'confirmArea', { area: '42' });
+    await eventually(() => expect(opened).toMatchObject([{ input: { area: 42n } }]));
+    const { id } = opened[0] as ChannelRequest;
+
+    const page = await openedSocket(ws(base, '/follow/channel'), { token });
+    const activity = await openedSocket(ws(base, '/follow/activity?key=explain-readme-md'), {
+      token,
+    });
+    expect(await messageOf(page, 'channel')).toMatchObject({ pending: [] });
+    expect(await messageOf(activity, 'activity-opened')).toMatchObject({
+      snapshot: { session: { state: 'waiting', pending: [{ id }] }, requests: [] },
+    });
+    const answered = await post(
+      `${base}/channel/respond`,
+      { id, output: { right: true } },
+      { token },
+    );
+
+    expect(answered.status).toBe(204);
+    expect(await messageOf(page, 'channel-settled')).toMatchObject({ id, by: 'app' });
+    await readEvents(waiting).rest();
+    expect(reported).toHaveBeenCalledTimes(1);
+    page.socket.close();
+    activity.socket.close();
+    await Promise.all([page.closed, activity.closed]);
   });
 
   it("carries the assignment loop over the browser's WebSocket and its cancel route, and hands work by no route: the agent's waiting call told as a presence, an assignment taken, its cancel answered 200 and told, an id never handed 404 unknown-id, a POST to /channel/assign 404 with nothing told", async () => {

@@ -52,6 +52,18 @@ may break.
 - `channel.on` and `channel.follow`, on both sides, type what their handler
   is given also when the declaration holds one message, or one request,
   alone: its `input` was `never`, and its `message` any string.
+- A notice or a request whose input schema makes of it what JSON cannot
+  write (a `BigInt` of a transform) no longer stops what the pages are
+  told: while such a request was pending, a page that connected was sent
+  nothing, and the failure, an unhandled rejection, could end the app's
+  server. It is left out of what a page's `channel.on` and `channel.follow`
+  give and of the activity snapshots' `requests`, and reported once on the
+  server's `console.error`; the server's handlers are given it as before,
+  and the activity's `channel-call` event still shows the call, with its
+  arguments as the agent sent them.
+- A failure while the server opens a page's WebSocket closes that socket
+  (`1011`: the client reconnects) and goes to `cockpit.on('error')`,
+  instead of an unhandled rejection.
 
 ## 0.5.5 - 2026-12-23
 
