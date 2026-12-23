@@ -10,6 +10,7 @@ import type { HandshakeAnswer } from '../support/handshake-text.ts';
 import {
   type BrowserLookup,
   OTHER_SITE,
+  PAGE_TEXT,
   type PageHandshake,
   type PageRequest,
   pass,
@@ -444,7 +445,7 @@ describe('a refusal', () => {
 });
 
 describe('a probe that sends the page’s own text', () => {
-  const PATH = `${FOLLOW_CHANNEL_PATH}?page=0123456789abcdef0123456789abcdef`;
+  const PATH = `${FOLLOW_CHANNEL_PATH}?page=${PAGE_TEXT}`;
   const probed = (world: HostedWorld, given: PageRequest = {}) =>
     world.posted(ANN, PATH, undefined, { method: 'GET', ...given });
 

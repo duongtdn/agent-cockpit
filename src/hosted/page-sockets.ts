@@ -69,8 +69,9 @@ export class PageSockets {
 
   /**
    * Opens a page's socket: its handshake answered, the first message sent,
-   * which says whose the page is, and its channel followed, all in this step. A handshake that `ws` finds
-   * no handshake is refused by `ws` itself, and nothing is opened.
+   * which says whose the page is, and its channel followed, all in this step.
+   * A handshake that `ws` finds no handshake is refused by `ws` itself, and
+   * nothing is opened.
    *
    * @param user - Whose page it is.
    * @param upgrade - The handshake.

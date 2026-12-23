@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { pageMarkOf } from '../../src/hosted/page-mark.ts';
+import { ANNS_MARK, PAGE_TEXT } from '../support/hosted-pages.ts';
 import { ANN, BOB } from '../support/hosted-users.ts';
 
 /**
@@ -11,13 +12,12 @@ import { ANN, BOB } from '../support/hosted-users.ts';
  * its padding left out.
  */
 
-const PAGE = '0123456789abcdef0123456789abcdef';
 const OTHER_PAGE = 'fedcba9876543210fedcba9876543210';
 
 describe('the mark of a page', () => {
   it.each([
-    ['a page and its user', ANN, PAGE, 'vEHS2H1I_qODxX8MAflo1cl-qOl_0n1sBh278ocbyfU'],
-    ['the same page, another user', BOB, PAGE, 'qFU5jGyvqXqkD0cGCWrEl4_5K84Xbu5S24Zu52BmCbI'],
+    ['a page and its user', ANN, PAGE_TEXT, ANNS_MARK],
+    ['the same page, another user', BOB, PAGE_TEXT, 'qFU5jGyvqXqkD0cGCWrEl4_5K84Xbu5S24Zu52BmCbI'],
     ['the same user, another page', ANN, OTHER_PAGE, '_oT_pSmwU7_wKlP8pgk20GVs9Ma6BGxlg_IsHXzp2bE'],
   ])(
     'is made of the user’s id and the page’s text, and of nothing else: %s',
@@ -30,11 +30,11 @@ describe('the mark of a page', () => {
     ['no query', ''],
     ['a query with no page', '?other=1'],
     ['an empty text', '?page='],
-    ['31 digits', `?page=${PAGE.slice(1)}`],
-    ['33 digits', `?page=${PAGE}0`],
-    ['capitals', `?page=${PAGE.toUpperCase()}`],
-    ['a letter past f', `?page=${PAGE.slice(1)}g`],
-    ['a line’s end after it', `?page=${PAGE}%0A`],
+    ['31 digits', `?page=${PAGE_TEXT.slice(1)}`],
+    ['33 digits', `?page=${PAGE_TEXT}0`],
+    ['capitals', `?page=${PAGE_TEXT.toUpperCase()}`],
+    ['a letter past f', `?page=${PAGE_TEXT.slice(1)}g`],
+    ['a line’s end after it', `?page=${PAGE_TEXT}%0A`],
   ])('is none for a page that sends %s', (_what, query) => {
     expect(pageMarkOf(ANN, `/follow/channel${query}`)).toBeUndefined();
   });

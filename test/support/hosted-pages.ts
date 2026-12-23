@@ -27,6 +27,11 @@ export const SITE = 'https://quest.example';
 export const OTHER_SITE = 'https://other.example';
 export const SITE_HOST = 'quest.example';
 
+/** A text a page drew for itself. */
+export const PAGE_TEXT = '0123456789abcdef0123456789abcdef';
+/** The mark of that page when it is Ann's, made by OpenSSL as `hosted-page-mark.test.ts` says. */
+export const ANNS_MARK = 'vEHS2H1I_qODxX8MAflo1cl-qOl_0n1sBh278ocbyfU';
+
 /** What the app's `browserUser` does for a cookie: gives an id or nothing, throws, or takes its time. */
 export type BrowserLookup = () => unknown;
 

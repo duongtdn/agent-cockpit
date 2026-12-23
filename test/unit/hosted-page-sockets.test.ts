@@ -5,7 +5,7 @@ import {
   FOLLOW_CHANNEL_PATH,
 } from '../../src/shared/wire.ts';
 import type { InMemoryExchange } from '../support/channel-in-memory.ts';
-import { type HostedPage, pass } from '../support/hosted-pages.ts';
+import { ANNS_MARK, type HostedPage, PAGE_TEXT, pass } from '../support/hosted-pages.ts';
 import {
   ANN,
   BOB,
@@ -58,9 +58,7 @@ const toldSince = (world: HostedWorld, from: number, user = ANN) =>
   messagesFor(world.told.slice(from), user);
 
 describe('the first message of a page that sends its own text', () => {
-  const PATH = `${FOLLOW_CHANNEL_PATH}?page=0123456789abcdef0123456789abcdef`;
-  /** Made by OpenSSL: the HMAC-SHA256 of the user's id, keyed by that text. */
-  const ANNS_MARK = 'vEHS2H1I_qODxX8MAflo1cl-qOl_0n1sBh278ocbyfU';
+  const PATH = `${FOLLOW_CHANNEL_PATH}?page=${PAGE_TEXT}`;
 
   it('says whose the page is by a mark, no later message does, and a cockpit started anew gives the same', async () => {
     const world = worldOf();

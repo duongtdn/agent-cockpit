@@ -1,18 +1,24 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import {
-  type ChannelAssignment,
-  type ChannelCall,
-  type ChannelPresence,
-  type ChannelRequest,
   CockpitError,
   createHostedCockpitClient,
   type HostedCockpitClient,
 } from '../../src/client/index.ts';
-import type { ChannelServerMessage } from '../../src/shared/wire.ts';
 import { CLOCK_START, QUEST } from './channel-client.ts';
 import { FakeWebSocket } from './fake-web-socket.ts';
 import { unendingBody } from './hanging-fetch.ts';
 import { ANN, BOB } from './hosted-users.ts';
+import type { Reply } from './page-answers.ts';
+import {
+  all,
+  allLost,
+  CONNECTED,
+  type FirstMessage,
+  firstMessage,
+  RECORDS,
+  type TheirRecords,
+  type Told,
+} from './page-records.ts';
 import { openShownPage, type ShownPage } from './shown-page.ts';
 
 /**
@@ -35,84 +41,6 @@ export const MINUTE = 60 * SECOND;
 /** How long a question may go unanswered. */
 export const QUESTION_MS = 15 * SECOND;
 
-/** What a request is answered: a status, a body and headers; or nothing, the network being away. */
-export type Reply =
-  | {
-      readonly status: number;
-      readonly body?: string;
-      /** Whether its body never ends, unless the page gives it up. */
-      readonly hangs?: boolean;
-      readonly headers?: Readonly<Record<string, string>>;
-    }
-  | 'no network';
-
-const failed = (status: number, error: Record<string, unknown>): Reply => ({
-  status,
-  body: JSON.stringify({ error: { name: 'CockpitError', ...error } }),
-  headers: { 'content-type': 'application/json' },
-});
-
-/** The mark of a person's page; `undefined`, a server that gives none. */
-export const markOf = (user: string | undefined): string | undefined =>
-  user === undefined ? undefined : `the-mark-of-${user}`;
-
-/** The answer to a page that asks its socket's path: whose it is. */
-export const whose = (user: string | undefined): Reply => {
-  const mark = markOf(user);
-  return {
-    status: 426,
-    headers: { upgrade: 'websocket', ...(mark === undefined ? {} : { 'cockpit-viewer': mark }) },
-  };
-};
-
-/** The refusal of a page whose person has as many open as may be: whose it is, too. */
-export const limitOf = (user: string): Reply => ({
-  status: 403,
-  body: JSON.stringify({
-    error: { name: 'CockpitError', code: 'refused', message: 'Too many.', cause: 'limit' },
-  }),
-  headers: { 'content-type': 'application/json', 'cockpit-viewer': markOf(user) as string },
-});
-
-export const NOBODY_SAID = 'The app knows no user here.';
-/** Nobody is signed in: as the cockpit says it, and as others do. */
-export const NOBODY = failed(401, { code: 'no-user', message: NOBODY_SAID });
-export const NOBODY_BY_A_PROXY: Reply = {
-  status: 401,
-  body: '<!doctype html><title>Sign in</title>',
-  headers: { 'content-type': 'text/html' },
-};
-export const NOBODY_BY_ANOTHER: Reply = {
-  status: 401,
-  body: '{"message":"Unauthorized","error":"no session"}',
-  headers: { 'content-type': 'application/json' },
-};
-export const NOBODIES: [string, Reply][] = [
-  ['the cockpit’s own 401', NOBODY],
-  ['a proxy’s 401, a page', NOBODY_BY_A_PROXY],
-  ['another server’s 401, JSON of another form', NOBODY_BY_ANOTHER],
-];
-
-/** What is no answer to whose a page is. */
-export const TELLS_NOTHING: [string, Reply][] = [
-  ['429', { status: 429 }],
-  ['a 403 by a limit', failed(403, { code: 'refused', message: 'Too many.', cause: 'limit' })],
-  ['404', { status: 404 }],
-  ['500', { status: 500, body: '<h1>Oops</h1>' }],
-  [
-    '503 with a Retry-After',
-    { status: 503, body: '{"retry":true}', headers: { 'retry-after': '1' } },
-  ],
-  ['no network', 'no network'],
-];
-
-/** The server asks for a request to be made again. */
-export const AGAIN: Reply = {
-  status: 503,
-  body: '{"retry":true}',
-  headers: { 'retry-after': '1' },
-};
-
 /** One request of the page's. */
 export interface PageRequest {
   readonly url: string;
@@ -132,134 +60,6 @@ export async function settled(): Promise<void> {
 export const pass = async (ms: number): Promise<void> => {
   await vi.advanceTimersByTimeAsync(ms);
   await settled();
-};
-
-/** When the records below were made. */
-const at = (second: number): string => new Date(CLOCK_START + second * SECOND).toISOString();
-
-/** What each person's agents have under way: every kind of record, the person's name in each. */
-export interface TheirRecords {
-  readonly request: ChannelRequest;
-  /** Another, that comes live. */
-  readonly later: ChannelRequest;
-  readonly notice: ChannelCall;
-  readonly work: ChannelAssignment;
-  readonly presence: ChannelPresence;
-}
-
-function recordsOf(user: string): TheirRecords {
-  const key = `key-of-${user}`;
-  const place = { connection: `connection-of-${user}`, target: { key } };
-  const request: ChannelRequest = {
-    id: `request-of-${user}`,
-    message: 'ask',
-    kind: 'request',
-    input: { question: `What does ${user} ask?` },
-    since: at(1),
-    ...place,
-  };
-  return {
-    request,
-    later: { ...request, id: `later-request-of-${user}`, since: at(5) },
-    notice: {
-      ...request,
-      id: `notice-of-${user}`,
-      message: 'say',
-      kind: 'notice',
-      input: { text: `${user} says.` },
-    },
-    work: {
-      id: `work-of-${user}`,
-      message: 'check',
-      input: { code: `code of ${user}`, strict: false },
-      since: at(2),
-      ...place,
-      state: 'taken',
-      takenAt: at(3),
-    },
-    presence: { state: 'working', since: at(3), silentSince: at(3), ...place },
-  };
-}
-
-export const OF_ANN = recordsOf(ANN);
-export const OF_BOB = recordsOf(BOB);
-const RECORDS: Readonly<Record<string, TheirRecords>> = { [ANN]: OF_ANN, [BOB]: OF_BOB };
-
-/** How a first message differs from one of the person's whole channel. */
-export interface FirstMessage {
-  /** Another mark than the person's; none for `null`. */
-  readonly viewer?: string | null;
-  /** Whether nothing is left of what was under way: a server started anew. */
-  readonly restarted?: boolean;
-  /** When it was taken. */
-  readonly at?: string;
-}
-
-export const FIRST_AT = at(10);
-
-/** The first message of a connection of a person's: all they have under way. */
-export function firstMessage(user: string, given: FirstMessage = {}): string {
-  const { viewer = markOf(user), restarted = false } = given;
-  const { request, work, presence } = RECORDS[user] as TheirRecords;
-  return JSON.stringify({
-    type: 'channel',
-    pending: restarted ? [] : [request],
-    settled: [],
-    epoch: restarted ? 'bbbbbbbbbbbb' : 'aaaaaaaaaaaa',
-    at: given.at ?? FIRST_AT,
-    assignments: restarted ? [] : [work],
-    assignmentsSettled: [],
-    presence: restarted ? [] : [presence],
-    ...(viewer === null ? {} : { viewer }),
-  });
-}
-
-const live = (message: ChannelServerMessage): string => JSON.stringify(message);
-
-/** Every kind of live message of a person's, a settlement of what their first message had among them. */
-export function liveMessages(user: string): string[] {
-  const { request, later, notice, work, presence } = RECORDS[user] as TheirRecords;
-  const { id, message, connection, target } = request;
-  return [
-    live({ type: 'channel-call', call: notice }),
-    live({ type: 'channel-call', call: later }),
-    live({
-      type: 'channel-settled',
-      id,
-      message,
-      by: 'app',
-      at: at(20),
-      connection,
-      ...(target === undefined ? {} : { target }),
-    }),
-    live({ type: 'channel-assignment', assignment: { ...work, id: `more-${work.id}` } }),
-    live({ type: 'channel-presence', presence: { ...presence, since: at(21) } }),
-  ];
-}
-
-/** A line of what a page was told: which handler, and what it was given. */
-export type Told = readonly [handler: string, ...given: unknown[]];
-
-/** What a page is told of a person's whole channel, in the order it followed. */
-export const all = (user: string): Told[] => {
-  const { request, work, presence } = RECORDS[user] as TheirRecords;
-  return [
-    ['ask', request],
-    ['check', work],
-    ['presence', presence],
-  ];
-};
-export const CONNECTED: Told = ['connected'];
-
-/** What a page that held a person's whole channel is told once a server started anew knows none of it. */
-const allLost = (user: string, when = FIRST_AT): Told[] => {
-  const { request, work } = RECORDS[user] as TheirRecords;
-  const { id, message, connection, target } = request;
-  return [
-    ['ask settled', { id, message, by: 'lost', at: when, connection, target }],
-    ['check', { ...work, state: 'lost', settledAt: when }],
-    ['presence', { state: 'absent', since: when, connection, target }],
-  ];
 };
 
 /** An error as a page is told it: all that can be read of it. */

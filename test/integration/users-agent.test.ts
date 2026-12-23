@@ -42,8 +42,9 @@ const shownCommands = ({ endpoint }: Site) =>
   claudeCodeSetup({ name: 'quest', url: `${endpoint}/agent`, key: 'rust' }).commands;
 
 /**
- * The program in the agent's place: it notes each run, and the certificate it is told of, adds a folder's entry
- * as the agent's own command does, and else stays until it is ended.
+ * The program in the agent's place: it notes each run, and the certificate it
+ * is told of, adds a folder's entry as the agent's own command does, and else
+ * stays until it is ended.
  */
 const PROGRAM = `#!${process.execPath}
 const fs = require('node:fs');

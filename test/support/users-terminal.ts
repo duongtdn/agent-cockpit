@@ -37,11 +37,6 @@ process.on('SIGINT', () => {});
 
 const { root, home, workFolder } = await createAgentFolders(['folder-trust']);
 const api = await startFakeApi({ fallback: scriptedAnswerTo });
-/** The shell, then each agent started in it that still lives. */
-const processIds = (): number[] => [
-  ...(shell.pid === undefined ? [] : [shell.pid]),
-  ...readdirSync(agentsFolderOf(root)).map(Number),
-];
 
 mkdirSync(agentsFolderOf(root));
 const claude = [process.execPath, fileURLToPath(new URL('users-claude.ts', import.meta.url))];
@@ -69,6 +64,12 @@ const shell = spawn('/bin/bash', ['--noprofile', '--norc', '-i'], {
     ...(TMPDIR === undefined ? {} : { TMPDIR }),
   },
 });
+
+/** The shell, then each agent started in it that still lives. */
+const processIds = (): number[] => [
+  ...(shell.pid === undefined ? [] : [shell.pid]),
+  ...readdirSync(agentsFolderOf(root)).map(Number),
+];
 
 await Promise.race([once(shell, 'exit'), toldToStop]);
 try {

@@ -13,8 +13,8 @@ import {
  * TLS, which an agent started as a user starts one reaches by an entry, a
  * helper and a certificate (`certificate-rule.ts`) of one form each; or one of
  * this machine's without TLS, by the same entry and helper and no
- * certificate. Without an endpoint none of
- * them is asked, and the rules of `launch-rules.ts` stand alone.
+ * certificate. Without an endpoint none of them is asked, and the rules of
+ * `launch-rules.ts` stand alone.
  */
 
 /** Over TLS, a loopback address by number, and its port; without, 127.0.0.1 alone, and its port. */

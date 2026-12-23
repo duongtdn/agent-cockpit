@@ -102,10 +102,11 @@ const MANAGED_SETTINGS_FOLDERS = ['/etc/claude-code', '/mnt/c/Program Files/Clau
  * A launch that names an `endpoint`, the run's own site over TLS, may have
  * three things more, each in one form (`endpoint-rules.ts`): a folder's MCP
  * server at that address, whose token is made up; the certificate that
- * vouches for that address alone (`certificate-rule.ts`); and `claude mcp` in place of a session,
- * for such a server. An endpoint without TLS has no certificate, and is never
- * reached on the real model. On the real model a launch at an endpoint has the lines that confine a
- * session of the cockpit's in the user's settings (`confinement-rule.ts`).
+ * vouches for that address alone (`certificate-rule.ts`); and `claude mcp` in
+ * place of a session, for such a server. An endpoint without TLS has no
+ * certificate, and is never reached on the real model. On the real model a
+ * launch at an endpoint has the lines that confine a session of the cockpit's
+ * in the user's settings (`confinement-rule.ts`).
  *
  * @param launch - What the agent would be started with.
  * @param machine - The machine's temporary folder, the person's home and

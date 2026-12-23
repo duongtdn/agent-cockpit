@@ -1,38 +1,42 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  AGAIN,
   ANN,
-  all,
   BOB,
-  CONNECTED,
   connectedPage,
   DELAYS_MS,
   expectAllLost,
   expectEnded,
-  type FirstMessage,
   type FollowedPage,
-  firstMessage,
   followedPage,
   holdsBob,
-  limitOf,
-  liveMessages,
   MINUTE,
-  NOBODIES,
-  NOBODY,
-  NOBODY_BY_A_PROXY,
-  OF_ANN,
   type PageRequest,
   pass,
   QUESTION_MS,
-  type Reply,
   SECOND,
   SOCKET,
   settled,
-  TELLS_NOTHING,
-  type Told,
   useFollowedPages,
-  whose,
 } from '../support/followed-page.ts';
+import {
+  AGAIN,
+  limitOf,
+  NOBODIES,
+  NOBODY,
+  NOBODY_BY_A_PROXY,
+  type Reply,
+  TELLS_NOTHING,
+  whose,
+} from '../support/page-answers.ts';
+import {
+  all,
+  CONNECTED,
+  type FirstMessage,
+  firstMessage,
+  liveMessages,
+  OF_ANN,
+  type Told,
+} from '../support/page-records.ts';
 
 /**
  * Whose a hosted page is: its first user's, for as long as it is open. The

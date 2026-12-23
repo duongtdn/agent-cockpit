@@ -2,32 +2,31 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ANN,
   ASKED,
-  all,
   BOB,
-  CONNECTED,
   connectedPage,
   DELAYS_MS,
   expectAllLost,
   expectEnded,
   type FollowedPage,
-  firstMessage,
   followedPage,
-  limitOf,
-  liveMessages,
   MINUTE,
-  NOBODIES,
-  NOBODY,
   type PageRequest,
   pass,
   QUESTION_MS,
-  type Reply,
   SECOND,
   settled,
-  TELLS_NOTHING,
   type ToldError,
   useFollowedPages,
-  whose,
 } from '../support/followed-page.ts';
+import {
+  limitOf,
+  NOBODIES,
+  NOBODY,
+  type Reply,
+  TELLS_NOTHING,
+  whose,
+} from '../support/page-answers.ts';
+import { all, CONNECTED, firstMessage, liveMessages } from '../support/page-records.ts';
 
 /**
  * A hosted page shown again: it asks whose it is by now, by a request that
