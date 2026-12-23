@@ -18,6 +18,7 @@ import { createTmuxSessionHost } from '../../src/server/session-host/tmux-sessio
 import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
 import { eventually } from '../support/eventually.ts';
 import { type FakeApi, startFakeApi } from '../support/fake-api/index.ts';
+import { PATIENCE } from '../support/patience.ts';
 import {
   agentEnvironment,
   onlyTheseVariables,
@@ -145,7 +146,11 @@ describe('the runner of the real agent', () => {
   it('tells a session is gone when the runner closes, with the last screen seen of it', async () => {
     const started = await startRunner();
     const session = await started.startNew();
-    await eventually(async () => expect(await session.screen()).toContain('Claude Code'));
+    await eventually(
+      async () => expect(await session.screen()).toContain('Claude Code'),
+      undefined,
+      PATIENCE.agentStep,
+    );
 
     await started.close();
 
