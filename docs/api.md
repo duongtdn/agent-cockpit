@@ -1731,10 +1731,11 @@ token serves every key at the same name, host and port. Every
 program the user runs can read its file, the agent's commands included.
 
 **The first start in a folder asks whether to trust it**, before anything is
-sent to the site, and "No, exit" is what is selected. The dialog says that the
-folder runs a command to make its headers (`headersHelper`) and in which file
-that is declared, but not which command: tell the user on your page that it is
-`cat` of `tokenFile`, and nothing else.
+sent to the site, and "No, exit" is what is selected. To trust it is to let
+Claude Code run the entry's command that makes its headers (`headersHelper`).
+Some versions of Claude Code say in the dialog that there is such a command,
+never which one; others (2.1.357) say nothing of it: tell the user on your page
+that it is `cat` of `tokenFile`, and nothing else.
 
 **`start` asks for `default` mode**, where the agent asks its person before it
 acts, the loop's own tools at their first call among it. Until that first

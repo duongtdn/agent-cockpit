@@ -29,17 +29,13 @@ const wholeOf = (request: LoggedRequest | undefined): string =>
 /** A text as JSON holds it. */
 const inJson = (text: string): string => JSON.stringify(text).slice(1, -1);
 
-it("236 — The entry made by the commands shown: the token is in its own file alone and the folder holds nothing new; the trust dialog tells of the command that reads it, and in which file it is declared, the refusal selected; trusted, the model has the place's tools by name and the site's instructions to their last sentence", async () => {
+it("236 — The entry made by the commands shown: the token is in its own file alone and the folder holds nothing new; the folder's trust is asked first, the refusal selected and the site asked nothing; trusted, the model has the place's tools by name and the site's instructions to their last sentence", async () => {
   const { agent, site, api, script, until } = await startHostedRow();
   await agent.setUp(site.commands, TOKENS.first);
   script(turn('Hello.'));
 
   const session = await agent.start(site.commands.start);
   const asked = await untilShows(session, trustFolder);
-  // The dialog breaks a long line where the screen ends.
-  const words = asked.replace(/\s+/gu, '');
-  expect(words).toContain('headersHelper');
-  expect(words).toContain(join(agent.configFolder, '.claude.json'));
   expect(asked).toMatch(/❯ (?:\d\. )?No\b/u);
   expect(site.requests()).toEqual([]);
 

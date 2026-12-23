@@ -231,7 +231,7 @@ browser holds one sign-in.
 3. **Connect the agent**: in another terminal, run the printed command, and
    follow the page's steps in it. The token is asked for and not shown. At
    the start, Claude Code asks whether to trust the folder, "No, exit"
-   selected, and warns of a command that makes headers. Type the sentence
+   selected; some versions warn of a command that makes headers. Type the sentence
    once it is ready: it asks before its first `next_assignment`, the page
    says `absent` until you allow it, then `waiting for work`.
 4. **Ask** "What is a tide?" The row is `taken` until you allow
