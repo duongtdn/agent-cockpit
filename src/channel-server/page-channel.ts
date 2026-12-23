@@ -17,6 +17,8 @@ export interface ChannelWatcher {
   assignment(assignment: ChannelAssignment): void;
   /** An agent's presence in the assignment loop, changed. */
   presence(presence: ChannelPresence): void;
+  /** Told what this watcher threw as it was told something, where the channel has several to tell. */
+  failed?(cause: unknown): void;
 }
 
 /**
@@ -60,11 +62,18 @@ export const CHANNEL_CANCEL_BODY: z.ZodType<ChannelCancelRequest> = z.object({ i
  * until the socket closes. A call whose input JSON cannot write is left
  * out, here and not of the activity, whose event has the arguments as sent;
  * its settlement, which holds no input, is told as any other.
+ *
+ * @param socket - The page's socket.
+ * @param channel - The channel, as this page may see it.
+ * @param isWritable - Tells whether JSON can write a call.
+ * @param failed - Told what a later message failed with, where `channel`
+ * tells its watchers so.
  */
 export function followChannel(
   socket: PageSocket,
   channel: FollowedChannel,
   isWritable: (call: ChannelCall) => boolean,
+  failed?: (cause: unknown) => void,
 ): void {
   const send = (message: ChannelServerMessage): void => socket.send(JSON.stringify(message));
   const now = channel.snapshot();
@@ -76,6 +85,7 @@ export function followChannel(
     settled: (each) => send({ type: 'channel-settled', ...each }),
     assignment: (assignment) => send({ type: 'channel-assignment', assignment }),
     presence: (presence) => send({ type: 'channel-presence', presence }),
+    ...(failed === undefined ? {} : { failed }),
   });
   socket.once('close', stop);
 }
