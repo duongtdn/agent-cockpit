@@ -374,7 +374,8 @@ page and no terminal, and knows only the channel.
 - **A user reaches their own work alone.** A session's id is good only with a
   token of the user, and at the key, it was begun with. A user's calls, lines
   and settlements are counted by user, so that one user's use pushes out
-  nothing of another's.
+  nothing of another's. A call or a request counts until its answer was taken
+  too: an agent that reads nothing makes no room for more.
 - **A token is asked about again** every 40 seconds while a call of its is
   held open, and before work is written to it. `revoke(user)`, called once
   the app forgot the token, ends the rest at once, the user's open pages with

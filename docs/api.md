@@ -1660,8 +1660,9 @@ within 40 seconds.
 that user alone: the options `callBytes`, `callsPerUser`, `keysPerUser` and
 `assignments.lineLimit` (see [Options](#createhostedcockpitoptions)); 64
 connected agents, the one longest idle making room; the 200 assignments and
-requests settled last, 1 MiB of them, for 24 hours. An agent with nothing open
-for 24 hours is forgotten, and connects anew at its next call.
+requests settled last, 1 MiB of them, for 24 hours. A call counts until its
+agent's connection took its answer. An agent with nothing open for 24 hours is
+forgotten, and connects anew at its next call.
 
 #### Its pages
 

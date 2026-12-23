@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toolCall } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { handshakeText } from '../support/handshake-text.ts';
+import { idsOpened } from '../support/hosted-users.ts';
 import {
   HOSTED,
   type HostedAgent,
   type HostedWorld,
   hostedWorld,
   isHeld,
+  pass,
   settle,
   useHostedWorlds,
 } from '../support/hosted-world.ts';
@@ -15,9 +17,10 @@ import { type Loopback, type LoopbackConnection, startLoopback } from '../suppor
 
 /**
  * What an agent's requests leave behind when they came one behind another on
- * one connection, and that is lost. Over a real loopback socket: Node
- * answers the requests of a connection in line, and tells the ones that wait
- * nothing of its end.
+ * one connection, and that is lost; and what one leaves whose agent does not
+ * read its answer. Over a real loopback socket: Node answers the requests of
+ * a connection in line, and tells the ones that wait nothing of its end; and
+ * only a real one is full.
  */
 
 useHostedWorlds();
@@ -96,5 +99,29 @@ describe('the calls of an agent in line behind one held, on a connection that is
     expect(world.linesSince(0)).toEqual([]);
     expect(vi.getTimerCount()).toBe(before);
     expect(isHeld(await agent.ask())).toBe(true);
+  });
+});
+
+describe('a call answered, its agent not reading', () => {
+  /** More than the system takes of an answer nobody reads. */
+  const LARGE = 'x'.repeat(16 * HOSTED.bodyBytes);
+
+  it('counts among its user’s until the answer was taken', async () => {
+    const world = hostedWorld({ limits: { callsPerUser: 1 } });
+    const agent = await world.connected('ann', 'k1');
+    const connection = await connectTo(world);
+    connection.reads(false);
+    connection.write(written(agent, toolCall('c1', 'ask', { question: 'Which?' })));
+    await eventually(() => expect(world.linesSince(0)).toEqual(['opened ask ann/k1']));
+    const [id = ''] = idsOpened(world, 'ann');
+
+    const answered = world.cockpit.channel.respond(id, { answer: LARGE });
+    await pass(HOSTED.pingWithinMs);
+    await answered;
+
+    expect(world.linesSince(1)).toEqual(['app ask ann/k1']);
+    expect(isHeld(await agent.ask())).toBe(false);
+    connection.reads(true);
+    await eventually(async () => expect(isHeld(await agent.ask())).toBe(true));
   });
 });

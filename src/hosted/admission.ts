@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Caller, RefusedCaller, ServedCaller } from '../channel-server/index.js';
+import { isClientGone, onceOver } from '../channel-server/response-over.js';
 import { pathOf } from '../http/request-path.js';
 import { isSessionKey } from '../shared/session.js';
 import type { AgentSession, HostedTarget } from './places.js';
@@ -51,6 +52,8 @@ interface HeldCall {
 interface Arrival {
   /** Fulfilled once it is answered, or its call held. */
   readonly over: Promise<void>;
+  /** Fulfilled once its response is over: until then its answer may wait in memory. */
+  readonly answered: Promise<void>;
   /** Whose it is, once known. */
   user?: string;
   /** Whether its user was revoked since it came. */
@@ -111,13 +114,22 @@ export class Admission {
    * Follows a request while it is served: {@link authenticate} is asked about it meanwhile.
    *
    * @param request - The request.
+   * @param response - Its response.
    * @param serve - Serves it; its promise is fulfilled once the request is answered, or its call held.
    */
-  async serve(request: IncomingMessage, serve: () => Promise<void>): Promise<void> {
+  async serve(
+    request: IncomingMessage,
+    response: ServerResponse,
+    serve: () => Promise<void>,
+  ): Promise<void> {
     let over: () => void = () => {};
     const arrival: Arrival = {
       over: new Promise((resolve) => {
         over = resolve;
+      }),
+      answered: new Promise((resolve) => {
+        if (isClientGone(response)) resolve();
+        else onceOver(response, resolve);
       }),
       revoked: false,
     };
@@ -126,7 +138,7 @@ export class Admission {
       await serve();
     } finally {
       this.#arrivals.delete(request);
-      arrival.received?.();
+      void arrival.answered.then(() => arrival.received?.());
       over();
     }
   }
@@ -253,7 +265,7 @@ export class Admission {
     return (this.#users.get(user)?.receiving ?? 0) >= this.#options.requestsPerUser;
   }
 
-  /** A request is received from now on, until it is answered or its call held. */
+  /** A request is received from now on, until its answer was taken or its call held. */
   #receive(arrival: Arrival, user: string, session?: AgentSession): void {
     arrival.user = user;
     const counted = this.#count(user, 'receiving');
@@ -265,7 +277,10 @@ export class Admission {
     };
   }
 
-  /** The call a request made is held: gives what is told once it is no more. */
+  /**
+   * The call a request made is held: gives what is told once it is no more.
+   * It counts among its user's until its answer was taken as well.
+   */
   #held({ mark, user, arrival, session }: Sender, caller: ServedCaller): () => void {
     const token: HeldToken = this.#tokens.get(mark) ?? { calls: new Set() };
     const call: HeldCall = { caller, user, session };
@@ -277,8 +292,10 @@ export class Admission {
     return () => {
       token.calls.delete(call);
       if (token.calls.size === 0) this.#tokens.delete(mark);
-      counted();
-      idle?.();
+      void arrival.answered.then(() => {
+        counted();
+        idle?.();
+      });
     };
   }
 

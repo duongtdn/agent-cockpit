@@ -10,6 +10,8 @@ export interface LoopbackConnection {
   write(text: string): void;
   /** The answer, once it came whole. */
   readonly answer: HandshakeAnswer | undefined;
+  /** Reads what it is sent, as it does from the first, or none of it. */
+  reads(reads: boolean): void;
   /** Resets the connection, and waits until the app's end of it is closed. */
   reset(): Promise<void>;
   /**
@@ -69,6 +71,7 @@ export async function startLoopback(served: ServedApp): Promise<Loopback> {
       get answer() {
         return answerIn(arrived);
       },
+      reads: (reads) => void (reads ? socket.resume() : socket.pause()),
       async reset() {
         const closed = closeOf(end);
         socket.resetAndDestroy();

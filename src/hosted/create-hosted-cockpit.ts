@@ -310,7 +310,7 @@ export function createHostedCockpit<const C extends ChannelShape>(
 
   return {
     handleAgent(request, response) {
-      void admission.serve(request, () => runtime.handle(request, response));
+      void admission.serve(request, response, () => runtime.handle(request, response));
     },
     handle: (request, response) => browser.handle(request, response),
     upgrade: (request, socket, head) => browser.upgrade(request, socket, head),
