@@ -428,7 +428,8 @@ whose it is after.
   longer its user's is closed, so a session the app ended stops being shown
   within 40 seconds.
 - **What one user may have at once**: 32 requests being served, each with a body
-  of 1 MiB at most, whole within 30 seconds; 32 open pages; and, waiting for
+  of 1 MiB at most, whole within 30 seconds, and each counted until what it asked
+  for is over, though its browser left before; 32 open pages; and, waiting for
   pages that do not read, 4 MiB for each beyond its first message and 64 MiB
   over all. A page sends nothing on its WebSocket: any message closes it.
 - **A connection reset at any point ends itself alone**, never the process.

@@ -34,7 +34,8 @@
  * - (H10) nothing begun before `revoke` resolved is told, written or served
  *   after, and a 401 goes to nobody else;
  * - (H11) `assign` answers by the presence read just before, and no bound is
- *   passed, or said to be reached when it is not;
+ *   passed, or said to be reached when it is not: a request of a page's is
+ *   among its user's until what it asked for is over, its browser gone or not;
  * - (H12) once the bounds have passed nothing is left open but what waits,
  *   once the agents let go and the pages are gone nothing at all, and no
  *   timer but the one that looks each hour for what is past its time; every
@@ -1246,7 +1247,10 @@ class World {
   /** A page's answer to a request, or its cancel of an assignment, of whoever's it is. */
   pageAsks(browser: BrowserName, what: Asked['what'], at: number, bodyHeld: boolean) {
     const thing = pick(what === 'respond' ? this.#requestsNamed() : this.#worksNamed(), at);
-    if (thing === undefined) return;
+    if (thing !== undefined) this.#pageAsksFor(browser, what, thing, bodyHeld);
+  }
+
+  #pageAsksFor(browser: BrowserName, what: Asked['what'], thing: Thing, bodyHeld: boolean): Asked {
     const { came, given } = this.#comes(browser, {
       what,
       thing,
@@ -1260,7 +1264,9 @@ class World {
         ? [CHANNEL_RESPOND_PATH, { id: thing.id, output: { answer: 'This one.' } }]
         : [CHANNEL_CANCEL_PATH, { id: thing.id }];
     const exchange = this.hosted.post(null, path, body, { ...given, bodyHeld });
-    this.#pageAsked.push(Object.assign(came, { exchange }));
+    const asked = Object.assign(came, { exchange });
+    this.#pageAsked.push(asked);
+    return asked;
   }
 
   #requestsNamed(): Thing[] {
@@ -1296,6 +1302,84 @@ class World {
     if (asked === undefined) return;
     asked.left = true;
     asked.exchange.close();
+  }
+
+  /** A page that answers an agent of its user's and leaves, that agent not heard yet; then as many requests as may come. */
+  async pageLeavesItsAnswer(browser: BrowserName, at: number) {
+    const user = this.#signedIn.get(browser);
+    const open = this.#requestsNamed().filter(
+      (each) => each.user === user && each.settled() === undefined,
+    );
+    const thing = pick(open, at);
+    const connection = this.#asked.find(({ id }) => id === thing?.id)?.connection;
+    const session = this.sessions.find((each) => each.connection === connection);
+    if (thing === undefined || session === undefined) return;
+    const { habit } = session;
+    session.habit = 'never';
+    const asked = this.#pageAsksFor(browser, 'respond', thing, false);
+    await settle();
+    session.habit = habit;
+    asked.left = true;
+    asked.exchange.close();
+    await settle();
+    await this.pagesFlood(browser);
+  }
+
+  /** H11, for the pages: one request more than a user may have comes at once, each with its body on its way; then they leave. */
+  async pagesFlood(browser: BrowserName) {
+    const user = this.#signedIn.get(browser);
+    if (this.#slowly.has(browser) || (user !== 'ann' && user !== 'bob')) return;
+    const [least, most] = this.#servedOf(user);
+    const all = Array.from({ length: PAGES.requests + 1 }, () => {
+      const { given } = this.#comes(browser, { joined: 0, seen: 0, over: true });
+      return this.hosted.post(
+        null,
+        CHANNEL_CANCEL_PATH,
+        { id: 'none' },
+        { ...given, bodyHeld: true },
+      );
+    });
+    await settle();
+    const refused = all.filter(({ status }) => status === 403).length;
+    const served = all.filter(({ status }) => status === undefined).length;
+    for (const each of all) each.close();
+    const seen = { user, least, most, served, refused };
+    if (served + refused !== all.length) breach('H11 a request of a page answered otherwise', seen);
+    if (served > PAGES.requests - least) breach('H11 too many requests of pages served', seen);
+    if (served < PAGES.requests - most) breach('H11 a page refused under the bound', seen);
+  }
+
+  /** How many requests of a user's pages are served: at least, and at most where the code alone knows. */
+  #servedOf(user: User): readonly [number, number] {
+    const theirs = this.#pageAsked.filter(({ looked }) => looked[0]?.found === user);
+    const surely = theirs.filter((asked) =>
+      asked.left ? this.#isAwaited(asked) : asked.exchange.status === undefined,
+    );
+    const now = Date.now();
+    const maybe = theirs.filter(({ looked, whole, left, noted, exchange }) => {
+      const begun = Math.max(whole.at, looked[0]?.ended?.at ?? 0);
+      if (exchange.status !== undefined)
+        return !left && now - begun <= PAGES.bodyMs + PAGES.refusedBodyMs;
+      return !left || (noted && now - begun <= HOSTED.pingWithinMs + 2 * HOSTED.lookupMs);
+    });
+    return [surely.length, Math.max(surely.length, maybe.length)];
+  }
+
+  /** Whether an answer whose browser left waits for its agent beyond doubt: nothing settled it, and no lookup of the agent's token failed. */
+  #isAwaited(asked: Asked): boolean {
+    return asked.noted && asked.thing.settled() === undefined && !this.#mayBeUnjudged(asked);
+  }
+
+  /**
+   * Whether an answer's agent may have been past judging: a lookup of its
+   * token failed since the answer was whole, or since the ping sent before
+   * it that the answer waits on.
+   */
+  #mayBeUnjudged({ thing, whole }: Asked): boolean {
+    const connection = this.#asked.find(({ id }) => id === thing.id)?.connection;
+    const session = this.sessions.find((each) => each.connection === connection);
+    const since = whole.at - HOSTED.pingWithinMs - HOSTED.lookupMs;
+    return session === undefined || this.#failedSince(session.token, ({ at }) => at >= since);
   }
 
   /** Notes that the app's answer to a request comes now by a page, once that is whole and known as its user's. */
@@ -1872,7 +1956,7 @@ class World {
   }
 
   /** H17 and the reasons of a refusal, for what was answered before its operation. */
-  #checkRefusal(of: OfBrowser, status: number, headers: Readonly<Record<string, string>>): void {
+  #checkRefusal(of: Page | Asked, status: number, headers: Readonly<Record<string, string>>): void {
     const [first] = of.looked;
     const seen = { browser: of.browser, status, found: first?.found };
     if (status === 401 && first?.found !== 'nobody') breach('H18 a 401 with no reason', seen);
@@ -1881,9 +1965,10 @@ class World {
       if (this.#revokedSince(first?.found, of.came) === undefined) {
         breach('H17 told to come again, its user not revoked', seen);
       }
-    } else if (first?.found !== 'failed' && !('what' in of && of.what === 'respond')) {
-      breach('H18 a 503 with no reason', seen);
+      return;
     }
+    const unjudged = 'thing' in of && of.what === 'respond' && this.#mayBeUnjudged(of);
+    if (first?.found !== 'failed' && !unjudged) breach('H18 a 503 with no reason', seen);
   }
 
   /** H13, H14, H16 and H17, for a page not yet seen over. */
@@ -2407,6 +2492,22 @@ const COMMANDS: readonly fc.WeightedArbitrary<Command>[] = [
   weighted(
     1,
     at.map((at) => command(`leavesRequest(${at})`, (world) => world.leavesRequest(at))),
+  ),
+  weighted(
+    2,
+    fc
+      .record({ browser, at })
+      .map(({ browser, at }) =>
+        command(`pageLeavesItsAnswer(${browser}, ${at})`, (world) =>
+          world.pageLeavesItsAnswer(browser, at),
+        ),
+      ),
+  ),
+  weighted(
+    1,
+    browser.map((browser) =>
+      command(`pagesFlood(${browser})`, (world) => world.pagesFlood(browser)),
+    ),
   ),
   weighted(
     1,

@@ -54,6 +54,8 @@ interface Served {
   readonly user: string;
   /** Whether its user was revoked since. */
   revoked: boolean;
+  /** Told once nothing of what it asked for goes on: its body is needed no more. */
+  readonly settled: () => void;
 }
 
 /** What a path serves: its one method, and what it does with the body of a user's request. */
@@ -189,9 +191,18 @@ export class BrowserRequests {
       },
     );
     if (judged.is !== 'user') return this.#answerWithNoUser(judged);
-    if (isClientGone(response)) return undefined;
-    if (this.#closed) return CLOSED;
-    if (served === undefined) return errorAnswer(tooManyRequests());
+    try {
+      if (isClientGone(response)) return undefined;
+      if (this.#closed) return CLOSED;
+      if (served === undefined) return errorAnswer(tooManyRequests());
+      return await this.#answerToServed(request, served);
+    } finally {
+      served?.settled();
+    }
+  }
+
+  /** The answer to a request that is one of its user's: what its path does. */
+  async #answerToServed(request: IncomingMessage, served: Served): Promise<WireAnswer | undefined> {
     const route = this.#routes.get(pathOf(request.url ?? ''));
     if (route === undefined) return { status: 404 };
     if (request.method !== route.method) return { status: 405, headers: { allow: route.method } };
@@ -284,8 +295,9 @@ export class BrowserRequests {
   }
 
   /**
-   * Counts a request as served, until its response is over or its
-   * connection lost.
+   * Counts a request as served, until its response is over, or its
+   * connection lost, and what it asked for has settled: an answer that waits
+   * for its agent keeps its body in memory, whoever is still there to hear.
    *
    * @returns Its entry; nothing for one whose browser is gone, or whose
    * user has as many as they may.
@@ -294,13 +306,17 @@ export class BrowserRequests {
     if (isClientGone(response)) return undefined;
     const theirs = this.#served.get(user) ?? new Set<Served>();
     if (theirs.size >= REQUESTS_PER_USER) return undefined;
-    const served: Served = { user, revoked: false };
-    theirs.add(served);
-    this.#served.set(user, theirs);
-    onceOver(response, () => {
+    let goingOn = 2;
+    const oneOver = (): void => {
+      goingOn -= 1;
+      if (goingOn > 0) return;
       theirs.delete(served);
       if (theirs.size === 0) this.#served.delete(user);
-    });
+    };
+    const served: Served = { user, revoked: false, settled: oneOver };
+    theirs.add(served);
+    this.#served.set(user, theirs);
+    onceOver(response, oneOver);
     return served;
   }
 }

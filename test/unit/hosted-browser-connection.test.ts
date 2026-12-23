@@ -9,6 +9,7 @@ import { handshakeText } from '../support/handshake-text.ts';
 import { SITE, SITE_HOST } from '../support/hosted-pages.ts';
 import { ANN, hostedUser } from '../support/hosted-users.ts';
 import {
+  answerTo,
   type HostedWorld,
   hostedWorld,
   PAGES,
@@ -47,10 +48,10 @@ function written(world: HostedWorld, path: string, body: object): string {
 }
 
 describe('the requests in line behind one that waits, on a connection that is lost', () => {
-  it('count against their user no more', async () => {
+  it('count against their user no more, but the one that waits, until its agent was heard', async () => {
     const world = hostedWorld();
     const ann = await hostedUser(world, ANN);
-    const { id } = await ann.asks('Which?');
+    const { call, id } = await ann.asks('Which?');
     ann.works.pings = 'never';
     loopback = await startLoopback(world.cockpit);
     const connection = await loopback.connect();
@@ -69,7 +70,17 @@ describe('the requests in line behind one that waits, on a connection that is lo
       world.post(ANN, CHANNEL_CANCEL_PATH, { id: 'none' }, { bodyHeld: true }),
     );
     await settle();
-    expect(all.filter(({ status }) => status !== undefined)).toEqual([]);
+    expect(all.map(({ status }) => status)).toEqual([
+      ...Array(PAGES.requests - 1).fill(undefined),
+      403,
+    ]);
+
+    const { id: ping } = call.frames.at(-1) as { id: string };
+    await ann.works.answer(ping);
+    expect(answerTo(call)).toBeDefined();
+    const next = world.post(ANN, CHANNEL_CANCEL_PATH, { id: 'none' }, { bodyHeld: true });
+    await settle();
+    expect(next.status).toBeUndefined();
   });
 });
 

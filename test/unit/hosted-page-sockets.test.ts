@@ -9,6 +9,7 @@ import { type HostedPage, pass } from '../support/hosted-pages.ts';
 import {
   ANN,
   BOB,
+  type HeldLookup,
   type HostedUser,
   held,
   hostedUser,
@@ -152,14 +153,15 @@ describe('the requests of one user', () => {
       },
     ],
     [
-      'gone while its agent is asked for',
+      'gone while its agent is asked for, which then answered',
       async (world, ann) => {
         const { id } = await ann.asks('Which?');
-        ann.works.pings = 'never';
+        ann.works.pings = 1;
         const answer = { id, output: { answer: 'x' } };
         const waits = await world.posted(ANN, CHANNEL_RESPOND_PATH, answer);
         expect(waits.status).toBeUndefined();
         waits.close();
+        await pass(1);
       },
     ],
     [
@@ -183,6 +185,38 @@ describe('the requests of one user', () => {
     const [one, more] = [onTheirWay(world, 1)[0], onTheirWay(world, 1)[0]];
     await settle();
     expect([one?.status, more?.status]).toEqual([undefined, 403]);
+  });
+
+  it('count for as long as what they asked for goes on, though their browsers left: each gives its place back as that settles', async () => {
+    const world = worldOf();
+    const ann = await hostedUser(world, ANN);
+    const { id } = await ann.asks('Which?');
+    ann.works.pings = 'never';
+    const lookups: HeldLookup[] = [];
+    world.lookups(ann.works.token, () => {
+      const lookup = held(() => {
+        throw new Error('The tokens are away.');
+      });
+      lookups.push(lookup);
+      return lookup.lookup();
+    });
+    const answers = Array.from({ length: PAGES.requests }, () =>
+      world.post(ANN, CHANNEL_RESPOND_PATH, { id, output: { answer: 'x' } }),
+    );
+    await settle();
+    expect(lookups).toHaveLength(PAGES.requests);
+
+    for (const each of answers) each.close();
+    await settle();
+
+    expect((await world.posted(ANN, CHANNEL_CANCEL_PATH, { id: 'none' })).status).toBe(403);
+    for (const { end } of lookups) {
+      end();
+      await settle();
+      const [one, more] = [onTheirWay(world, 1)[0], onTheirWay(world, 1)[0]];
+      await settle();
+      expect([one?.status, more?.status]).toEqual([undefined, 403]);
+    }
   });
 
   it('leave room for all once they were too late, or revoked', async () => {
