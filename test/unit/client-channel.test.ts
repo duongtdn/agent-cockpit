@@ -34,6 +34,7 @@ const review: ChannelRequest = {
   since: '2026-11-29T10:00:00.000Z',
   connection: 'c-1',
   session: { key: 'explain-a' },
+  target: { key: 'explain-a' },
 };
 const second: ChannelRequest = { ...review, id: 'r-2', since: '2026-11-29T10:00:01.000Z' };
 const third: ChannelRequest = { ...review, id: 'r-3', since: '2026-11-29T10:00:02.000Z' };
@@ -44,6 +45,14 @@ const model: ChannelCall = {
   kind: 'notice',
   input: { rooms: [], floors: 1 },
 };
+
+/** A record as a server that named no target told it. */
+function untargeted<Told extends { readonly target?: { readonly key: string } }>(
+  record: Told,
+): Omit<Told, 'target'> {
+  const { target: _none, ...rest } = record;
+  return rest;
+}
 
 function sent(message: ChannelServerMessage): string {
   return JSON.stringify(message);
@@ -65,6 +74,7 @@ function settledOf(request: ChannelRequest, by: ChannelSettled['by'] = 'app'): C
     at: '2026-11-29T11:00:00.000Z',
     connection: request.connection,
     session: { key: 'explain-a' },
+    target: { key: 'explain-a' },
   };
 }
 
@@ -149,10 +159,11 @@ describe("client.channel, over the channel's WebSocket", () => {
       sent({ type: 'channel-call', call: third }),
       sent({ type: 'channel-settled', ...settledOf(second) }),
       sent({ type: 'channel-settled', ...settledOf({ ...review, id: 'r-never-given' }) }),
+      sent({ type: 'channel-settled', ...untargeted(settledOf(third)) }),
     );
 
     expect(followed).toEqual([review, second, third]);
-    expect(settled).toEqual([settledOf(second)]);
+    expect(settled).toStrictEqual([settledOf(second), untargeted(settledOf(third))]);
   });
 
   it('gives a follow that joins a stream already open the pending of its message at once, then the new ones and their settlement', () => {
@@ -392,6 +403,7 @@ function handed(id: string, message: 'check' | 'grade' = 'check', connection = '
     since: HANDED_AT,
     connection,
     session: { key: 'explain-a' },
+    target: { key: 'explain-a' },
   };
 }
 
@@ -418,6 +430,7 @@ const waiting: ChannelPresence = {
   since: HANDED_AT,
   connection: 'c-1',
   session: { key: 'explain-a' },
+  target: { key: 'explain-a' },
 };
 const working: ChannelPresence = {
   state: 'working',
@@ -425,6 +438,7 @@ const working: ChannelPresence = {
   silentSince: TAKEN_AT,
   connection: 'c-1',
   session: { key: 'explain-a' },
+  target: { key: 'explain-a' },
 };
 
 /** At work on the same assignment, a request of its open. */
@@ -578,6 +592,11 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
       taken('a-1'),
       { ...handed('a-1'), state: 'lost', takenAt: TAKEN_AT, settledAt: LATER_AT },
     ],
+    [
+      'taken, with no target,',
+      untargeted(taken('a-1')) as ChannelAssignment,
+      { ...untargeted(handed('a-1')), state: 'lost', takenAt: TAKEN_AT, settledAt: LATER_AT },
+    ],
   ] as const)(
     "tells an assignment it holds %s lost when a first message of another server's epoch lists it nowhere: once, with no place, whatever restarts follow",
     async (_state, held, lost) => {
@@ -593,7 +612,7 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
       await droppedAndReconnected();
       connectedWith(first({ epoch: 'cccccccccccc' }));
 
-      expect(given).toEqual([held, lost]);
+      expect(given).toStrictEqual([held, lost]);
       expect(given[1]).not.toHaveProperty('place');
       expect(neverGaveIt).toEqual([]);
     },
@@ -655,6 +674,7 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
         since: LATER_AT,
         connection: 'c-1',
         session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
       },
       anew,
     ]);
@@ -667,7 +687,8 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
     'tells a connection it was told in the loop absent, once, when a first message of %s does not list it',
     async (_title, epoch) => {
       const given = followingPresence();
-      connectedWith(first({ presence: [working] }));
+      const bare = untargeted({ ...working, connection: 'c-2' });
+      connectedWith(first({ presence: [working, bare] }));
 
       await droppedAndReconnected();
       connectedWith(first({ epoch, at: LATER_AT }));
@@ -679,9 +700,14 @@ describe("client.channel's assignments and presence, over the channel's WebSocke
         since: LATER_AT,
         connection: 'c-1',
         session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
       };
-      expect(given).toEqual([working, absent]);
-      expect(given[1]).not.toHaveProperty('silentSince');
+      expect(given).toStrictEqual([
+        working,
+        bare,
+        absent,
+        untargeted({ ...absent, connection: 'c-2' }),
+      ]);
     },
   );
 

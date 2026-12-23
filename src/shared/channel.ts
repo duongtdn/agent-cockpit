@@ -43,6 +43,8 @@ export interface ChannelCall<Message extends string = string, Input = unknown> {
   readonly connection: string;
   /** The session it came from; absent only for a connection no session owns. */
   readonly session?: { readonly key: string };
+  /** The target it belongs to, as `assign` takes one: `{ key }`; of a session's agent, present exactly when `session` is. */
+  readonly target?: { readonly key: string };
   /** The background task that called; absent for the session's own call. */
   readonly task?: ChannelTask;
   /**
@@ -80,6 +82,8 @@ export interface ChannelSettled<Message extends string = string> {
   readonly connection: string;
   /** The session the request came from; absent only for a connection no session owns. */
   readonly session?: { readonly key: string };
+  /** The target it belongs to, as `assign` takes one: `{ key }`; of a session's agent, present exactly when `session` is. */
+  readonly target?: { readonly key: string };
 }
 
 /**
@@ -132,6 +136,8 @@ export type ChannelAssignment<
   readonly connection: string;
   /** The session it was handed to; absent only for a connection no session owns. */
   readonly session?: { readonly key: string };
+  /** The target it belongs to, as `assign` takes one: `{ key }`; of a session's agent, present exactly when `session` is. */
+  readonly target?: { readonly key: string };
 } & (
   | {
       readonly state: 'queued';
@@ -182,6 +188,8 @@ export interface ChannelPresence {
   readonly connection?: string;
   /** The session; absent only for a connection no session owns. */
   readonly session?: { readonly key: string };
+  /** The target it belongs to, as `assign` takes one: `{ key }`; of a session's agent, present exactly when `session` is. */
+  readonly target?: { readonly key: string };
 }
 
 /** What a cancel of an assignment did. */

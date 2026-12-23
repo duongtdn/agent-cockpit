@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type { ChannelAssignment, ChannelPresence } from '../shared/channel.js';
+import { deepFrozen } from '../shared/deep-frozen.js';
 import type { ChannelMessage } from '../shared/wire.js';
+import type { ConnectionPlace } from './connection-place.js';
 import { SETTLEMENTS_KEPT } from './recent-settlements.js';
 import type {
   ChannelSinks,
@@ -12,16 +14,11 @@ import type { Recipient, Tellings } from './tellings.js';
 /** How many bytes of JSON the settled assignments remembered may hold together. */
 const SETTLED_BYTES_KEPT = 1024 * 1024;
 
-/** The session of a connection, as an assignment and a presence name it. */
-interface SessionNamed {
-  readonly key: string;
-}
-
 /**
  * What an app follows of the assignment loop: the public records made of
  * the runtime's, the followers, the presence of each agent in the loop,
  * the settlements remembered, and its part of the first message a page is
- * sent. It knows no session: it is given the one of a connection.
+ * sent. It knows no session: it is given what a connection's records name it by.
  */
 export interface AssignmentFollowing {
   /** The runtime's sinks of the loop's assignments and presence, as this following takes them. */
@@ -90,8 +87,8 @@ export interface AssignmentFollowing {
 
 /** What a following is made of. */
 export interface AssignmentFollowingOptions {
-  /** The session of a connection; `undefined` for a connection no session owns. */
-  readonly sessionOf: (connection: string) => SessionNamed | undefined;
+  /** What a connection's records name it by; `undefined` for a connection of no place. */
+  readonly placeOf: (connection: string) => ConnectionPlace | undefined;
   /** The open assignments, in the runtime's order: each connection's taken one, then its line. */
   readonly open: () => readonly RuntimeAssignment[];
   /** Tells the followers, in one order with what else the channel tells. */
@@ -108,11 +105,11 @@ interface AssignmentFollower extends Recipient<ChannelAssignment> {
 /**
  * Creates what an app follows of the assignment loop.
  *
- * @param options - The session of a connection, the runtime's open assignments, the channel's tellings, a clock.
+ * @param options - The place of a connection, the runtime's open assignments, the channel's tellings, a clock.
  * @returns The following.
  */
 export function createAssignmentFollowing({
-  sessionOf,
+  placeOf,
   open,
   tellings,
   clock = () => new Date(),
@@ -120,8 +117,8 @@ export function createAssignmentFollowing({
   const epoch = randomBytes(6).toString('hex');
   /** The public record of each record the runtime told, for as long as the runtime's is held. */
   const told = new WeakMap<RuntimeAssignment, ChannelAssignment>();
-  /** The session of each connection in the loop, read once: `undefined` kept too. */
-  const sessions = new Map<string, SessionNamed | undefined>();
+  /** The place of each connection in the loop, read once: `undefined` kept too. */
+  const places = new Map<string, ConnectionPlace | undefined>();
   /** How many assignments each connection has open. */
   const openCount = new Map<string, number>();
   /** The ids open. */
@@ -133,20 +130,20 @@ export function createAssignmentFollowing({
   const assignmentFollowers = new Set<AssignmentFollower>();
   const presenceFollowers = new Set<Recipient<ChannelPresence>>();
 
-  /** The session a connection's records name: read at its first record, kept while it is in the loop. */
-  function sessionKept(connection: string): SessionNamed | undefined {
-    if (!sessions.has(connection)) sessions.set(connection, sessionOf(connection));
-    return sessions.get(connection);
+  /** What a connection's records name it by: read at its first record, kept while it is in the loop. */
+  function placeKept(connection: string): ConnectionPlace | undefined {
+    if (!places.has(connection)) places.set(connection, deepFrozen(placeOf(connection)));
+    return places.get(connection);
   }
 
-  /** The session of a connection for a record nobody is told: the one kept, else read and not kept. */
-  function sessionRead(connection: string): SessionNamed | undefined {
-    return sessions.has(connection) ? sessions.get(connection) : sessionOf(connection);
+  /** The place of a connection for a record nobody is told: the one kept, else read and not kept. */
+  function placeRead(connection: string): ConnectionPlace | undefined {
+    return places.has(connection) ? places.get(connection) : deepFrozen(placeOf(connection));
   }
 
   function assignmentOf(
     record: RuntimeAssignment,
-    session: SessionNamed | undefined,
+    place: ConnectionPlace | undefined,
   ): ChannelAssignment {
     const made = {
       id: record.id,
@@ -154,7 +151,7 @@ export function createAssignmentFollowing({
       input: record.input,
       since: record.since,
       connection: record.connection,
-      ...(session === undefined ? {} : { session: Object.freeze({ key: session.key }) }),
+      ...place,
       state: record.state,
       ...(record.place === undefined ? {} : { place: record.place }),
       ...(record.takenAt === undefined ? {} : { takenAt: record.takenAt }),
@@ -166,22 +163,25 @@ export function createAssignmentFollowing({
     return Object.freeze(made) as ChannelAssignment;
   }
 
-  function presenceOf(record: RuntimePresence, session: SessionNamed | undefined): ChannelPresence {
+  function presenceOf(
+    record: RuntimePresence,
+    place: ConnectionPlace | undefined,
+  ): ChannelPresence {
     return Object.freeze({
       state: record.state,
       since: record.since,
       ...(record.silentSince === undefined ? {} : { silentSince: record.silentSince }),
       connection: record.connection,
-      ...(session === undefined ? {} : { session: Object.freeze({ key: session.key }) }),
+      ...place,
     });
   }
 
   function publicAssignment(record: RuntimeAssignment): ChannelAssignment {
-    return told.get(record) ?? assignmentOf(record, sessionRead(record.connection));
+    return told.get(record) ?? assignmentOf(record, placeRead(record.connection));
   }
 
   function tellAssignment(record: RuntimeAssignment): ChannelAssignment {
-    const made = assignmentOf(record, sessionKept(record.connection));
+    const made = assignmentOf(record, placeKept(record.connection));
     told.set(record, made);
     return made;
   }
@@ -228,11 +228,11 @@ export function createAssignmentFollowing({
   }
 
   function presenceChanged(record: RuntimePresence): void {
-    const made = presenceOf(record, sessionKept(record.connection));
+    const made = presenceOf(record, placeKept(record.connection));
     if (record.state === 'absent') {
       presences.delete(record.connection);
-      // Out of the loop with nothing open: the connection's next record reads its session again.
-      if (!openCount.has(record.connection)) sessions.delete(record.connection);
+      // Out of the loop with nothing open: the connection's next record reads its place again.
+      if (!openCount.has(record.connection)) places.delete(record.connection);
     } else presences.set(record.connection, made);
     tellings.tell([...presenceFollowers], made);
   }
@@ -261,7 +261,7 @@ export function createAssignmentFollowing({
       presenceChanged,
     },
     publicAssignment,
-    publicPresence: (record) => presenceOf(record, sessionRead(record.connection)),
+    publicPresence: (record) => presenceOf(record, placeRead(record.connection)),
     followAssignments(message, handler) {
       return follow(
         assignmentFollowers,

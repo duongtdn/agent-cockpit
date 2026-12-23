@@ -213,8 +213,11 @@ function publicCall(call: RuntimeCall, place: RequestPlace = {}): ChannelCall {
 }
 
 /** The members a record names its connection by, those it has. */
-function named({ session }: ConnectionPlace): ConnectionPlace {
-  return session === undefined ? {} : { session };
+function named({ session, target }: ConnectionPlace): ConnectionPlace {
+  return {
+    ...(session === undefined ? {} : { session }),
+    ...(target === undefined ? {} : { target }),
+  };
 }
 
 /** Adds a follower, and gives the function that stops it: one per call, a handler given twice being two followers. */

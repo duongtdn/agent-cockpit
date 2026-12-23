@@ -22,6 +22,7 @@ import {
   type RequestPlace,
   unknownAssignment,
 } from '../../channel-server/channel-following.js';
+import type { ConnectionPlace } from '../../channel-server/connection-place.js';
 import {
   type ChannelCall as CallRecord,
   type ChannelCallOrigin,
@@ -191,29 +192,31 @@ class CoreChannel implements SessionChannels {
     };
     // One order for all the channel tells, the assignments and the presence among it.
     const tellings = createTellings();
+    const placeOf = (connection: string): ConnectionPlace | undefined => {
+      const key = this.#sessions?.keyOfConnection(connection);
+      return key === undefined ? undefined : placeOfKey(key);
+    };
     this.#calls = createChannelFollowing({
-      placeOf: (connection) => {
-        const key = this.#sessions?.keyOfConnection(connection);
-        return key === undefined ? undefined : { session: { key } };
-      },
+      placeOf,
       pending: () => this.#runtime.pending(),
       tellings,
       opening: (call) => this.#opening(call),
       recorded: {
         call: (call, told) =>
-          this.#record({ type: 'call', ...placeOf(told, this.#callRefOf(call.meta)), ...call }),
+          this.#record({
+            type: 'call',
+            ...recordPlaceOf(told, this.#callRefOf(call.meta)),
+            ...call,
+          }),
         settled: (settlement, told, task) => {
-          const place = placeOf({ ...told, task }, this.#refs.get(settlement.id));
+          const place = recordPlaceOf({ ...told, task }, this.#refs.get(settlement.id));
           this.#refs.delete(settlement.id);
           this.#record({ type: 'settled', ...place, ...settlement });
         },
       },
     });
     this.#following = createAssignmentFollowing({
-      sessionOf: (connection) => {
-        const key = this.#sessions?.keyOfConnection(connection);
-        return key === undefined ? undefined : { key };
-      },
+      placeOf,
       open: () => this.#runtime.assignments(),
       tellings,
       ...(options.clock === undefined ? {} : { clock: options.clock }),
@@ -322,7 +325,7 @@ class CoreChannel implements SessionChannels {
       by: 'lost',
       at,
     };
-    this.#calls.tellLost(settlement, { session: { key } });
+    this.#calls.tellLost(settlement, placeOfKey(key));
     return true;
   }
 
@@ -364,7 +367,7 @@ class CoreChannel implements SessionChannels {
     }
     if (ref !== undefined) this.#refs.set(call.id, ref);
     const { key, task } = place;
-    return { session: { key }, ...(task === undefined ? {} : { task }) };
+    return { ...placeOfKey(key), ...(task === undefined ? {} : { task }) };
   }
 
   /**
@@ -446,7 +449,7 @@ class CoreChannel implements SessionChannels {
 }
 
 /** Where a told call came from, as its record carries it. */
-function placeOf(
+function recordPlaceOf(
   told: { readonly session?: { readonly key: string }; readonly task?: AskingTask | undefined },
   ref: string | undefined,
 ): RecordPlace {
@@ -466,9 +469,14 @@ function checkTarget(target: unknown): asserts target is ChannelTarget {
   if (typeof key !== 'string') throw new TypeError('The target of an assignment is { key }.');
 }
 
+/** What the records of a key's session name it by. */
+function placeOfKey(key: string): Required<ConnectionPlace> {
+  return { session: { key }, target: { key } };
+}
+
 /** The presence of a key with no session: absent since now, no connection. */
 function absentOf(key: string, now: Date): ChannelPresence {
-  return deepFrozen({ state: 'absent', since: now.toISOString(), session: { key } });
+  return deepFrozen({ state: 'absent', since: now.toISOString(), ...placeOfKey(key) });
 }
 
 /**

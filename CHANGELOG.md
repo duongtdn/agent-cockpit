@@ -39,6 +39,11 @@ may break.
   `'assignment'`, for a call of a tool of the assignment loop: its
   `message` is the tool's name, and it has no `id`. It appears only with
   an assignment declared.
+- Every record of the channel that has `session` (`ChannelCall`,
+  `ChannelSettled`, `ChannelAssignment`, `ChannelPresence`) has `target`
+  beside it: the same `{ key }`, as `assign` and `presence` take one. A
+  handler that reads `record.target?.key` knows whose work it is without
+  knowing that a session is behind it.
 - `ChannelCall` has `assignment?`: the id of the assignment the agent held
   when the call was taken.
 - The first message of `/follow/channel` carries `epoch`, `at`,

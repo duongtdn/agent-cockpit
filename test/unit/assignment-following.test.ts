@@ -61,7 +61,7 @@ const presenceOf = (
   rest: Partial<RuntimePresence> = {},
 ): RuntimePresence => frozen({ connection, state, since: TAKEN, ...rest });
 
-/** The session of each connection, as the test sets it: read through `sessionOf`. */
+/** The session of each connection, as the test sets it: read through `placeOf`, its target of the same key. */
 let sessions: Map<string, { readonly key: string }>;
 /** The open assignments in the runtime's order, as the test sets them before it tells a sink. */
 let open: RuntimeAssignment[];
@@ -74,7 +74,10 @@ beforeEach(() => {
   ]);
   open = [];
   following = createAssignmentFollowing({
-    sessionOf: (connection) => sessions.get(connection),
+    placeOf: (connection) => {
+      const session = sessions.get(connection);
+      return session === undefined ? undefined : { session, target: session };
+    },
     open: () => open,
     tellings: createTellings(),
     clock: () => new Date(NOW),
@@ -110,6 +113,7 @@ describe('the public record of an assignment', () => {
     since: HANDED,
     connection: 'c-1',
     session,
+    target: { key: 'explain-a' },
   };
 
   it.each<[string, RuntimeAssignment, ChannelAssignment]>([
@@ -154,7 +158,7 @@ describe('the public record of an assignment', () => {
     expect(isFrozenDeep(given)).toBe(true);
   });
 
-  it('names no session for a connection no session owns, and carries nothing the runtime keeps for itself', () => {
+  it('names no session and no target for a connection no session owns, and carries nothing the runtime keeps for itself', () => {
     const record = frozen({ ...runtime('a-2', { connection: 'c-9' }), meta: { progressToken: 7 } });
 
     const given = following.publicAssignment(record);
@@ -169,6 +173,7 @@ describe('the public record of an assignment', () => {
       takenAt: TAKEN,
     });
     expect(given).not.toHaveProperty('session');
+    expect(given).not.toHaveProperty('target');
   });
 });
 
@@ -222,6 +227,7 @@ describe('following the assignments of a message', () => {
       since: HANDED,
       connection: 'c-1',
       session: { key: 'explain-a' },
+      target: { key: 'explain-a' },
       state: 'done',
       takenAt: TAKEN,
       settledAt: SETTLED,
@@ -254,7 +260,13 @@ describe('following the assignments of a message', () => {
       ['a-2', 'taken', { key: 'explain-z' }],
     ]);
     expect(presences).toStrictEqual([
-      { state: 'absent', since: SETTLED, connection: 'c-1', session: { key: 'explain-a' } },
+      {
+        state: 'absent',
+        since: SETTLED,
+        connection: 'c-1',
+        session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
+      },
     ]);
   });
 
@@ -428,13 +440,20 @@ describe('following the presence', () => {
     following.sinks.presenceChanged(presenceOf('c-1', 'absent', { since: NOW }));
 
     expect(given).toStrictEqual([
-      { state: 'waiting', since: TAKEN, connection: 'c-1', session: { key: 'explain-a' } },
+      {
+        state: 'waiting',
+        since: TAKEN,
+        connection: 'c-1',
+        session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
+      },
       {
         state: 'working',
         since: TAKEN,
         silentSince: SETTLED,
         connection: 'c-2',
         session: { key: 'explain-b' },
+        target: { key: 'explain-b' },
       },
       {
         state: 'working',
@@ -442,8 +461,15 @@ describe('following the presence', () => {
         silentSince: SETTLED,
         connection: 'c-1',
         session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
       },
-      { state: 'absent', since: NOW, connection: 'c-1', session: { key: 'explain-a' } },
+      {
+        state: 'absent',
+        since: NOW,
+        connection: 'c-1',
+        session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
+      },
     ]);
     expect(given.every(isFrozenDeep)).toBe(true);
     // One gone from the loop is listed no longer: the first message does not grow with every agent that ever waited.
@@ -501,6 +527,7 @@ describe('its part of the first message', () => {
         silentSince: TAKEN,
         connection: 'c-1',
         session: { key: 'explain-a' },
+        target: { key: 'explain-a' },
       },
     ]);
   });

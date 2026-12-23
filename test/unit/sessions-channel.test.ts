@@ -236,6 +236,7 @@ describe('a request, a notice and a refusal', () => {
       since: expect.any(String),
       connection: expect.stringMatching(UUID),
       session: { key: KEY },
+      target: { key: KEY },
     };
     expect(calls).toEqual([told]);
     expect(requests).toEqual([told]);
@@ -262,6 +263,7 @@ describe('a request, a notice and a refusal', () => {
         at: expect.any(String),
         connection: calls[0]?.connection,
         session: { key: KEY },
+        target: { key: KEY },
       },
     ]);
     expect(sessionOf()?.state).toBe('busy');
@@ -295,6 +297,7 @@ describe('a request, a notice and a refusal', () => {
           kind: 'notice',
           input: { rooms: [{ name: 'Hall' }], floors: 1 },
           session: { key: KEY },
+          target: { key: KEY },
         }),
       ]);
       expect(sessionOf()).toBe(before);
@@ -1168,6 +1171,7 @@ describe('a request lost at start', () => {
       at: AT,
       connection,
       session: { key: KEY },
+      target: { key: KEY },
     };
     const { pending, settled } = world.channels.snapshot();
     expect(connection).toMatch(UUID);

@@ -325,7 +325,7 @@ function standsAs(held: ChannelAssignment | undefined, listed: ChannelAssignment
 
 /** An open assignment as lost with the server that kept it: no place, when it was taken kept. */
 function lostOf(held: ChannelAssignment, at: string): ChannelAssignment {
-  const { id, message, input, since, connection, session } = held;
+  const { id, message, input, since, connection, session, target } = held;
   return {
     id,
     message,
@@ -333,6 +333,7 @@ function lostOf(held: ChannelAssignment, at: string): ChannelAssignment {
     since,
     connection,
     ...(session === undefined ? {} : { session }),
+    ...(target === undefined ? {} : { target }),
     state: 'lost',
     ...(held.state === 'taken' ? { takenAt: held.takenAt } : {}),
     settledAt: at,
@@ -357,13 +358,14 @@ function takeAssignment(subscriber: AssignmentSubscriber, assignment: ChannelAss
  */
 function takePresences(subscriber: PresenceSubscriber, message: ChannelMessage): void {
   const listed = new Set(message.presence.map(({ connection }) => connection));
-  for (const [connection, { session }] of [...subscriber.told]) {
+  for (const [connection, { session, target }] of [...subscriber.told]) {
     if (listed.has(connection)) continue;
     takePresence(subscriber, {
       state: 'absent',
       since: message.at,
       connection,
       ...(session === undefined ? {} : { session }),
+      ...(target === undefined ? {} : { target }),
     });
   }
   for (const each of message.presence) {
@@ -405,7 +407,7 @@ function takeCall(subscriber: CallSubscriber, call: ChannelCall): void {
 /** A settlement: told to a follow that gave its request, once. */
 function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void {
   if (!subscriber.given.delete(settled.id)) return;
-  const { id, message, by, at, connection, session } = settled;
+  const { id, message, by, at, connection, session, target } = settled;
   const told: ChannelSettled = {
     id,
     message,
@@ -413,6 +415,7 @@ function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void 
     at,
     connection,
     ...(session === undefined ? {} : { session }),
+    ...(target === undefined ? {} : { target }),
   };
   if (subscriber.settled !== undefined) callEach([subscriber.settled], told);
 }

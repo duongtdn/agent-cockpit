@@ -489,6 +489,7 @@ describe('assign', () => {
       since: now(),
       connection: connectionOf(),
       session: { key: KEY },
+      target: { key: KEY },
       state: 'taken',
       takenAt: now(),
     });
@@ -515,6 +516,7 @@ describe('assign', () => {
       since: now(),
       connection: connectionOf(),
       session: { key: KEY },
+      target: { key: KEY },
       state: 'queued',
       place: 1,
     });
@@ -674,6 +676,7 @@ describe('presence', () => {
       state: 'absent',
       since: now(),
       session: { key: KEY },
+      target: { key: KEY },
     });
   });
 
@@ -689,6 +692,7 @@ describe('presence', () => {
       since,
       connection: connectionOf(),
       session: { key: KEY },
+      target: { key: KEY },
     });
   });
 
@@ -705,6 +709,7 @@ describe('presence', () => {
       silentSince: since,
       connection: connectionOf(),
       session: { key: KEY },
+      target: { key: KEY },
     });
   });
 
@@ -740,6 +745,7 @@ describe('presence', () => {
     for (const presence of presencesTold()) {
       expect(presence).toMatchObject({
         session: { key: KEY },
+        target: { key: KEY },
         connection: presencesTold()[0]?.connection,
       });
       expect(presence).not.toHaveProperty('meta');
@@ -877,6 +883,7 @@ describe('with no assignment declared, or no channel', () => {
         state: 'absent',
         since: now(),
         session: { key: KEY },
+        target: { key: KEY },
       });
     },
   );
