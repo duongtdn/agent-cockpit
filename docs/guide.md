@@ -1062,7 +1062,7 @@ reference](api.md#history) has the rest.
 A prompt's `source` says who began the turn: `app` for a prompt the
 cockpit gave the agent, `terminal` for one a person typed in its terminal,
 `agent` for a turn the agent began itself (a background task's
-notification). An ask is told opened once: who may answer it now is read
+notification, a subagent's report). An ask is told opened once: who may answer it now is read
 from `asks.follow`.
 
 ## The one-shot call

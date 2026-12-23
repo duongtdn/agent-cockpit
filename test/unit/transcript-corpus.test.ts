@@ -54,6 +54,7 @@ const EXPECTED: Readonly<Record<string, Row>> = {
   'standing-f': at(OLD, {}),
   'turn-failed': at(OLD, {}),
   'turn-with-calls': at(OLD, {}),
+  'v2.1.355-subagent-report': at('2.1.355', { ownPrompts: 1 }),
   ...Object.fromEntries(
     ['2.1.346', '2.1.351', '2.1.352', '2.1.353'].flatMap((version) => [
       [`v${version}-interrupts`, at(version, { interruptions: 2 })],

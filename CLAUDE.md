@@ -755,7 +755,9 @@ corpus and its manifest left alone): `RECORD_TRANSCRIPTS=1` on rows 119
 empty and the plain box, the permission dialog, the open config panel) have no
 row that records them: they are made as the first were, from a scripted
 session, and the unit tests then fail for each new file until a person has
-written what it shows. The
+written what it shows. Nor has `v2.1.355-subagent-report.jsonl`, a subagent's
+report handed to its session in `auto`: it is cut from a real session, every
+text, path and name of the person's replaced. The
 `input-box/` screens have their own `versions.json`.
 
 ### The agent's wording

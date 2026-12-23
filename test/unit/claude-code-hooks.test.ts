@@ -506,6 +506,25 @@ describe('what the hooks tell of the activity', () => {
     ]);
   });
 
+  it.each([
+    ['with its line above', 'Another Claude session sent a message:\n'],
+    ['bare', ''],
+  ])('a subagent’s report handed to its session, %s, is the agent’s own', (_, above) => {
+    const body = payload('UserPromptSubmit');
+    const own = `${above}<agent-message from="a1">\nCounted.\n</agent-message>`;
+    const turn = body.prompt_id;
+
+    // It names no task: the task's own notification tells its end.
+    expect(eventsOfPayload({ ...body, prompt: own })).toEqual([
+      { type: 'prompt-taken', prompt: own, turn, byAgent: true },
+    ]);
+    for (const typed of [`Explain ${own}`, 'Another Claude session sent a message: what is it?']) {
+      expect(eventsOfPayload({ ...body, prompt: typed })).toEqual([
+        { type: 'prompt-taken', prompt: typed, turn },
+      ]);
+    }
+  });
+
   it("PostToolUseFailure: the call ended, failed, with the agent's error and the time it took", () => {
     const body = payload('PostToolUseFailure', { error: 'Exit code 3' });
 

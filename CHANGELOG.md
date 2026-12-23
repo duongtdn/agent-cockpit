@@ -4,6 +4,15 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
+## Unreleased
+
+### Fixed
+
+- A subagent's report that Claude Code hands to its session as a message of
+  its own is a turn the agent began itself: the activity's `prompt` tells it
+  with `source: 'agent'` and no `text`, live and in history. It was told as
+  a prompt typed in the terminal, with the report as its `text`.
+
 ## 0.5.4 - 2026-12-22
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.355.

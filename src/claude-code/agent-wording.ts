@@ -19,6 +19,7 @@ const V346 = '2.1.346';
 const V351 = '2.1.351';
 const V352 = '2.1.352';
 const V353 = '2.1.353';
+const V355 = '2.1.355';
 const SINCE_346 = [V346, V351, V352, V353] as const;
 
 /**
@@ -124,14 +125,15 @@ export const WORDING = {
   },
   agentsOwnPrompt: {
     decides:
-      'tier 1: whether a prompt began a turn the agent started itself, for a background task’s notification; the hook’s prompt is read by its opening alone',
-    seen: [V332, ...SINCE_346],
+      'tier 1: whether a prompt began a turn the agent started itself, for a background task’s notification or a subagent’s report; the hook’s prompt is read by its opening alone',
+    seen: [V332, ...SINCE_346, V355],
     words: {
       opening: '<task-notification',
       taskId: 'task-id',
       result: 'result',
-      originKind: 'task-notification',
-      turnOrigin: 'task_notification',
+      reportOpenings: ['<agent-message', 'Another Claude session sent a message:\n<agent-message'],
+      originKinds: ['task-notification', 'peer'],
+      turnOrigins: ['task_notification', 'peer'],
     },
   },
   errorPrefix: {

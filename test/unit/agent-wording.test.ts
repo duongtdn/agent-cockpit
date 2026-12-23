@@ -151,6 +151,8 @@ describe("the module of the agent's words", () => {
       '<local-command-stderr>',
       'Unknown command',
       '<task-notification',
+      '<agent-message',
+      'Another Claude session',
       'task-id',
       'Help General Commands Custom commands',
       'Settings Status Config Usage Stats',
@@ -201,6 +203,7 @@ describe("the module of the agent's words", () => {
       '2.1.351',
       '2.1.352',
       '2.1.353',
+      '2.1.355',
     ]);
   });
 });

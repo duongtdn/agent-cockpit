@@ -1,24 +1,28 @@
 import type { BackgroundTask } from '../shared/session.js';
 import { WORDING } from './agent-wording.js';
 
-const { opening, taskId, result, originKind, turnOrigin } = WORDING.agentsOwnPrompt.words;
+const { opening, taskId, result } = WORDING.agentsOwnPrompt.words;
+const openings: readonly string[] = [opening, ...WORDING.agentsOwnPrompt.words.reportOpenings];
+const originKinds: readonly unknown[] = WORDING.agentsOwnPrompt.words.originKinds;
+const turnOrigins: readonly unknown[] = WORDING.agentsOwnPrompt.words.turnOrigins;
 
 /**
  * Tells the prompt of a turn the agent began itself, a background task's
- * notification, by its text alone: it opens with the notification's tag,
+ * notification or a message from another agent (a subagent's report handed
+ * to its session), by its text alone: it opens with the tag of either,
  * whatever attribute the tag carries. The hook's payload holds nothing else
  * of the prompt to read.
  *
  * @param text - A prompt's text.
  */
 export function opensAsAgentsOwnPrompt(text: string): boolean {
-  return text.startsWith(opening);
+  return openings.some((one) => text.startsWith(one));
 }
 
 /**
  * Tells a prompt's entry in a record that the agent began its turn
  * itself: the entry says where the turn came from (`origin.kind`, or
- * `turnOrigin`), and the text that opens as a notification is the other
+ * `turnOrigin`), and the text that opens as such a prompt is the other
  * sign. The entry's `promptSource` alone is not read: it may name other
  * prompts the agent starts.
  *
@@ -28,8 +32,8 @@ export function opensAsAgentsOwnPrompt(text: string): boolean {
 export function beganByTheAgent(entry: Record<string, unknown>, text: string | undefined): boolean {
   const kind = isRecord(entry.origin) ? entry.origin.kind : undefined;
   return (
-    kind === originKind ||
-    entry.turnOrigin === turnOrigin ||
+    originKinds.includes(kind) ||
+    turnOrigins.includes(entry.turnOrigin) ||
     (text !== undefined && opensAsAgentsOwnPrompt(text))
   );
 }
@@ -50,7 +54,7 @@ export interface NotifiedTask {
  * @returns The task; `undefined` for a text that is no notification, or names no task.
  */
 export function notifiedTask(text: unknown): NotifiedTask | undefined {
-  if (typeof text !== 'string' || !opensAsAgentsOwnPrompt(text)) return undefined;
+  if (typeof text !== 'string' || !text.startsWith(opening)) return undefined;
   const id = tagged(text, taskId);
   if (id === undefined || id === '') return undefined;
   const lastMessage = tagged(text, result);
