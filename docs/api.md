@@ -1701,7 +1701,7 @@ are for a POSIX shell (Linux, macOS, WSL): show them as text, escaped as any.
 | ------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `keepToken`   | Once a machine, and again for a new token | Asks for the token, shows nothing of it, and keeps it in `tokenFile`, which their account alone can read. Paste only once it asks: what comes before, the terminal shows. A waiting agent takes a new token by itself. |
 | `addEntry`    | Once a folder, in it                      | Adds the server to Claude Code's own configuration, for that folder alone. Where the folder has one of that name, the agent says so and changes nothing: `removeEntry` first.                                          |
-| `start`       | Each time, in the folder                  | Starts Claude Code in `default` mode.                                                                                                                                                                                  |
+| `start`       | Each time, in the folder                  | Starts Claude Code in `default` mode. It takes work once the user has typed the sentence below to it.                                                                                                                  |
 | `removeEntry` | In the folder                             | Undoes `addEntry`.                                                                                                                                                                                                     |
 | `forgetToken` | Once a machine                            | Undoes `keepToken`, for every folder.                                                                                                                                                                                  |
 
@@ -1710,7 +1710,10 @@ into their own terminal, so it is in no shell's history, no folder and no
 configuration of the agent's. A token given as `name`, as `key` or in the path
 of `url` cannot be told from one: never put a token in `name`, `url` or `key`.
 A token is made of `A-Z a-z 0-9 . _ ~ + / = -`, and `keepToken` refuses any
-other. One token serves every key at the same name, host and port. Every
+other. **Give tokens of at most 1,000 characters**: a terminal takes no longer
+line (1,024 bytes on macOS, 4,096 on Linux), and `keepToken` cannot tell a
+token cut there from a whole one, so it keeps it and your site refuses it. One
+token serves every key at the same name, host and port. Every
 program the user runs can read its file, the agent's commands included.
 
 **The first start in a folder asks whether to trust it**, before anything is
@@ -1724,6 +1727,16 @@ acts, the loop's own tools at their first call among it. Until that first
 answer the site sees no agent. By itself Claude Code may start in `auto`, where
 a check of Anthropic's, not the person, judges what runs: a user who starts it
 otherwise has not the same asks.
+
+**The user begins the loop, with one sentence.** Claude Code started so waits
+for its person, and takes no work until they type to it, once in each session:
+
+```text
+Call next_assignment and keep the loop going.
+```
+
+Show that sentence on your page beside `start`. From then on the agent goes
+from one assignment to the next by itself.
 
 **A waiting call goes to the background** after about two minutes, and Claude
 Code ends its turn there. It goes on waiting: the next assignment wakes the
