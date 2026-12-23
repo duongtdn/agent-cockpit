@@ -11,7 +11,7 @@ export interface BodyLimits {
 export type ReadBody =
   | { readonly text: string }
   | {
-      /** `lost`: its connection broke while it was read. */
+      /** `lost`: its connection broke before it was read whole. */
       readonly failed: 'too-large' | 'too-late' | 'lost';
     };
 
@@ -53,6 +53,8 @@ export function readBodyWithin(
   request: IncomingMessage,
   { maxBytes, withinMs }: BodyLimits,
 ): Promise<ReadBody> {
+  // Gone before it is read: its close was told already, and would be waited for in vain.
+  if (request.destroyed) return Promise.resolve({ failed: 'lost' });
   if (Number(request.headers['content-length'] ?? 0) > maxBytes) {
     return Promise.resolve({ failed: 'too-large' });
   }

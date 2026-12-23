@@ -601,7 +601,8 @@ function refuse(
     ...allowedAt(refused),
     ...(text === undefined ? {} : { 'content-type': 'text/plain; charset=utf-8' }),
   });
-  if (cut === undefined || cut.readableEnded) {
+  // Read whole, or its client gone: there is nothing to leave open.
+  if (cut === undefined || cut.readableEnded || cut.destroyed) {
     response.end(text);
     return undefined;
   }

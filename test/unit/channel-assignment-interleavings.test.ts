@@ -189,7 +189,7 @@ class World {
   readonly told: Told[] = [];
   readonly failures: unknown[] = [];
   readonly server: ChannelServer;
-  readonly calls: MadeCall[] = [];
+  calls: MadeCall[] = [];
   /** Each id `assign` gave, with what it answered. */
   readonly given = new Map<string, ChannelAssignment>();
   /** What the sinks told of each assignment, in order: `queued`, `taken`, then its settled state. */
@@ -395,9 +395,11 @@ class World {
     if (call !== undefined) cancelInMemory(this.server.handle, call.connection, call.rpcId);
   }
 
-  /** The stream of a call the agent still waits on closes. */
+  /** The stream of a call the agent still waits on closes. One whose body was not whole is no call: told, it is a breach. */
   closeStream(pick: number) {
-    this.#open(pick)?.exchange.close();
+    const call = this.#open(pick);
+    call?.exchange.close();
+    if (call?.step === undefined) this.calls = this.calls.filter((each) => each !== call);
   }
 
   #open(pick: number): MadeCall | undefined {

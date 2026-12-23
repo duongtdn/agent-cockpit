@@ -3,6 +3,7 @@ import { toolError } from '../support/channel-client.ts';
 import { assignmentIn } from '../support/channel-loop.ts';
 import {
   answerTo,
+  failing,
   HOSTED,
   HOSTED_TEXT,
   type HostedAgent,
@@ -157,6 +158,39 @@ describe('the requests of a user being received', () => {
 
     expect((await agent.send(PING)).status).toBe(200);
   });
+
+  it.each<[string, () => unknown]>([
+    ['knew it', () => 'ann'],
+    ['failed', failing()],
+  ])(
+    'are none of those whose client left while their token was looked up, once the lookup %s',
+    async (_name, outcome) => {
+      const world = hostedWorld();
+      const agent = await world.connected('ann', 'k1');
+      // Its call held: a request of the same token may bring its cancellation, whatever the lookup says.
+      const held = await agent.ask();
+      const other = await world.connected('ann', 'k1', world.token('ann'));
+      const ends: (() => void)[] = [];
+      world.lookups(agent.token, () =>
+        new Promise((resolve) => ends.push(() => resolve(undefined))).then(outcome),
+      );
+      const timers = vi.getTimerCount();
+      const gone: HostedExchange[] = [];
+      for (const _ of upTo(HOSTED.callsPerUser)) {
+        gone.push(await agent.send(PING, { bodyHeld: true }));
+      }
+      for (const each of gone) each.close();
+      await settle();
+
+      for (const end of ends) end();
+      await settle();
+
+      expect(ends).toHaveLength(HOSTED.callsPerUser);
+      expect((await other.send(PING)).status).toBe(200);
+      expect(isHeld(held)).toBe(true);
+      expect(vi.getTimerCount()).toBe(timers);
+    },
+  );
 });
 
 describe('the keys of a user in the loop', () => {

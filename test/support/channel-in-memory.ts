@@ -251,7 +251,11 @@ export function sendInMemory(
     get requestDestroyed() {
       return request.destroyed;
     },
-    close: () => response.drop(),
+    close() {
+      // As Node does it: a request not answered yet goes with its connection.
+      if (!response.writableEnded) request.destroy();
+      response.drop();
+    },
     release() {
       if (released) return;
       released = true;
