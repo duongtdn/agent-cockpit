@@ -246,6 +246,8 @@ describe('following the assignments of a message', () => {
     following.followAssignments('check', (assignment) => given.push(assignment));
     following.followPresence((presence) => presences.push(presence));
 
+    // As the runtime does it: work is handed only to an agent told to be in the loop.
+    following.sinks.presenceChanged(presenceOf('c-1', 'waiting'));
     take(runtime('a-1'));
     // The session leaves the core before its connection's line is settled.
     sessions.delete('c-1');
@@ -260,16 +262,67 @@ describe('following the assignments of a message', () => {
       ['a-1', 'lost', { key: 'explain-a' }],
       ['a-2', 'taken', { key: 'explain-z' }],
     ]);
-    expect(presences).toStrictEqual([
-      {
-        state: 'absent',
-        since: SETTLED,
-        connection: 'c-1',
-        session: { key: 'explain-a' },
-        target: { key: 'explain-a' },
-      },
-    ]);
+    expect(presences.map(({ state }) => state)).toEqual(['waiting', 'absent']);
+    expect(presences[1]).toStrictEqual({
+      state: 'absent',
+      since: SETTLED,
+      connection: 'c-1',
+      session: { key: 'explain-a' },
+      target: { key: 'explain-a' },
+    });
   });
+
+  it.each<[string, readonly string[], () => void]>([
+    [
+      'settled, then it was told absent',
+      ['c-1'],
+      () => {
+        settle(doneOf('a-1'));
+        following.sinks.presenceChanged(presenceOf('c-1', 'absent'));
+      },
+    ],
+    [
+      'settled after it was told absent',
+      ['c-1'],
+      () => {
+        following.sinks.presenceChanged(presenceOf('c-1', 'absent'));
+        settle(runtime('a-1', { state: 'cancelled', settledAt: SETTLED }));
+      },
+    ],
+    [
+      'passed to another after it was told absent',
+      ['c-1'],
+      () => {
+        following.sinks.presenceChanged(presenceOf('c-1', 'absent'));
+        take(runtime('a-1', { connection: 'c-2' }));
+      },
+    ],
+    [
+      'settled as another’s, to which it was never told passed',
+      ['c-1', 'c-2'],
+      () => {
+        following.sinks.presenceChanged(presenceOf('c-1', 'absent'));
+        settle(runtime('a-1', { connection: 'c-2', state: 'cancelled', settledAt: SETTLED }));
+      },
+    ],
+  ])(
+    'keeps no place of a connection with nothing open and out of the loop: its last assignment %s',
+    (_name, left, leaves) => {
+      following.sinks.presenceChanged(presenceOf('c-1', 'waiting'));
+      take(runtime('a-1'));
+      leaves();
+      for (const connection of left) sessions.set(connection, { key: `${connection}-anew` });
+      const given: ChannelAssignment[] = [];
+      following.watch(
+        (assignment) => given.push(assignment),
+        () => {},
+      );
+
+      for (const connection of left) take(runtime(`next-of-${connection}`, { connection }));
+
+      expect(given.map(({ session }) => session?.key)).toEqual(left.map((each) => `${each}-anew`));
+    },
+  );
 
   it('changes what it holds before anyone is told: a handler reads the fact back, and a follower it starts is given each open one once', () => {
     const seen: unknown[] = [];

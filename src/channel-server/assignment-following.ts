@@ -147,6 +147,14 @@ export function createAssignmentFollowing({
     return places.get(connection);
   }
 
+  /**
+   * Lets a connection's place go once it has neither an open assignment nor
+   * a presence, whichever went last: its next record reads it again.
+   */
+  function letPlaceGo(connection: string): void {
+    if (!openCount.has(connection) && !presences.has(connection)) places.delete(connection);
+  }
+
   /** The place of a connection for a record nobody is told: the one kept, else read and not kept. */
   function placeRead(connection: string): ConnectionPlace | undefined {
     return places.has(connection) ? places.get(connection) : deepFrozen(placeOf(connection));
@@ -209,21 +217,18 @@ export function createAssignmentFollowing({
     if (before !== connection) {
       openIds.set(id, connection);
       openCount.set(connection, (openCount.get(connection) ?? 0) + 1);
-      if (before !== undefined) {
-        countDown(before);
-        // Told absent before what it had passed on: nothing else reads its place.
-        if (!openCount.has(before) && !presences.has(before)) places.delete(before);
-      }
+      if (before !== undefined) countDown(before);
     }
     const made = tellAssignment(record);
     tellings.tell(toldOf(made), made);
   }
 
-  /** One less open on a connection. */
+  /** One less open on a connection, which may have been told absent before. */
   function countDown(connection: string): void {
     const left = (openCount.get(connection) ?? 1) - 1;
     if (left > 0) openCount.set(connection, left);
     else openCount.delete(connection);
+    letPlaceGo(connection);
   }
 
   function remember(record: ChannelAssignment, settledAt = record.since): void {
@@ -241,6 +246,8 @@ export function createAssignmentFollowing({
       openIds.delete(record.id);
       countDown(held);
     }
+    // Another's by now, when it is settled before it was told passed on.
+    letPlaceGo(record.connection);
     try {
       // Before it is told: a handler that reads the first message finds it there.
       remember(made, record.settledAt);
@@ -253,8 +260,7 @@ export function createAssignmentFollowing({
     const made = presenceOf(record, placeKept(record.connection));
     if (record.state === 'absent') {
       presences.delete(record.connection);
-      // Out of the loop with nothing open: the connection's next record reads its place again.
-      if (!openCount.has(record.connection)) places.delete(record.connection);
+      letPlaceGo(record.connection);
     } else presences.set(record.connection, made);
     tellings.tell([...presenceFollowers], made);
   }
