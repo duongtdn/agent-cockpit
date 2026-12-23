@@ -312,13 +312,17 @@ describe('the answer to a ping', () => {
         return failure;
       };
       agent.pings = 'never';
-      await pass(ROUND + ANSWER_IN);
+      await pass(ROUND + ANSWER_IN - 1);
+      // It comes in its time, and is read after.
+      const answer = answers ? await agent.answer(lastPing(call), { bodyHeld: true }) : undefined;
+      await pass(1);
       expect(askedSince.map((time) => since(time.getTime()))).toEqual([ROUND]);
       await pass(HOSTED.lookupMs / 2);
       expect(isHeld(call)).toBe(true);
       expect(world.factsSince(from)).toEqual([]);
 
-      if (answers) await agent.answer(lastPing(call));
+      answer?.release();
+      await settle();
       lookup.release();
       await settle();
 

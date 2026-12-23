@@ -23,6 +23,8 @@ export interface AskedCallOptions extends AskingTimes {
   readonly clock: () => Date;
   /** Writes a message on the call's own stream; `false` when the call turned out to be over. */
   readonly write: (message: object) => boolean;
+  /** How many requests the runtime accepted: each is numbered so. */
+  readonly accepted: () => number;
   /** Whether an agent of the call's connection ever answered a ping. */
   readonly everAnswered: () => boolean;
   /** The agent did not answer in time, though it can: the call is over. */
@@ -40,6 +42,8 @@ interface Ping {
   readonly timer: ReturnType<typeof setTimeout>;
   readonly standing: Promise<Standing>;
   readonly conclude: (standing: Standing) => void;
+  /** The number of the last request accepted in its time, once that passed: an answer in a later one is late. */
+  lastInTime?: number;
 }
 
 const THERE: Standing = { is: 'there' };
@@ -110,10 +114,12 @@ export class AskedCall {
    * The connection answered a ping.
    *
    * @param id - The ping's id.
-   * @returns Whether it is the one out on this call.
+   * @param request - The number of the request that brought the answer.
+   * @returns Whether it is the one out on this call, and the answer in time.
    */
-  answered(id: JsonRpcId): boolean {
+  answered(id: JsonRpcId, request: number): boolean {
     if (this.#ping?.id !== id) return false;
+    if (request > (this.#ping.lastInTime ?? request)) return false;
     this.#conclude(this.#ping, THERE);
     return true;
   }
@@ -133,6 +139,7 @@ export class AskedCall {
 
   /** The time to answer passed. An answer being let in as it passes is waited for, and read before the verdict. */
   async #unanswered(ping: Ping, sentAt: Date): Promise<void> {
+    ping.lastInTime = this.#options.accepted();
     let failed: { readonly cause: unknown } | undefined;
     try {
       failed = await this.#options.caller?.unjudgedSince(sentAt);

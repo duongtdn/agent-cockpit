@@ -263,7 +263,7 @@ export interface ChannelServer {
    * requests settled `cancelled`, each told, its stream ended with no
    * result; its waiting call let go; the assignment it holds, then each in
    * its line, settled `lost`, each told; then its presence `absent`, told
-   * if it was not; each of its calls still arriving dropped at its check.
+   * if it was not; each of its calls still arriving dropped, its stream ended.
    * It keeps nothing of the connection after: `authenticate` refuses its
    * later requests. Closing one with nothing open does nothing.
    *
@@ -520,7 +520,7 @@ class Endpoint {
     if (!('connection' in client)) return this.#serveNewcomer(response, client, message);
     switch (message.kind) {
       case 'response':
-        this.#context.held.answered(client.connection, message.id);
+        this.#context.held.answered(client.connection, message.id, arrival);
         return answer(response, 202);
       case 'notification': {
         const cancelled = cancelledBy(message);
@@ -687,8 +687,8 @@ class Endpoint {
         rpcError(rpcId, { code: RPC_ERROR.invalidParams.code, message: `Unknown tool: ${name}` }),
       );
     }
-    const arriving = arrival.call(connection, rpcId);
     const stream = openEventStream(response, this.#context.streamHeaders);
+    const arriving = arrival.call(connection, rpcId, stream);
     const call: ToolCall = { name, connection, caller, rpcId, args, meta: deepFrozen(meta) };
     let checked: CheckedCall | undefined;
     try {
@@ -698,6 +698,7 @@ class Endpoint {
       this.#context.reportFailure(cause);
     }
     // One synchronous step from here: what the agent let go meanwhile is dropped.
+    arriving.checked();
     try {
       if (arriving.dropped || stream.gone || this.#context.held.closed) return stream.end();
       if (caller?.valid() === false) return stream.end();

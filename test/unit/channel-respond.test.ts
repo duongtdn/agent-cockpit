@@ -339,7 +339,10 @@ describe('closing the runtime', () => {
     expect(() => served.server.close()).not.toThrow();
   });
 
-  it('drops a call whose input was being checked', async () => {
+  it.each<[string, (server: ServedChannel['server']) => void]>([
+    ['closed', (server) => server.close()],
+    ['whose connection is closed', (server) => server.closeConnection('launch-1')],
+  ])('ends the stream of a call at once, its input still being checked: %s', async (_, close) => {
     const held = gate();
     const served = await serveChannel({
       declaration: defineChannel({
@@ -356,11 +359,14 @@ describe('closing the runtime', () => {
     const response = await rpc(served.base, toolCall(3, 'awaitReview', {}));
     await held.entered;
 
-    served.server.close();
+    close(served.server);
+    expect(await readEvents(response).rest()).toEqual([END]);
     held.release();
 
-    expect(await readEvents(response).rest()).toEqual([END]);
+    // Whatever its check still did is done by the time another request is answered.
+    await rpc(served.base, { jsonrpc: '2.0', id: 4, method: 'ping' });
     expect(served.told).toEqual([]);
+    expect(served.failures).toEqual([]);
   });
 });
 

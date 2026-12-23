@@ -20,7 +20,7 @@ import {
   twoAgents,
   useRemoteChannels,
 } from '../support/channel-remote.ts';
-import { HOSTED_TEXT } from '../support/hosted-numbers.ts';
+import { HOSTED_TEXT, REMOTE } from '../support/hosted-numbers.ts';
 
 // A connection's place in the loop given to another: to a newer agent, the older's work lost and
 // its line passed on; to the same agent connected anew, the work it holds passed as well.
@@ -248,6 +248,24 @@ describe('a request the older connection left open, once the place was passed on
     expect(isHeld(asked)).toBe(true);
     expect(world.server.assignments()).toEqual([]);
   });
+
+  it('made before the work, which it held for longer than the limit: the silence is counted from the passing', async () => {
+    const world = twoAgents(PASSED, {
+      remote: REMOTE,
+      assignments: { silenceLimitMs: LIMIT },
+    });
+    await world.old.ask();
+    const { held } = await atWork(world, world.old);
+    await pass(2 * LIMIT);
+
+    await world.newer.wait();
+
+    expect(world.server.presence('new')).toHaveProperty('silentSince', new Date().toISOString());
+    await pass(LIMIT - 1);
+    expect(world.server.assignments()).toMatchObject([{ id: held.id, state: 'taken' }]);
+    await pass(1);
+    expect(world.server.assignments()).toEqual([]);
+  });
 });
 
 describe('what happens while a place is given over', () => {
@@ -305,6 +323,32 @@ describe('what happens while a place is given over', () => {
       expect([undefined, `absent @${connection}`]).toContain(last);
     }
   });
+
+  it.each([['assignmentSettled'], ['presenceChanged']])(
+    'the newer’s connection closed as the older’s end is told, by %s: nothing is told of it after',
+    async (told) => {
+      const world = twoAgents(LOST);
+      const { held, queued } = await atWork(world, world.old, 'b', 'c');
+      const from = world.told.length;
+      world.onTold = (sink) => {
+        if (sink !== told) return;
+        world.onTold = undefined;
+        world.server.closeConnection('new');
+      };
+
+      await world.newer.wait();
+
+      const facts = world.factsSince(from);
+      expect(facts.toSorted()).toEqual([
+        'absent @old',
+        'lost a @old',
+        'lost b @old',
+        'lost c @old',
+      ]);
+      expect(settledIds(world)).toEqual([held.id, ...queued.map(({ id }) => id)]);
+      expect(world.server.assignments()).toEqual([]);
+    },
+  );
 
   it('a cancellation of the older’s call, its token not judged, whose body ends after: it finds nothing', async () => {
     const world = twoAgents(LOST, { body: { maxBytes: 4096, withinMs: 30_000 } });

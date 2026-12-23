@@ -304,6 +304,28 @@ describe('the silence of an agent that holds an assignment', () => {
   });
 });
 
+describe('an agent whose work was lost to its silence', () => {
+  it.each([
+    ['a notice', (agent: RemoteAgent) => agent.call('say', { text: 'Hello.' })],
+    ['a result', (agent: RemoteAgent, id: string) => agent.returns(id)],
+  ])(
+    'is told so by its next call, and is in the loop again by a waiting call alone: %s',
+    async (_name, call) => {
+      const LIMIT = 60_000;
+      const { world, agent, id } = await atWork([], { assignments: { silenceLimitMs: LIMIT } });
+      await pass(LIMIT);
+      const from = world.told.length;
+
+      expect(answerTo(await call(agent, id))).toEqual(toolError(LOOP_TEXT.lost(id)));
+      expect(world.factsSince(from).filter((fact) => !fact.startsWith('refused'))).toEqual([]);
+      expect(world.server.presence('c1').state).toBe('absent');
+
+      expect(isHeld(await agent.wait())).toBe(true);
+      expect(world.server.presence('c1').state).toBe('waiting');
+    },
+  );
+});
+
 describe('a request the app settles as it is told it opened', () => {
   it('holds no silence back after: the next assignment is lost at the limit', async () => {
     const LIMIT = 60_000;

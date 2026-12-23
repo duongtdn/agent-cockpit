@@ -121,7 +121,7 @@ export interface Arrival {
   /** It turned out to be no call of a tool of the server, or was answered otherwise. */
   answered(): void;
   /** It turned out to be a call of a tool of the server: arriving until its check ends. */
-  call(connection: string, rpcId: JsonRpcId): ArrivingCall;
+  call(connection: string, rpcId: JsonRpcId, stream: EventStream): ArrivingCall;
 }
 
 /** An HTTP request in flight, numbered as it was accepted: a cancellation it carries waits on none accepted after. */
@@ -133,13 +133,17 @@ export interface AcceptedArrival extends Arrival {
 export interface ArrivingCall {
   /** Whether a cancellation of it came, or the runtime closed, while it was checked: it is then dropped. */
   readonly dropped: boolean;
-  /** Its check ended: held, answered or dropped. */
+  /** Its check ended: from here its stream is its own step's to end, whatever closes its connection in it. */
+  checked(): void;
+  /** Its step ended: held, answered or dropped. */
   leave(): void;
 }
 
 interface Arriving {
   readonly connection: string;
   readonly rpcId: JsonRpcId;
+  readonly stream: EventStream;
+  checking: boolean;
   cancelled: boolean;
 }
 
@@ -213,15 +217,24 @@ export class HeldCalls {
         settled = true;
         this.#known(arrival, undefined);
       },
-      call: (connection: string, rpcId: JsonRpcId): ArrivingCall => {
+      call: (connection: string, rpcId: JsonRpcId, stream: EventStream): ArrivingCall => {
         const closed = this.#authenticated.get(arrival)?.closed === true;
-        const arriving: Arriving = { connection, rpcId, cancelled: closed };
+        const arriving: Arriving = {
+          connection,
+          rpcId,
+          stream,
+          checking: true,
+          cancelled: closed,
+        };
         this.#arriving.add(arriving);
         settled = true;
         this.#known(arrival, arriving);
         return {
           get dropped() {
             return arriving.cancelled;
+          },
+          checked: () => {
+            arriving.checking = false;
           },
           leave: () => {
             this.#arriving.delete(arriving);
@@ -342,10 +355,11 @@ export class HeldCalls {
    *
    * @param connection - The connection.
    * @param id - The id answered.
+   * @param carrier - The request that brought it.
    */
-  answered(connection: string, id: JsonRpcId): void {
+  answered(connection: string, id: JsonRpcId, carrier: AcceptedArrival): void {
     for (const { connection: asked, asked: call } of this.#held) {
-      if (asked === connection && call?.answered(id) === true) {
+      if (asked === connection && call?.answered(id, carrier.number) === true) {
         this.#answering.add(connection);
         return;
       }
@@ -353,9 +367,9 @@ export class HeldCalls {
   }
 
   /**
-   * Closes a connection: releases each of its held calls, marks each of its
-   * calls arriving, and each request in flight whose token was found to be
-   * its, to be dropped at its check, and forgets the cancellations it kept
+   * Closes a connection: releases each of its held calls, ends the stream of
+   * each of its calls arriving, marks each request in flight whose token was
+   * found to be its, to be dropped once read, and forgets the cancellations it kept
    * waiting.
    *
    * @param connection - The connection.
@@ -365,7 +379,7 @@ export class HeldCalls {
       if (held.connection === connection) this.#release(held);
     }
     for (const arriving of this.#arriving) {
-      if (arriving.connection === connection) arriving.cancelled = true;
+      if (arriving.connection === connection) this.#drop(arriving);
     }
     for (const read of this.#authenticated.values()) {
       if (read.connection === connection) read.closed = true;
@@ -376,8 +390,7 @@ export class HeldCalls {
 
   /**
    * Closes the registry: each held call's progress stops and its stream
-   * ends with no event; nobody is told; a call still arriving is dropped
-   * when its check ends.
+   * ends with no event, as does that of a call still arriving; nobody is told.
    */
   close(): void {
     this.#closed = true;
@@ -389,8 +402,14 @@ export class HeldCalls {
     }
     this.#held.clear();
     this.#answering.clear();
-    for (const arriving of this.#arriving) arriving.cancelled = true;
+    for (const arriving of this.#arriving) this.#drop(arriving);
     this.#kept.clear();
+  }
+
+  /** A call arriving will not be served: its stream ends now, however long its check takes yet. */
+  #drop(arriving: Arriving): void {
+    arriving.cancelled = true;
+    if (arriving.checking) arriving.stream.end();
   }
 
   /** An HTTP request in flight has its id known: as a call arriving, or as nothing to wait on. */
@@ -425,6 +444,7 @@ export class HeldCalls {
     return new AskedCall({
       ...remote,
       caller: held.caller,
+      accepted: () => this.#accepted,
       write: (message) => this.#write(held, message),
       everAnswered: () => this.#answering.has(held.connection),
       missed: () => {

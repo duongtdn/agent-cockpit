@@ -135,6 +135,8 @@ interface Waiting {
 /** One connection's place in the loop. */
 interface Loop {
   readonly connection: string;
+  /** Whether the connection was closed: nothing is given to it any more. */
+  closed: boolean;
   /** The open waiting call. */
   waiting?: Waiting | undefined;
   /** Across a network: a second one, standing by to have the first's place if nobody is there to hear that one. */
@@ -362,6 +364,8 @@ export class Assignments {
       if (how.held === 'passed' && passed?.told === 'taken') {
         this.#options.told.assignmentTaken(passed.record);
       }
+      // One may have closed the newer too: the line is then lost where it is.
+      if (newer.closed) return;
       for (const queued of older.line.splice(0)) {
         this.#open.set(queued.id, newer);
         newer.line.push(queued);
@@ -414,6 +418,7 @@ export class Assignments {
     const loop = this.#loops.get(connection);
     if (loop === undefined) return undefined;
     if (waits && this.#options.givingAgain !== undefined && loop.held?.told === 'taken') return;
+    const { lapsed } = loop;
     loop.lapsed = false;
     this.#heard(loop);
     const { held, displaced } = loop;
@@ -422,7 +427,11 @@ export class Assignments {
       return { ended: displaced.ended, answer: toolError(displaced.text) };
     }
     if (held === undefined || held.told === 'taken') return undefined;
-    this.#release(loop);
+    if (lapsed && !waits && this.#options.givingAgain !== undefined) {
+      // Out of the loop since its limit: another may have its place, which a waiting call alone takes.
+      this.#endHold(held);
+      loop.held = undefined;
+    } else this.#release(loop);
     const { id } = held.record;
     const text = held.told === 'cancelled' ? LOOP_ANSWER.cancelled(id) : LOOP_ANSWER.lost(id);
     return { ended: { assignment: id, state: held.told }, answer: toolError(text) };
@@ -564,6 +573,7 @@ export class Assignments {
       this.#options.held.closeConnection(connection);
       const loop = this.#loops.get(connection);
       if (loop === undefined) return;
+      loop.closed = true;
       // What its agent was not told yet is forgotten with it: it can call no more.
       const held = loop.held;
       loop.held = undefined;
@@ -639,12 +649,14 @@ export class Assignments {
   #passHeld(older: Loop, newer: Loop): void {
     const { held } = older;
     if (held === undefined) return;
+    // A silence held back by a request that stays with the older's connection is counted from here.
+    const wasAsking = this.#asksTheApp(older);
     older.held = undefined;
     held.record = deepFrozen({ ...held.record, connection: newer.connection });
     newer.held = held;
     newer.lapsed = older.lapsed;
     if (held.told === 'taken') this.#open.set(held.record.id, newer);
-    newer.silentSince = older.silentSince;
+    newer.silentSince = wasAsking && !this.#asksTheApp(newer) ? this.#now() : older.silentSince;
     this.#watchSilence(newer);
   }
 
@@ -886,6 +898,7 @@ export class Assignments {
     const now = this.#now();
     const loop: Loop = {
       connection,
+      closed: false,
       line: [],
       silentSince: now,
       lapsed: false,
