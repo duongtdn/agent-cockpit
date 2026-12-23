@@ -1804,6 +1804,17 @@ in.
   given nothing. Its own user back, it goes on; another ends it.
 - A call already sent ends as the server says.
 
+An open socket is judged by the cookie it came with, which may stay good though the
+browser has another by now. So **a page looked at again asks whose it is**: as it
+becomes visible and as its window gets the focus, the client asks its socket's path
+by a plain `GET`, with the browser's cookie of that moment, one question at a time.
+Another user's mark, or a `401`, is as above. Where the answer does not tell (`403`,
+`429`, `5xx`, the network, none in 15 seconds) it asks again after 1 second, then
+longer up to 30, while the page is visible; `on('error')` is told nothing of it. Where
+there is no `document` it never asks. A page nobody looks at may go on showing its
+first user's work: for 40 seconds where the app ended their sign-in (below), else
+until it connects again or is looked at.
+
 The client compares marks: a digest of the user's id keyed by the page's own random
 text, which says nothing of who they are and is the same after a restart of the
 app's server. It is given to no handler. A page opened before its app's server first

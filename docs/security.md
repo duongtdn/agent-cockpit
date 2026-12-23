@@ -443,7 +443,11 @@ whose it is after.
 - **An open page is asked about again** every 40 seconds: `browserUser`, with the
   cookie its handshake came with, and its browser, by a ping. One that is no
   longer its user's is closed, so a session the app ended stops being shown
-  within 40 seconds.
+  within 40 seconds. A cookie that stays good after its person signed out of the
+  browser keeps its open sockets: end the session on the server as they sign out.
+  What covers the rest is the page's own: as it becomes visible or gets the focus it
+  asks, with the browser's cookie of now, whose it is. Each such question is one
+  request of whoever is signed in, and one `browserUser`.
 - **What one user may have at once**: 32 requests being served, each with a body
   of 1 MiB at most, whole within 30 seconds, and each counted until what it asked
   for is over, though its browser left before; 32 open pages; and, waiting for

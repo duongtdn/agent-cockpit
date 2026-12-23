@@ -23,7 +23,8 @@ may break.
   `channel` of `createCockpitClient`, `on('error')` and `serverTime()`, holds
   no token, and tells `no-user` when its person is signed out. A page belongs to
   the user it first connected as: once its browser is another's, it is given nothing
-  and sends nothing more, and is told `no-user`, on which the app reloads it.
+  and sends nothing more, and is told `no-user`, on which the app reloads it; it
+  asks whose it is as it is shown again.
   `on('connected')` tells each connection, once the followers were told what
   changed. Types
   `HostedCockpitClient`, `HostedCockpitClientOptions`,

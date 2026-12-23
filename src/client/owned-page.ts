@@ -3,7 +3,16 @@ import { followChannelPathOf } from '../shared/wire.js';
 import type { Connection, Pause } from './connection.js';
 import type { ChannelStream, ChannelStreamMessage } from './follow-channel.js';
 import { followStream, type Stream, type StreamReader } from './follow-stream.js';
+import { isShown, watchLooks } from './page-looks.js';
 import { nobody, type Whose, whoseOf } from './whose.js';
+
+/** How long a question may go unanswered: over the 10 seconds the app's lookup has. */
+const ANSWERED_WITHIN_MS = 15_000;
+
+/** The first wait before a question no answer told is asked again; it doubles each time. */
+const FIRST_WAIT_MS = 1000;
+/** The longest: a limiter that refuses is not pressed. */
+const LONGEST_WAIT_MS = 30_000;
 
 /** A hosted cockpit's page: what it is followed by and what it sends by, both for its one user alone. */
 export interface OwnedPage {
@@ -21,11 +30,30 @@ export interface OwnedPageEvents {
   connected(): void;
 }
 
-/** The page's stream while anyone follows it. */
+/** The page while anyone follows it. */
 interface Following {
   readonly stream: Stream;
+  readonly stopWatching: () => void;
   /** Whether the first message of the socket there is now was taken. */
   isConnected: boolean;
+  /** How many first messages were taken. */
+  connections: number;
+  /** Whether the page was looked at, and not hidden, since the last question was asked: one is asked as soon as may be. */
+  isDue: boolean;
+  /** The question on its way: whose the page is by now. */
+  question: Question | undefined;
+  /** The wait before it is asked again, once its answer did not tell. */
+  wait: ReturnType<typeof setTimeout> | undefined;
+  /** How many such waits there were, one after the other. */
+  waits: number;
+}
+
+/** Whose the page is by now, asked of its socket's path with the browser's cookie of that moment. */
+interface Question {
+  /** The connection it was asked beside. */
+  readonly connection: number;
+  /** Gives up what is left of it: its request and its bound. */
+  over(): void;
 }
 
 /**
@@ -33,6 +61,8 @@ interface Following {
  * tabs, so a page opened by one person may connect again as another: it stays
  * the user's it first connected as, by the mark that connection's first
  * message carried, and is given nothing and sends nothing of anyone else's.
+ * An open socket is judged by the cookie it came with, so a page looked at
+ * again asks: never two questions at once, and none but while it is connected.
  *
  * All of it is in three things: `owner`, `access` and `following`.
  *
@@ -47,7 +77,8 @@ interface Following {
  * | stopped            | known   | any       | none                 |
  *
  * `refused` is from a `401` until the next first message, whoever follows
- * meanwhile: somebody else may have signed in by now.
+ * meanwhile: somebody else may have signed in by now. The question whose the
+ * page is belongs to one `following`, and ends with it.
  *
  * @param connection - How the page reaches the cockpit.
  * @param events - See {@link OwnedPageEvents}.
@@ -67,14 +98,19 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
     for (const cut of [...pauses]) cut();
   };
 
-  const stops = (): void => {
-    following?.stream.stop();
+  /** Nobody follows any more: nothing waits, and what is still on its way tells nothing. */
+  const stops = (now: Following): void => {
     following = undefined;
+    now.stream.stop();
+    now.stopWatching();
+    clearTimeout(now.wait);
+    now.question?.over();
+    now.question = undefined;
   };
 
   const ends = (): void => {
     close('ended');
-    stops();
+    if (following !== undefined) stops(following);
     events.report(anotherUser());
   };
 
@@ -93,9 +129,85 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
     owner = { mark };
     access = 'open';
     now.isConnected = true;
+    now.connections += 1;
     give();
-    // A follower may have stopped the last, itself, within that message.
+    // A follower may have stopped the last, itself, within that message; so may one that is told it is connected.
     if (following === now) events.connected();
+    if (following === now) asksIfDue(now);
+  };
+
+  const wentDown = (now: Following): void => {
+    now.isConnected = false;
+    clearTimeout(now.wait);
+  };
+
+  const looked = (now: Following): void => {
+    now.isDue = true;
+    asksIfDue(now);
+  };
+
+  /** While the page is down, or a question is on its way, one that is due waits for the end of it. */
+  const asksIfDue = (now: Following): void => {
+    if (now.isDue && now.isConnected && now.question === undefined) asks(now);
+  };
+
+  const asks = (now: Following): void => {
+    clearTimeout(now.wait);
+    now.isDue = false;
+    const aborts = new AbortController();
+    // A question that hangs would hold back every other.
+    const bound = setTimeout(() => answered(now, question, { is: 'untold' }), ANSWERED_WITHIN_MS);
+    const question: Question = {
+      connection: now.connections,
+      over() {
+        clearTimeout(bound);
+        aborts.abort();
+      },
+    };
+    now.question = question;
+    connection
+      .ask(path, aborts.signal)
+      .then(whoseOf, (): Whose => ({ is: 'untold' }))
+      .then((whose) => answered(now, question, whose));
+  };
+
+  const answered = (now: Following, question: Question, whose: Whose): void => {
+    // Given up, or of before the last follower stopped.
+    if (now.question !== question) return;
+    question.over();
+    now.question = undefined;
+    if (whose.is !== 'untold') now.waits = 0;
+    if (isAnothers(whose)) {
+      ends();
+      return;
+    }
+    // The stream tells what is so of a page that is down.
+    if (!now.isConnected) return;
+    const isOfThisConnection = question.connection === now.connections;
+    if (whose.is === 'nobody') {
+      if (isOfThisConnection) {
+        refuses(now, whose.error);
+        return;
+      }
+      // It was so before this connection, which somebody was let in by: asked anew.
+      now.isDue = true;
+    }
+    if (now.isDue) asks(now);
+    else if (whose.is === 'untold' && isOfThisConnection && isShown()) waits(now);
+  };
+
+  const waits = (now: Following): void => {
+    const ms = Math.min(FIRST_WAIT_MS * 2 ** now.waits, LONGEST_WAIT_MS);
+    now.waits += 1;
+    now.wait = setTimeout(() => asks(now), ms);
+  };
+
+  /** Nobody is signed in, though the socket is open: the page is as after a socket refused. */
+  const refuses = (now: Following, error: CockpitError): void => {
+    close('refused');
+    wentDown(now);
+    now.stream.reconnectLater();
+    events.report(error);
   };
 
   /** Why a socket did not open: its answer may say that the page's user is gone. */
@@ -122,6 +234,11 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
     if (access === 'ended') return () => {};
     const now: Following = {
       isConnected: false,
+      connections: 0,
+      isDue: false,
+      question: undefined,
+      wait: undefined,
+      waits: 0,
       stream: followStream(
         { ...connection, explainFailedSocket },
         path,
@@ -132,16 +249,21 @@ export function createOwnedPage(connection: Connection, events: OwnedPageEvents)
             if (message.type === 'channel') takesFirst(now, markOf(message.viewer), give);
             else give();
           },
-          dropped: () => {
-            now.isConnected = false;
-          },
+          dropped: () => wentDown(now),
         },
         events.report,
       ),
+      stopWatching: watchLooks({
+        looked: () => looked(now),
+        left: () => {
+          now.isDue = false;
+          clearTimeout(now.wait);
+        },
+      }),
     };
     following = now;
     return () => {
-      if (following === now) stops();
+      if (following === now) stops(now);
     };
   };
 

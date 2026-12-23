@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { createHostedCockpit, type HostedCockpit } from '../../src/hosted/index.ts';
 import { QUEST } from './channel-client.ts';
 import { HttpAgent } from './http-agent.ts';
@@ -10,13 +11,19 @@ import { servePage } from './served-page.ts';
 export interface HostedSite {
   readonly origin: string;
   readonly cockpit: HostedCockpit<typeof QUEST>;
-  /** An agent of the one user's, at a key. */
-  agent(key: string): HttpAgent;
+  /** An agent of a user's, at a key: of Ann's, unless another is named. */
+  agent(key: string, user?: SiteUser): HttpAgent;
+  /** Cuts the sockets of every page open, as a network that drops. */
+  cutPages(): void;
   close(): Promise<void>;
 }
 
-const TOKEN = 'token-of-ann';
-const SESSION = 'session=of-ann';
+/** Who may sign in. */
+const USERS = ['ann', 'bob'] as const;
+export type SiteUser = (typeof USERS)[number];
+
+const tokenOf = (user: SiteUser): string => `token-of-${user}`;
+const sessionOf = (user: SiteUser): string => `session=of-${user}`;
 
 /** The page's client knows a message by its name and kind: the rest of a declaration is the server's. */
 const KINDS = Object.fromEntries(Object.entries(QUEST).map(([name, { kind }]) => [name, { kind }]));
@@ -56,14 +63,15 @@ const PAGE = `<!doctype html>
 
 /**
  * Starts an app's server on a free loopback port: its page at `/`, a route
- * that signs its one user in with a cookie no script reads, and both sides
- * of a hosted cockpit.
+ * that signs a user in with a cookie no script reads (`/sign-in`, Ann;
+ * `/sign-in?as=bob`), and both sides of a hosted cockpit.
  */
 export async function startHostedSite(): Promise<HostedSite> {
   const server = createServer((request, response) => {
     const url = request.url ?? '/';
-    if (url === '/sign-in') {
-      const cookie = `${SESSION}; HttpOnly; SameSite=Strict; Path=/`;
+    if (url.startsWith('/sign-in')) {
+      const user = USERS.find((name) => url.endsWith(`?as=${name}`)) ?? 'ann';
+      const cookie = `${sessionOf(user)}; HttpOnly; SameSite=Strict; Path=/`;
       response.writeHead(303, { location: '/', 'set-cookie': cookie }).end();
     } else if (url.startsWith('/cockpit/')) {
       request.url = url.slice('/cockpit'.length);
@@ -73,7 +81,10 @@ export async function startHostedSite(): Promise<HostedSite> {
       cockpit.handleAgent(request, response);
     } else void servePage(request, response, PAGE);
   });
+  const sockets = new Set<Duplex>();
   server.on('upgrade', (request, socket, head) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
     request.url = request.url?.slice('/cockpit'.length);
     cockpit.upgrade(request, socket, head);
   });
@@ -84,14 +95,17 @@ export async function startHostedSite(): Promise<HostedSite> {
   const cockpit = createHostedCockpit({
     name: 'quest',
     channel: QUEST,
-    authenticate: (token) => (token === TOKEN ? 'ann' : undefined),
-    browserUser: ({ headers }) => (headers.cookie === SESSION ? 'ann' : undefined),
+    authenticate: (token) => USERS.find((user) => token === tokenOf(user)),
+    browserUser: ({ headers }) => USERS.find((user) => headers.cookie === sessionOf(user)),
     origins: [origin],
   });
   return {
     origin,
     cockpit,
-    agent: (key) => new HttpAgent(port, `/agent/${key}`, TOKEN),
+    agent: (key, user = 'ann') => new HttpAgent(port, `/agent/${key}`, tokenOf(user)),
+    cutPages() {
+      for (const socket of sockets) socket.destroy();
+    },
     async close() {
       await cockpit.close();
       server.closeAllConnections();

@@ -50,6 +50,11 @@ export const GENERATED_TESTS = {
     variables: 'HOSTED_LOOP',
     freshSeeds: 8,
   },
+  hostedPages: {
+    file: 'test/unit/client-hosted-interleavings.test.ts',
+    variables: 'HOSTED_PAGES',
+    freshSeeds: 8,
+  },
 } as const satisfies Record<string, GeneratedTest>;
 
 /** What one run of a generated test tries. */

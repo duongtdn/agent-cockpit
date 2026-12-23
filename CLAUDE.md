@@ -131,12 +131,13 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   `pnpm test:e2e` (both after a build).
 - `pnpm test:interleavings` (`ci/fresh-seeds.ts`) — the generated tests (the
   interleavings of a session, the seam between history and the live stream,
-  the interleavings of the channel's assignment loop, and those of a hosted
-  cockpit) on fresh random seeds, 24, 4, 8 and 8 of them, 4000 sequences
-  each: about two minutes.
+  the interleavings of the channel's assignment loop, those of a hosted
+  cockpit, and those of its pages' client) on fresh random seeds, 24, 4, 8, 8
+  and 8 of them, 4000 sequences each: about three minutes.
   Required, and green, when code of a session's lifecycle, of its activity,
-  of the channel's runtime (`src/channel-server/`) or of the hosted entry
-  (`src/hosted/`) changes; never a gate.
+  of the channel's runtime (`src/channel-server/`), of the hosted entry
+  (`src/hosted/`) or of whose a hosted page is (`src/client/owned-page.ts` and
+  what it stands on) changes; never a gate.
   It prints every failing seed with the command that replays it, and keeps
   what came of each seed in
   `test-results/fresh-seeds.json`. The gates run the same tests on one fixed
@@ -948,7 +949,10 @@ whose assertion is made at its owning level is not written.
   can happen to a hosted cockpit (a request of any user's, a lookup of a
   token or of a browser, a ping, a page that opens, leaves or answers, a
   revocation, a body or a check that takes its time) joins
-  the hosted one (`test/unit/hosted-interleavings.test.ts`); what
+  the hosted one (`test/unit/hosted-interleavings.test.ts`); what can happen to
+  the client of a hosted page (who signs in to its browser, a tab shown, hidden,
+  focused or cut, a follower that comes or goes) joins its own
+  (`test/unit/client-hosted-interleavings.test.ts`); what
   the loop does to a session (a waiting call of its own or a task's, an
   assign, a cancel, the grace and the silence limit, a follower that calls
   the cockpit from its handler) joins the sessions' list, and a call of a
