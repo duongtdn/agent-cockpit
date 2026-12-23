@@ -17,6 +17,7 @@ import {
   SITE_HOST,
 } from '../support/hosted-pages.ts';
 import { ANN, BOB, hostedUser, pendingOf } from '../support/hosted-users.ts';
+import { fullPages } from '../support/hosted-weights.ts';
 import {
   type HostedWorld,
   hostedWorld,
@@ -35,7 +36,7 @@ import {
 
 useHostedWorlds();
 
-const AGENTS_LIMITS = { callBytes: 2 * PAGES.bodyBytes, callsPerUser: 3 };
+const AGENTS_LIMITS = { callBytes: 8 * PAGES.bodyBytes, callsPerUser: 3 };
 
 const worldOf = (origins: readonly string[] = [SITE, OTHER_SITE]) =>
   hostedWorld({ limits: AGENTS_LIMITS, origins });
@@ -292,6 +293,18 @@ const HANDSHAKE_STOPS = {
       }),
     answer: nothing(503),
   },
+  '32 sockets': {
+    before: (world) => {
+      for (let page = 0; page < PAGES.sockets; page += 1) world.opens(ANN);
+      return settle();
+    },
+    answer: refused(403, { code: 'refused', cause: 'limit' }),
+  },
+  '64 MiB waiting': {
+    before: async (world) =>
+      await fullPages(world, await hostedUser(world, ANN), PAGES.waitingInAll + 1),
+    answer: refused(403, { code: 'refused', cause: 'limit' }),
+  },
   path: { given: { path: '/nope' }, answer: nothing(404) },
   'no key': { given: { headers: { 'sec-websocket-key': undefined } }, answer: BY_WS },
 } satisfies Record<string, HandshakeStop>;
@@ -303,6 +316,8 @@ const HANDSHAKE_ROWS: readonly (readonly [first: HandshakeStopName, then?: Hands
   ['Origin'],
   ['nobody'],
   ['a lookup that fails'],
+  ['32 sockets'],
+  ['64 MiB waiting'],
   ['path'],
   ['no key'],
   ['closed', 'Host'],
@@ -310,6 +325,8 @@ const HANDSHAKE_ROWS: readonly (readonly [first: HandshakeStopName, then?: Hands
   ['Origin', 'nobody'],
   ['nobody', 'path'],
   ['a lookup that fails', 'path'],
+  ['32 sockets', 'path'],
+  ['32 sockets', 'no key'],
   ['path', 'no key'],
 ];
 
@@ -323,6 +340,7 @@ describe('a handshake of a page', () => {
         ...(then ? [HANDSHAKE_STOPS[then]] : []),
       ];
       for (const { before } of stops) await before?.(world);
+      const lookups = world.browserAsked.length;
 
       const handshake = world.handshake(ANN, {
         ...Object.assign({}, ...stops.map(({ given }) => given ?? {})),
@@ -335,7 +353,7 @@ describe('a handshake of a page', () => {
       else expect(answeredBy(handshake.answer)).toEqual(answer);
       expect(handshake.over).toBe(true);
       const asks = first === 'closed' || first === 'Host' || first === 'Origin' ? 0 : 1;
-      expect(world.browserAsked).toHaveLength(asks);
+      expect(world.browserAsked).toHaveLength(lookups + asks);
     },
   );
 });

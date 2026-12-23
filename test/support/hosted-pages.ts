@@ -78,8 +78,10 @@ export interface HostedPage {
   readonly refused: HandshakeAnswer | undefined;
   /** Whether it reads what it is sent. */
   reads(reads: boolean): void;
-  /** Whether it answers a ping. */
-  pongs(pongs: boolean): void;
+  /** Reads the first of what waits for it, and no more. */
+  readsOne(): void;
+  /** Whether it answers a ping, or how long after it came. */
+  pongs(pongs: boolean | number): void;
   /** How many pings it was sent. */
   readonly pinged: number;
   /** Goes: with the closing of its socket, or by a reset of its connection. */
@@ -351,7 +353,7 @@ export function madePages(
         headers: { ...cookieHeader(user, cookie), 'x-marked': secrets.header(), ...others },
       });
       const messages: ChannelServerMessage[] = [];
-      let pongs = true;
+      let pongs: boolean | number = true;
       let pinged = 0;
       let closed: number | undefined;
       let closedAt: number | undefined;
@@ -363,7 +365,8 @@ export function madePages(
       });
       socket.on('ping', (data: Buffer) => {
         pinged += 1;
-        if (pongs) socket.pong(data);
+        if (pongs === true) socket.pong(data);
+        else if (pongs !== false) setTimeout(() => socket.pong(data), pongs);
       });
       socket.on('message', (data: Buffer) => {
         const message = messageOf(data.toString('utf8'));
@@ -401,6 +404,7 @@ export function madePages(
           return pinged;
         },
         reads: (reads) => app.takes(reads),
+        readsOne: () => app.takesOne(),
         pongs(now) {
           pongs = now;
         },

@@ -25,6 +25,11 @@ export class WireEnd extends Duplex {
   #resets = false;
   #failing: { readonly at: 'cork' | 'write'; readonly cause: unknown } | undefined;
 
+  constructor() {
+    // As a real socket's: a text waits as it was given, and is counted by its characters.
+    super({ decodeStrings: false });
+  }
+
   /** Two ends of one connection. */
   static pair(): readonly [WireEnd, WireEnd] {
     const ends = [new WireEnd(), new WireEnd()] as const;
@@ -42,6 +47,11 @@ export class WireEnd extends Duplex {
     this.#takes = takes;
     this.#stopsAfterHead = false;
     if (takes) for (const send of this.#held.splice(0)) send();
+  }
+
+  /** Takes the first of what waits, and holds the rest. */
+  takesOne(): void {
+    this.#held.shift()?.();
   }
 
   /** Has this end take the head of an HTTP answer, and hold all that follows it. */
@@ -77,7 +87,8 @@ export class WireEnd extends Duplex {
 
   override _read(): void {}
 
-  override _write(chunk: Buffer, _encoding: BufferEncoding, done: () => void): void {
+  override _write(given: Buffer | string, encoding: BufferEncoding, done: () => void): void {
+    const chunk = typeof given === 'string' ? Buffer.from(given, encoding) : given;
     const send = (): void => {
       process.nextTick(() => (this.#peer as WireEnd).#arrives(chunk));
       done();

@@ -42,8 +42,8 @@ export interface BrowserRequestsOptions {
   readonly origins: readonly string[];
   /** The channel's runtime, asked by the page's user. */
   readonly runtime: Pick<ChannelServer, 'respond' | 'cancel'>;
-  /** Opens a page's socket. */
-  readonly sockets: Pick<PageSockets, 'open'>;
+  /** The pages' sockets: whether a user may open one more, and what opens it. */
+  readonly sockets: Pick<PageSockets, 'isFull' | 'open'>;
   /** Told what failed, and where. */
   readonly reportFailure: (where: FailureSite, cause: unknown) => void;
 }
@@ -156,6 +156,16 @@ export class BrowserRequests {
     for (const served of this.#served.get(user) ?? []) served.revoked = true;
   }
 
+  /**
+   * Asks the app whose a page is, by its handshake: a lookup as any other,
+   * which a revocation meanwhile is known to.
+   *
+   * @param request - The handshake's request.
+   */
+  userOf(request: IncomingMessage): Promise<Judged> {
+    return this.#lookup.ask(() => this.#options.browserUser(request));
+  }
+
   /** Refuses what comes, and ends every lookup under way. A body that is arriving is left to come. */
   close(): void {
     this.#closed = true;
@@ -184,7 +194,12 @@ export class BrowserRequests {
     const route = this.#routes.get(pathOf(request));
     if (route === undefined) return { status: 404 };
     if (request.method !== route.method) return { status: 405, headers: { allow: route.method } };
-    if (route.serve === undefined) return UPGRADE_REQUIRED;
+    if (route.serve === undefined) {
+      // A page asks so why its socket did not open.
+      return this.#options.sockets.isFull(served.user)
+        ? errorAnswer(tooManyPages())
+        : UPGRADE_REQUIRED;
+    }
     return await this.#answerToBody(request, served, route.serve);
   }
 
@@ -251,6 +266,10 @@ export class BrowserRequests {
   /** Opens an admitted handshake's socket. It throws nothing. */
   #open(user: string, upgrade: Upgrade, handshake: Handshake): void {
     if (handshake.gone) return;
+    if (this.#options.sockets.isFull(user)) {
+      handshake.refuse(errorAnswer(tooManyPages()));
+      return;
+    }
     if (pathOf(upgrade.request) !== FOLLOW_CHANNEL_PATH) {
       handshake.refuse({ status: 404 });
       return;
@@ -330,6 +349,14 @@ function tooManyRequests(): CockpitError<'refused'> {
   return new CockpitError(
     'refused',
     'Too many requests of this user are being served: wait for one to end, then ask again.',
+    { cause: 'limit' },
+  );
+}
+
+function tooManyPages(): CockpitError<'refused'> {
+  return new CockpitError(
+    'refused',
+    'Too many pages of this user are open, or too much waits for them to read: close one, then try again.',
     { cause: 'limit' },
   );
 }

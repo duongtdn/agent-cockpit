@@ -423,9 +423,14 @@ whose it is after.
   what it said before: the page asks again.
 - **No CORS header is ever sent**, so that a page of another origin reads no
   answer, and no answer may be cached.
+- **An open page is asked about again** every 40 seconds: `browserUser`, with the
+  cookie its handshake came with, and its browser, by a ping. One that is no
+  longer its user's is closed, so a session the app ended stops being shown
+  within 40 seconds.
 - **What one user may have at once**: 32 requests being served, each with a body
-  of 1 MiB at most, whole within 30 seconds. A page is asked for no message on
-  its WebSocket: one over 1 KiB closes it.
+  of 1 MiB at most, whole within 30 seconds; 32 open pages; and, waiting for
+  pages that do not read, 4 MiB for each beyond its first message and 64 MiB
+  over all. A page sends nothing on its WebSocket: any message closes it.
 - **A connection reset at any point ends itself alone**, never the process.
 - **Left to the app**: the session cookie, `HttpOnly`, `Secure`, `SameSite=Lax`
   or `Strict`, best with the `__Host-` prefix, so that a sibling subdomain

@@ -95,6 +95,23 @@ export function watchConsole(): (readonly unknown[])[] {
   return lines;
 }
 
+/**
+ * A text without the blocks of one character a test fills it with to reach a
+ * size, which no mark holds: several MiB of them would take seconds to search.
+ */
+function withoutFilling(text: string): string {
+  if (text.length < LONG_TEXT) return text;
+  const kept: string[] = [];
+  for (let at = 0; at < text.length; at += BLOCK) {
+    const block = text.slice(at, at + BLOCK);
+    if (block !== block.charAt(0).repeat(block.length)) kept.push(block);
+  }
+  return kept.join('');
+}
+
+const LONG_TEXT = 64 * 1024;
+const BLOCK = 4096;
+
 /** Makes the marks of a run. */
 export function createSecrets(): Secrets {
   const marks: [Kind, string][] = [];
@@ -135,14 +152,16 @@ export function createSecrets(): Secrets {
         if (alike === undefined) byBeginning.set(beginning, [[kind, form]]);
         else alike.push([kind, form]);
       }
-      for (const [place, text] of textsOf(shown)) {
+      for (const [place, long] of textsOf(shown)) {
+        const text = withoutFilling(long);
         for (let at = 0; at + begins <= text.length; at += 1) {
           for (const [kind, form] of byBeginning.get(text.slice(at, at + begins)) ?? []) {
             if (text.startsWith(form, at)) found.add(`${kind} in ${place}`);
           }
         }
       }
-      for (const { place, text } of shown.pages ?? []) {
+      for (const { place, text: long } of shown.pages ?? []) {
+        const text = withoutFilling(long);
         for (const [kind, form] of forms) if (text.includes(form)) found.add(`${kind} in ${place}`);
       }
       return [...found];

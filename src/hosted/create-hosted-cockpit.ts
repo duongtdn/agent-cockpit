@@ -241,9 +241,10 @@ export function createHostedCockpit<const C extends ChannelShape>(
   });
   const sockets = new PageSockets({
     viewOf: (user) => views.viewOf(user),
-    reportFailure: (cause) => failures.report('handler', cause),
+    userOf: (request) => browser.userOf(request),
+    reportFailure: (where, cause) => failures.report(where, cause),
   });
-  const browser = new BrowserRequests({
+  const browser: BrowserRequests = new BrowserRequests({
     browserUser: checked.browserUser,
     origins: checked.origins,
     runtime,

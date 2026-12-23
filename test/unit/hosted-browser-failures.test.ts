@@ -12,6 +12,7 @@ import { HANDSHAKE, handshakeText } from '../support/handshake-text.ts';
 import { type HostedPage, pass, SITE, SITE_HOST } from '../support/hosted-pages.ts';
 import {
   ANN,
+  BOB,
   type HeldLookup,
   held,
   hostedUser,
@@ -26,6 +27,7 @@ import {
   HOSTED,
   type HostedWorld,
   hostedWorld,
+  PAGES,
   settle,
   useHostedWorlds,
 } from '../support/hosted-world.ts';
@@ -115,6 +117,14 @@ describe('a handshake whose browser resets its connection', () => {
       before: (world) => world.signs(world.cookieOf(ANN), failing(thrown)),
       told: [['browserUser', thrown]],
     },
+    {
+      when: 'as it is refused over the bound of sockets',
+      before: async (world) => {
+        for (let page = 0; page < PAGES.sockets; page += 1) world.opens(ANN);
+        await settle();
+      },
+      next: 403,
+    },
     { when: 'as it is refused for its path', path: '/nope' },
     { when: 'as ws refuses it, with no key', headers: { 'sec-websocket-key': undefined } },
     {
@@ -147,6 +157,13 @@ describe('a handshake whose browser resets its connection', () => {
   });
 });
 
+/** Opens so many pages of Ann's. */
+async function pagesOpen(world: HostedWorld, count: number): Promise<void> {
+  const pages = Array.from({ length: count }, () => world.opens(ANN));
+  await settle();
+  expect(pages.filter(({ open }) => open)).toHaveLength(count);
+}
+
 describe('a handshake that ws refuses', () => {
   it.each([
     ['no key', { headers: { 'sec-websocket-key': undefined } }, 400],
@@ -154,9 +171,10 @@ describe('a handshake that ws refuses', () => {
     ['a list of subprotocols that is none', { headers: { 'sec-websocket-protocol': ',,' } }, 400],
     ['a method that is not GET', { method: 'POST' }, 405],
   ])(
-    'is answered by ws, its connection ended, nothing left of it: %s',
+    'is answered by ws, its connection ended, and takes no place: %s',
     async (_name, given, status) => {
       const world = hostedWorld();
+      await pagesOpen(world, PAGES.sockets - 1);
       const timers = vi.getTimerCount();
 
       const handshake = world.handshake(ANN, given);
@@ -308,6 +326,38 @@ describe('a handshake that fails', () => {
 
       const next = await world.page(ANN);
       expect(next.first.presence).toHaveLength(1);
+    },
+  );
+});
+
+describe('what cannot be sent to one open page', () => {
+  const broken = new Error('The connection broke.');
+
+  it.each(['a record', 'a ping'] as const)(
+    'ends that page alone, the app told once; all else is told every page and the app, in order: %s',
+    async (what) => {
+      const world = hostedWorld();
+      const [ann, bob] = [await hostedUser(world, ANN), await hostedUser(world, BOB)];
+      const page = await world.page(ANN);
+      const [beside, other] = [await world.page(ANN), await world.page(BOB)];
+      const from = world.told.length;
+      page.failsNext(broken);
+
+      if (what === 'a record') await ann.says('The first.');
+      else await pass(PAGES.beatMs);
+      await bob.says('Hello.');
+      await ann.says('The next.');
+
+      expect([page.open, page.closed, page.live]).toEqual([false, 1011, []]);
+      expect(errorsOf(world)).toEqual([['handler', broken]]);
+      const told = world.told.slice(from);
+      expect(told.filter(({ line }) => line.startsWith('notice'))).toHaveLength(
+        what === 'a record' ? 3 : 2,
+      );
+      expect(beside.live).toEqual(messagesFor(told, ANN));
+      expect(other.live).toEqual(messagesFor(told, BOB));
+      expect(consoleSaid()).toEqual([]);
+      expect((await world.page(ANN)).open).toBe(true);
     },
   );
 });
