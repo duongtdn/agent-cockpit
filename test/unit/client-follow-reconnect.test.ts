@@ -111,6 +111,23 @@ describe('sessions.follow, across drops', () => {
     expect(Math.max(...waits)).toBe(LONGEST_DELAY_MS);
   });
 
+  it('waits twice as long each time after a socket that opened and was closed before it said anything', async () => {
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < 7; attempt += 1) {
+      const before = FakeWebSocket.created.length;
+      FakeWebSocket.last().accept();
+      FakeWebSocket.last().closeWith(1011);
+      let waited = 0;
+      while (FakeWebSocket.created.length === before) {
+        await vi.advanceTimersByTimeAsync(100);
+        waited += 100;
+      }
+      waits.push(waited);
+    }
+
+    expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 10_000, 10_000]);
+  });
+
   it('waits the first delay again once a list has arrived', async () => {
     await refuseHandshake();
     await socketsAfter(FIRST_DELAY_MS);

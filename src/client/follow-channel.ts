@@ -24,6 +24,7 @@ import {
 import { callEach } from './app-handlers.js';
 import type { Connection } from './connection.js';
 import { followStream, typedMessageOf } from './follow-stream.js';
+import type { ServerClock } from './server-clock.js';
 
 /**
  * The client's channel: the members of the server's that a page has, over
@@ -109,11 +110,13 @@ interface Standing {
  * @param channel - The app's declaration, which names are checked against;
  * none when the client was given none.
  * @param report - Told why the stream's connection could not be made.
+ * @param clock - The server's clock: told the time of each first message received.
  */
 export function createChannelFollowing(
   connection: Connection,
   channel: ChannelShape | undefined,
   report: (error: CockpitError) => void,
+  clock: ServerClock,
 ): ChannelFollowing {
   const subscribers = new Set<Subscriber>();
   let stopStream: (() => void) | undefined;
@@ -135,10 +138,10 @@ export function createChannelFollowing(
     stopStream ??= followStream(
       connection,
       FOLLOW_CHANNEL_PATH,
-      { read: channelMessageOf, deliver: receive },
+      { read: (data) => channelMessageOf(data, clock), deliver: receive },
       report,
     );
-    if (standing !== undefined) take(subscriber, firstMessageOf(standing));
+    if (standing !== undefined) take(subscriber, firstMessageOf(standing, clock.now()));
     return () => {
       if (!subscribers.delete(subscriber) || subscribers.size > 0) return;
       stopStream?.();
@@ -211,13 +214,13 @@ function take(subscriber: Subscriber, message: ChannelServerMessage): void {
 }
 
 /** Where the channel stands, as the first message a subscriber that joins now would have been sent. */
-function firstMessageOf(standing: Standing): ChannelMessage {
+function firstMessageOf(standing: Standing, now: Date): ChannelMessage {
   return {
     type: 'channel',
     pending: [...standing.pending.values()],
     settled: [],
     epoch: standing.epoch,
-    at: new Date().toISOString(),
+    at: now.toISOString(),
     assignments: [...standing.assignments.values()],
     assignmentsSettled: [],
     presence: [...standing.presence.values()],
@@ -421,12 +424,12 @@ function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void 
 }
 
 /** A message of the channel's socket; `undefined` for anything else, which is skipped. */
-function channelMessageOf(data: unknown): ChannelServerMessage | undefined {
+function channelMessageOf(data: unknown, clock: ServerClock): ChannelServerMessage | undefined {
   const message = typedMessageOf(data);
   switch (message?.type) {
     case 'channel':
       return Array.isArray(message.pending) && Array.isArray(message.settled)
-        ? firstMessageRead(message)
+        ? firstMessageRead(message, clock)
         : undefined;
     case 'channel-call':
       return typeof message.call === 'object' && message.call !== null
@@ -449,13 +452,17 @@ function channelMessageOf(data: unknown): ChannelServerMessage | undefined {
   }
 }
 
-/** The first message with the assignment loop's part read as empty where it carries none. */
-function firstMessageRead(message: Record<string, unknown>): ChannelMessage {
+/**
+ * The first message, its time heard, the assignment loop's part read as
+ * empty where it carries none.
+ */
+function firstMessageRead(message: Record<string, unknown>, clock: ServerClock): ChannelMessage {
+  if (typeof message.at === 'string') clock.heard(message.at);
   const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   return {
     ...(message as unknown as ChannelMessage),
     epoch: typeof message.epoch === 'string' ? message.epoch : '',
-    at: typeof message.at === 'string' ? message.at : new Date().toISOString(),
+    at: typeof message.at === 'string' ? message.at : clock.now().toISOString(),
     assignments: listOf(message.assignments) as ChannelAssignment[],
     assignmentsSettled: listOf(message.assignmentsSettled) as ChannelAssignment[],
     presence: listOf(message.presence) as ChannelPresence[],

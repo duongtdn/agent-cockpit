@@ -32,6 +32,9 @@ may break.
   lineLimit, grace, silenceLimit } })`. New path: `POST /channel/cancel`.
   Assignments are kept in memory: a restart of the app's server keeps
   none.
+- `CockpitClient.serverTime()`: the time by the server's clock, as the
+  channel's stream last told it. A page measures a presence's `silentSince`
+  against it, whatever its own clock says.
 - `examples/study-desk`: assignments in an app, handed through its own
   routes, followed and cancelled on its page; and the guide's section
   [Assignments](docs/guide.md#assignments).
@@ -60,6 +63,8 @@ may break.
   `channel-presence` messages. A client of an earlier version ignores
   them.
 
+- The message of the client's `unreachable` for a request the server asked
+  for again both times says so, and no longer names a renewal of the token.
 - `Cockpit` and `CockpitClient` are type aliases, no longer interfaces. An
   interface may extend them and a helper may be generic over their
   declaration as before; members can no longer be added to them by

@@ -157,13 +157,13 @@ describe('run', () => {
     expect(server.requests.map((request) => request.token)).toEqual([token, renewed]);
   });
 
-  it('rejects with unreachable, naming the renewal, when the server asks twice: the run made no more', async () => {
+  it('rejects with unreachable when the server asks twice: the run made no more', async () => {
     server.answer('/run', MAKE_AGAIN);
 
     const error = await rejection(createCockpitClient({ baseUrl: server.baseUrl }).run('x', {}));
 
     expect(error.code).toBe('unreachable');
-    expect(error.message).toMatch(/renewal of its token/);
+    expect(error.message).toMatch(/the server asked for it again both times/);
     expect(server.requests).toHaveLength(2);
   });
 

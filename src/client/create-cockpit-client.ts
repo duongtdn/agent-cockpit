@@ -42,6 +42,7 @@ import { type ClientActivity, createClientActivity } from './follow-activity.js'
 import { createAsksFollowing } from './follow-asks.js';
 import { createChannelFollowing } from './follow-channel.js';
 import { followSessions } from './follow-sessions.js';
+import { createServerClock } from './server-clock.js';
 import { takeTokenFromLink } from './token.js';
 
 /** What `createCockpitClient` takes; generic over the app's channel declaration. */
@@ -283,6 +284,16 @@ export interface CockpitClientCore {
    * @returns A function that removes the handler.
    */
   on(event: 'error', handler: (error: CockpitError) => void): () => void;
+  /**
+   * Gives the time by the server's clock, which every time of the channel's
+   * records is by: what an agent's silence is measured against
+   * (`silentSince`), whatever the page's own clock says. It is what the
+   * channel's stream told at its last connection, carried on by the page's
+   * clock; the page's own time until one of `channel`'s streams connected.
+   *
+   * @returns The time: another `Date` at each call.
+   */
+  serverTime(): Date;
 }
 
 /**
@@ -335,8 +346,9 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
   const connection = createConnection(baseUrl, takeTokenFromLink());
   const errorHandlers = new Set<(error: CockpitError) => void>();
   const report = (error: CockpitError): void => callEach(errorHandlers, error);
+  const clock = createServerClock();
   const asks = createAsksFollowing(connection, report);
-  const channelFollowing = createChannelFollowing(connection, channel, report);
+  const channelFollowing = createChannelFollowing(connection, channel, report, clock);
   const activity = createClientActivity(connection, report);
   const postKey = (path: string, key: string): Promise<unknown> => {
     const body: KeyRequest = { key };
@@ -386,5 +398,6 @@ export function createCockpitClient<C extends ChannelShape | undefined = Channel
         errorHandlers.delete(subscription);
       };
     },
+    serverTime: clock.now,
   };
 }

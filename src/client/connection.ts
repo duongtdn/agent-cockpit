@@ -127,7 +127,7 @@ export function createConnection(baseUrl: unknown, token: TokenKeeper): Connecti
     const second = await attempt(path, init);
     if ('json' in second) return second.json;
     throw unreachable(
-      `The cockpit at ${mount} served ${path} neither time it was made: a renewal of its token overlapped both.`,
+      `The cockpit at ${mount} served ${path} neither time it was made: the server asked for it again both times.`,
     );
   };
 
