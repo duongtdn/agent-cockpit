@@ -429,21 +429,26 @@ describe('a page part way through a large message', () => {
     expect([page.pinged, page.pongedAt !== undefined, page.messages]).toEqual([1, true, []]);
   });
 
-  it('is told, its user revoked, the rest and what that settled, then closed', async () => {
-    const { world, ann, page, timers, from } = await partWay();
+  it('is told, its user revoked, the rest and what that settled, nothing later, then closed', async () => {
+    const { world, ann, page, from } = await partWay();
     await ann.says('Before.');
 
     expect(await world.cockpit.revoke(ANN)).toEqual({ action: 'revoked' });
     expect(page.closed).toBeUndefined();
     const told = toldSince(world, from);
     expect(told.map(({ type }) => type)).toContain('channel-settled');
+    const again = await hostedUser(world, ANN);
+    await again.says('Anew.');
+    expect(toldSince(world, from).length).toBeGreaterThan(told.length);
     await pass(PAGES.closeMs - 1);
+    const waiting = vi.getTimerCount();
     page.reads(true);
     await settle();
 
     expect(page.live).toEqual(told);
     expect([page.open, page.closed]).toEqual([false, 1008]);
-    expect(vi.getTimerCount()).toBeLessThan(timers);
+    // Its beat, and the 30 seconds it was given.
+    expect(vi.getTimerCount()).toBe(waiting - 2);
   });
 
   it('is told nothing more once its user was revoked, and keeps its place, 30 seconds at most, reading still', async () => {
