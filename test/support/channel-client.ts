@@ -129,9 +129,13 @@ const served = new Set<{ readonly http: Server; readonly server: ChannelServer }
  * Creates the runtime with {@link HOUSE}, the stub `authenticate`, a stub
  * clock, a sink recorder and {@link PROGRESS_INTERVAL_MS}, and serves it on
  * `127.0.0.1`. Options override any of these.
+ *
+ * @param overrides - The runtime's options.
+ * @param requestsAConnection - How many requests a connection serves; any number by default.
  */
 export async function serveChannel(
   overrides: Partial<ChannelServerOptions> = {},
+  requestsAConnection = 0,
 ): Promise<ServedChannel> {
   const told: Told[] = [];
   const failures: unknown[] = [];
@@ -157,6 +161,7 @@ export async function serveChannel(
     });
     server.handle(incoming, response);
   });
+  http.maxRequestsPerSocket = requestsAConnection;
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
   served.add({ http, server });
   const { port } = http.address() as AddressInfo;

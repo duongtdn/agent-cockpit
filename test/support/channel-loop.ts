@@ -73,7 +73,9 @@ export interface ServedLoop extends ServedChannel {
 
 /**
  * Fakes `setTimeout` and `clearTimeout`, the two the grace and the silence
- * limit run on, and nothing `fetch`, the HTTP server or `eventually` need.
+ * limit run on, and nothing the HTTP server or `eventually` need. `fetch`
+ * needs one on some versions of Node (22.23) before it uses a connection
+ * again, so {@link serveLoop} gives each request a connection of its own.
  * Called before the runtime is served; undone by `vi.useRealTimers()`.
  */
 export function fakeTimeouts(): void {
@@ -88,11 +90,8 @@ export async function serveLoop(
   overrides: Partial<ChannelServerOptions> = {},
 ): Promise<ServedLoop> {
   let now = CLOCK_START;
-  const served = await serveChannel({
-    declaration: QUEST,
-    clock: () => new Date(now),
-    ...overrides,
-  });
+  const options = { declaration: QUEST, clock: () => new Date(now), ...overrides };
+  const served = await serveChannel(options, 1);
   return {
     ...served,
     setTime(ms) {
