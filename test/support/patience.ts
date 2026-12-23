@@ -140,6 +140,11 @@ export const PATIENCE = {
    * must stay in its turn past it.
    */
   autoBackground: scaled(135_000),
+  /**
+   * The hosted cockpit's second ping of a call it holds, answered by the real
+   * agent: the cockpit asks every 40 s, which no option shortens, and a margin.
+   */
+  hostedBeat: scaled(55_000),
   /** A contract row that waits on one of the agent's own clocks above, whole (tagged `slow`). */
   slowContractTest: scaled(600_000),
   /** A real model's turn, through the live suite's cockpit. */

@@ -13,10 +13,11 @@ runs:
   using: composite
   steps:
     # node-pty ships no prebuilt binary for Linux: its install script compiles it. The agent's
-    # sandbox, which the contract rows of the confinement lines turn on, runs on bubblewrap and socat.
-    - name: Install tmux, what node-pty compiles with, and the agent's sandbox
+    # sandbox, which the contract rows of the confinement lines turn on, runs on bubblewrap and socat. The
+    # contract rows of a hosted cockpit make their site's certificate with openssl.
+    - name: Install tmux, what node-pty compiles with, the agent's sandbox and openssl
       shell: bash
-      run: sudo apt-get update && sudo apt-get install --yes tmux build-essential python3 bubblewrap socat
+      run: sudo apt-get update && sudo apt-get install --yes tmux build-essential python3 bubblewrap socat openssl
     # Ubuntu 24.04 restricts user namespaces through AppArmor twice: an unconfined process may not
     # make one (the sysctl), and its bwrap-userns-restrict profile, where loaded, lets bwrap make
     # one but denies every capability to what bwrap runs. The agent's seccomp helper, run inside

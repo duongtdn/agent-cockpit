@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -123,6 +124,27 @@ describe('an agent started as a user starts it', () => {
       await eventually(() => expect(runs()).toHaveLength(before.length + 2));
     },
   );
+
+  it('is judged by the folder it is started in, when it is given another', async () => {
+    const { agent, commands, runs } = await setUpAgent();
+    const other = join(agent.root, 'other');
+    mkdirSync(other);
+    const servers = join(other, '.mcp.json');
+    writeFileSync(servers, '{"mcpServers":{"other":{"type":"http","url":"https://example.com"}}}');
+    const before = runs();
+
+    for (const run of [
+      () => agent.start(commands.start, { folder: other }),
+      () => agent.run('claude mcp list', { folder: other }),
+    ]) {
+      await expect(run()).rejects.toThrow(servers);
+    }
+    expect(runs()).toEqual(before);
+
+    rmSync(servers);
+    await agent.run('claude mcp list', { folder: other });
+    expect(runs()).toHaveLength(before.length + 1);
+  });
 });
 
 /** The processes a process started, theirs too, by the machine's own table. */

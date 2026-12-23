@@ -335,6 +335,17 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   key and an address nobody listens on. `start(…, { endsItselfAfterMs })`
   has the terminal's tmux server end itself, whatever became of the test's
   process.
+  `test/contract/hosted-harness.ts` gives such an agent its site
+  (`startHostedRow()`): a hosted cockpit behind a TLS server on 127.0.0.2,
+  the same one in plain `http:` on 127.0.0.1 for a second agent
+  (`HttpAgent`), every request, presence and assignment told on one clock, a
+  bearer only as whose it is, never its text. The site cuts a connection,
+  one in place of a call's answer too, renews its user's token, and restarts
+  (`swap()`: the cockpit's `close()` alone must end the calls it held). Its
+  scripted model answers from what it was given: an assignment's id is read
+  in the tool's result or the notice, never from the test. The certificate is
+  made for each run by `openssl`, which the machine must have: without it
+  these rows fail saying so.
 - **The driver's own launch** is tested with `test/contract/cockpit-harness.ts`:
   `startContractCockpit()` makes a cockpit with `claudeCode()`, whose
   `claude` is a shim first on the server's `PATH`
@@ -596,6 +607,21 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   is held, refused, the loop going on. A tool error the model is given may
   end with a paragraph of the agent's own, for a tool the model called
   without loading it: the rows read the cockpit's text at its start),
+  `hosted-entry` (an agent a user starts, from the commands
+  `claudeCodeSetup` gives, on a hosted cockpit: 236 the entry's folder, its
+  trust dialog, the token in its own file alone, the tools and the site's
+  instructions whole; another folder, and one not trusted, from which the
+  site hears nothing; 243 a new token kept, the old revoked, the same agent
+  waiting again; 245 no token kept: the model told of the credential, no
+  path asked but the place's, then the token kept and the call going
+  through), `hosted-loop` (237 a waiting call moved to the background, its
+  assignment brought by a notice, returned, twice; 238 the app's server
+  restarted under it; 239 another agent taking the place, the older told to
+  stop; 244 a call over the bound answered 429, its text given to the model,
+  the next one waiting on the same connection), `hosted-asks` (240 a command
+  asking within an assignment, in `default`; 241 the site's waiting tool
+  asking at its first call; 242 the pings of a call held through a whole
+  beat of 40 s, answered, then an assignment taken at once),
   `mcp-calls` (34–36 and 43 `slow`, above; 71 `MCP_TOOL_TIMEOUT` cutting
   a call of a server with no `timeout` of its own, whatever its progress).
   These two, and rows 56–58 of `channel` (the allow rule by mode, the

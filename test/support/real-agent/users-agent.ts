@@ -39,8 +39,14 @@ export interface UsersAgentOptions {
   readonly variables?: Readonly<Record<string, string>>;
 }
 
+/** Where a run of the program works. */
+export interface UsersFolder {
+  /** Another folder of the run's than the work folder. */
+  readonly folder?: string;
+}
+
 /** What a test chooses about one start of an agent. */
-export interface UsersStart {
+export interface UsersStart extends UsersFolder {
   /** The conversation to go on with; a new one by default. */
   readonly resume?: string;
   /** How long after its start, in milliseconds, its terminal ends itself, whoever still runs then; never by default. */
@@ -63,17 +69,21 @@ export interface UsersAgent extends AgentFolders {
    * @throws Error with the guard's reason: nothing is run then.
    */
   setUp(commands: ClaudeCodeSetup['commands'], token: string): Promise<void>;
+  /** Keeps the user's token alone, over the one kept before, in the bytes `keepToken` writes. */
+  keepToken(commands: ClaudeCodeSetup['commands'], token: string): Promise<void>;
   /**
-   * Runs one of the commands that is over at once (`claude mcp …`), in the work folder.
+   * Runs one of the commands that is over at once (`claude mcp …`), in the
+   * work folder or the one given.
    *
    * @returns What it wrote.
    * @throws Error with the guard's reason: nothing is run then; or with what
    * the command wrote when it failed.
    */
-  run(command: string): Promise<string>;
+  run(command: string, where?: UsersFolder): Promise<string>;
   /**
-   * Runs the command that starts the agent, in the work folder and a
-   * terminal of its own, with the conversation's id and the model added.
+   * Runs the command that starts the agent, in the work folder or the one
+   * given and a terminal of its own, with the conversation's id and the model
+   * added.
    * Nobody trusted the folder before: the agent asks first, as a user's does.
    *
    * @throws Error with the guard's reason: nothing is run then.
@@ -134,8 +144,12 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
   let starts = 0;
   let closed: Promise<void> | undefined;
 
-  const judge = (args: readonly string[], { environment, rules }: Surroundings): void => {
-    const { root, workFolder } = folders;
+  const judge = (
+    args: readonly string[],
+    workFolder: string,
+    { environment, rules }: Surroundings,
+  ): void => {
+    const { root } = folders;
     assertStaysLocal(
       { environment, args, workFolder, root, endpoint, plainPort },
       undefined,
@@ -143,14 +157,25 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
     );
   };
 
-  async function run(command: string): Promise<string> {
+  async function keepToken(commands: ClaudeCodeSetup['commands'], token: string): Promise<void> {
+    const file = join(folders.home, tokenFileOf(commands));
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    // As `keepToken` does: an agent that reads it meanwhile reads the old token or the new.
+    await writeFile(`${file}.new`, `{"Authorization":"Bearer ${token}"}\n`, { mode: 0o600 });
+    await rename(`${file}.new`, file);
+  }
+
+  async function run(
+    command: string,
+    { folder = folders.workFolder }: UsersFolder = {},
+  ): Promise<string> {
     const args = await wordsOf(command);
-    judge(args, forCommands);
+    judge(args, folder, forCommands);
     const { ending } = await runProgram({
       command: program,
       args,
       environment: forCommands.environment,
-      directory: folders.workFolder,
+      directory: folder,
       signal: closing.signal,
     });
     if (ending.status !== 0) {
@@ -180,24 +205,21 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
     ...folders,
     certificateFile,
     run,
+    keepToken,
     async setUp(commands, token) {
-      const file = join(folders.home, tokenFileOf(commands));
-      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      // As `keepToken` does: an agent that reads it meanwhile reads the old token or the new.
-      await writeFile(`${file}.new`, `{"Authorization":"Bearer ${token}"}\n`, { mode: 0o600 });
-      await rename(`${file}.new`, file);
+      await keepToken(commands, token);
       await run(commands.addEntry);
     },
-    async start(command, { resume, endsItselfAfterMs } = {}) {
+    async start(command, { resume, endsItselfAfterMs, folder = folders.workFolder } = {}) {
       const id = resume ?? randomUUID();
       const conversation = [resume === undefined ? '--session-id' : '--resume', id];
       const args = [...(await wordsOf(command)), ...conversation, '--model', MODEL];
-      judge(args, forSessions);
+      judge(args, folder, forSessions);
       starts += 1;
       const name = `agent-${starts}`;
       await host.start({
         name,
-        folder: folders.workFolder,
+        folder,
         command: program,
         args,
         environment: onlyTheseVariables(forSessions.environment, process.env),

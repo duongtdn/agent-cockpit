@@ -16,8 +16,8 @@ function titlesIn(text: string): string[] {
   );
 }
 
-/** The rows of the behaviors table: 1 to 235, but those that have no test and those never given. */
-const ROWS = Array.from({ length: 235 }, (_, index) => index + 1).filter(
+/** The rows of the behaviors table: 1 to 245, but those that have no test and those never given. */
+const ROWS = Array.from({ length: 245 }, (_, index) => index + 1).filter(
   // 17 and 18: relied on by nothing; 100 to 102: never given.
   (row) => ![17, 18, 100, 101, 102].includes(row),
 );

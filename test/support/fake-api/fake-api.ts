@@ -40,8 +40,11 @@ export type FakeApiOptions = {
   readonly fallback?: Turn | FallbackRule;
 };
 
-/** Picks the answer of a conversation request the script holds none for. */
-export type FallbackRule = (request: LoggedRequest) => ScriptedAnswer;
+/**
+ * Picks the answer of a conversation request the script holds none for; with
+ * none, the request is refused and counts as unexpected.
+ */
+export type FallbackRule = (request: LoggedRequest) => ScriptedAnswer | undefined;
 
 /** How a held turn ended: the test released it, or the connection closed first. */
 export type HoldOutcome = 'released' | 'client-gone';

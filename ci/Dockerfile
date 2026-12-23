@@ -1,6 +1,7 @@
 # A machine made like CI's runner, for `pnpm check:ci`: the runner's Ubuntu and the
 # tmux its packages give, Node 22 and Node 24, what node-pty compiles with, the
-# agent's sandbox (bubblewrap and socat) and Playwright's Chromium. CI's own
+# agent's sandbox (bubblewrap and socat), openssl (the hosted rows' certificate)
+# and Playwright's Chromium. CI's own
 # workflow installs the same packages; when its runner's Ubuntu moves, `UBUNTU`'s
 # default moves with it. `ci/check.ts` sets `UBUNTU` for each machine it runs:
 # the runner's, and the machine of the oldest tmux the cockpit supports.
@@ -17,7 +18,7 @@ ARG GID=1000
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
   && apt-get install --yes --no-install-recommends \
-    tmux build-essential python3 bubblewrap socat \
+    tmux build-essential python3 bubblewrap socat openssl \
     ca-certificates curl git xz-utils rsync util-linux \
   && rm -rf /var/lib/apt/lists/*
 
