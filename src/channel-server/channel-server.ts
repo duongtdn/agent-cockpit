@@ -10,9 +10,10 @@ import {
   Assignments,
   type Checked,
   type EndingCall,
+  type Succession,
 } from './assignments.js';
 import { type BodyLimits, readBodyWhole, readBodyWithin } from './body.js';
-import type { Caller, RefusedCaller, ServedCaller } from './caller.js';
+import type { Caller, GatedCall, RefusedCaller, ServedCaller } from './caller.js';
 import { checkedDeclaration, type Tool } from './declaration-check.js';
 import { type EventStream, openEventStream } from './event-stream.js';
 import { type AcceptedArrival, type Arrival, HeldCalls } from './held-calls.js';
@@ -36,7 +37,7 @@ import type {
   ChannelRefusal,
   ChannelSinks,
 } from './records.js';
-import { misfitError, type ToolResult, textResult } from './tool-results.js';
+import { misfitError, type ToolResult, textResult, toolError } from './tool-results.js';
 
 /** The protocol versions the runtime speaks, oldest first: the ones the tested agents ask for. */
 const PROTOCOL_VERSIONS = ['2025-11-25'] as const;
@@ -131,6 +132,21 @@ export interface ChannelServerOptions {
    * it a body is read to its end, whatever its size, and refused over 16 MiB.
    */
   readonly body?: BodyLimits | undefined;
+  /**
+   * Asked first in the step of every call of the loop's tools, and of a
+   * declared request whose input fits: a text refuses the call with it, as a
+   * tool error. A call refused is told to no sink; an agent whose place was
+   * given to another ({@link ChannelServer.succeed}), refused with the text
+   * it was to be told, has been told. Without it no call is refused so.
+   */
+  readonly gate?: ((call: GatedCall) => string | undefined) | undefined;
+  /**
+   * Reads the agent's own mark of a call from its `_meta`: what the gate is
+   * given as `ref`, and {@link ChannelServer.marksOf} answers. None without it.
+   */
+  readonly callRefOf?:
+    | ((meta: Readonly<Record<string, unknown>>) => string | undefined)
+    | undefined;
 }
 
 /** The channel's runtime: its endpoint, its requests and its assignments. */
@@ -215,6 +231,31 @@ export interface ChannelServer {
    */
   closeConnection(connection: string): void;
   /**
+   * Gives a connection's place in the loop to another, in one step: called
+   * from the gate, for the waiting call that takes the place. The older's
+   * waiting call is answered with a text, a tool error, or it is told it at
+   * its next call; it is told absent, and its line goes to the newer in
+   * order, each assignment told again. Nothing for a connection not in the
+   * loop.
+   *
+   * @param from - The connection that has the place.
+   * @param to - The connection it is given to.
+   * @param how - `told`, the text. `held`: `lost`, the assignment the older
+   * holds is settled so, each request made within it `cancelled` first;
+   * `passed`, for one agent connected anew, that assignment goes too, told
+   * `taken` once more, the requests within it stay open, and the older is
+   * told nothing at its next call.
+   */
+  succeed(from: string, to: string, how: Succession): void;
+  /**
+   * The marks a connection is known by, by `callRefOf`: of its waiting calls
+   * held open; with none open, of the last one served (held, or given work
+   * at once), until the connection is closed. Never of a call refused.
+   *
+   * @param connection - The connection.
+   */
+  marksOf(connection: string): readonly string[];
+  /**
    * Closes the runtime: every open stream ended with no event, nobody told;
    * from then on requests are answered 503, and answers, assignments and
    * cancellations refused. Idempotent.
@@ -266,6 +307,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     serverInfo: options.serverInfo,
     authenticate: options.authenticate,
     body: options.body,
+    gate: options.gate,
+    callRefOf: options.callRefOf ?? (() => undefined),
     reportFailure: options.reportFailure,
     channel,
     tools,
@@ -287,6 +330,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     presence: (connection) => assignments.presence(connection),
     assignments: () => assignments.assignments(),
     closeConnection: (connection) => assignments.closeConnection(connection),
+    succeed: (from, to, how) => assignments.succeed(from, to, how),
+    marksOf: (connection) => assignments.marksOf(connection),
     close: () => {
       held.close();
       requests.close();
@@ -303,6 +348,8 @@ interface EndpointContext {
   readonly serverInfo: ChannelServerOptions['serverInfo'];
   readonly authenticate: ChannelServerOptions['authenticate'];
   readonly body: BodyLimits | undefined;
+  readonly gate: ChannelServerOptions['gate'];
+  readonly callRefOf: NonNullable<ChannelServerOptions['callRefOf']>;
   readonly reportFailure: ChannelServerOptions['reportFailure'];
   readonly clock: () => Date;
   readonly sinks: ChannelSinks;
@@ -584,9 +631,13 @@ class Endpoint {
       const reached = checked;
       const dropped = () => arriving.dropped || this.#context.held.closed;
       const result = this.#context.assignments.step(() => {
+        const refusal = this.#refusalOf(call, reached);
+        // A place given over in the gate is told: a sink may have closed the connection, or the runtime.
+        if (dropped()) return DROPPED;
+        if (refusal !== undefined) return refusal;
         if (reached.tool !== 'message') {
           this.#tellLoopCall(call);
-          // The sink may have closed the connection, or the runtime.
+          // So may this one.
           if (dropped()) return DROPPED;
         }
         return this.#answerTo(call, stream, reached);
@@ -598,6 +649,24 @@ class Endpoint {
     } finally {
       arriving.leave();
     }
+  }
+
+  /** The gate's refusal of a call it is asked about, for the loop as good as told; nothing when it lets the call in. */
+  #refusalOf(call: ToolCall, checked: CheckedCall): ToolResult | undefined {
+    const { gate, callRefOf, assignments } = this.#context;
+    if (gate === undefined) return undefined;
+    const tool = checked.tool === 'message' ? 'request' : checked.tool;
+    if (
+      checked.tool === 'message' &&
+      !(checked.message.kind === 'request' && checked.input.success)
+    ) {
+      return undefined;
+    }
+    const { connection, meta } = call;
+    const text = gate({ connection, tool, ref: callRefOf(meta) });
+    if (text === undefined) return undefined;
+    assignments.refused(connection, text);
+    return toolError(text);
   }
 
   /** What a tool's name calls: a notice or a request of the declaration, or a tool of the loop; nothing for any other name. */
@@ -652,6 +721,7 @@ class Endpoint {
           caller,
           rpcId,
           meta,
+          ref: this.#context.callRefOf(meta),
           progressToken: progressTokenOf(meta),
           stream,
         });

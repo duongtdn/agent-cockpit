@@ -248,6 +248,7 @@ class CoreChannel implements SessionChannels {
         ? {}
         : { progressIntervalMs: options.progressIntervalMs }),
       idOf: (call) => this.#idOf(call),
+      callRefOf: this.#callRefOf,
       ...(options.assignments === undefined ? {} : { assignments: options.assignments }),
     });
   }

@@ -10,6 +10,7 @@ import {
   createChannelServer,
   type ServedCaller,
 } from '../../src/channel-server/index.ts';
+import { callRefOf } from '../../src/shared/call-ref.ts';
 import { CLOCK_START, QUEST, recordingSinks, type Told } from './channel-client.ts';
 import {
   type InMemoryExchange,
@@ -217,6 +218,7 @@ export function remoteChannel(overrides: Partial<ChannelServerOptions> = {}): Re
     },
     sinks,
     reportFailure: (cause) => failures.push(cause),
+    callRefOf,
     ...overrides,
   });
 
@@ -438,4 +440,37 @@ export function pingsOn(
     const { method, id } = message as { method?: unknown; id?: string };
     return method === 'ping' && id !== undefined ? [{ id, at: since(at) }] : [];
   });
+}
+
+/** How a test gives the place of the connection `old` to `new`: the text the older is told, and what becomes of its work. */
+export type Succession = Parameters<ChannelServer['succeed']>[2];
+
+/** An older agent and a newer one: the newer's first waiting call is given the older's place. */
+export interface TwoAgents extends RemoteChannel {
+  readonly old: RemoteAgent;
+  readonly newer: RemoteAgent;
+}
+
+/**
+ * The runtime with two agents of one place, on the connections `old` and
+ * `new`: its gate gives the place over at the first waiting call of `new`.
+ *
+ * @param how - What `succeed` is given.
+ * @param overrides - The runtime's other options.
+ */
+export function twoAgents(
+  how: Succession,
+  overrides: Partial<ChannelServerOptions> = {},
+): TwoAgents {
+  let given = false;
+  const world = remoteChannel({
+    gate: ({ connection, tool }) => {
+      if (tool !== 'next' || connection !== 'new' || given) return undefined;
+      given = true;
+      world.server.succeed('old', 'new', how);
+      return undefined;
+    },
+    ...overrides,
+  });
+  return Object.assign(world, { old: world.agent('old'), newer: world.agent('new') });
 }

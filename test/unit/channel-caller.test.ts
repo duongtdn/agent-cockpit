@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { assignment, defineChannel, notice, request } from '../../src/channel/index.ts';
-import type { Caller } from '../../src/channel-server/index.ts';
-import { cancellation, gate, QUEST, toolCall } from '../support/channel-client.ts';
+import type { Caller, GatedCall } from '../../src/channel-server/index.ts';
+import { cancellation, gate, QUEST, toolCall, toolError } from '../support/channel-client.ts';
 import {
+  answerTo,
   isHeld,
   newcomer,
   pass,
@@ -195,4 +196,65 @@ describe('a sender that names no client', () => {
       expect(world.told).toEqual([]);
     },
   );
+});
+
+describe('the gate before a call', () => {
+  it.each([
+    ['next_assignment', {}, 'next'],
+    ['return_check', { assignment: 'x', result: { passed: true } }, 'return'],
+    ['fail_assignment', { assignment: 'x', reason: 'I cannot.' }, 'fail'],
+    ['ask', { question: 'Which?' }, 'request'],
+    ['say', { text: 'Hello.' }, undefined],
+  ] as const)(
+    'is asked first in the step, for the loop’s tools and a request; its text refuses the call, and nothing is told: %s',
+    async (name, args, tool) => {
+      const asked: (GatedCall & { readonly toldBefore: number })[] = [];
+      const world = remoteChannel({
+        gate: (call) => {
+          asked.push({ ...call, toldBefore: world.told.length });
+          return 'Not now, and here is why.';
+        },
+      });
+      const agent = world.agent('c1');
+
+      const marked = await agent.call(name, args, { meta: { 'claudecode/toolUseId': 'use-1' } });
+      const bare = await agent.call(name, args);
+
+      if (tool === undefined) {
+        expect(asked).toEqual([]);
+        expect(world.factsSince(0)).toEqual(['notice say @c1', 'notice say @c1']);
+        return;
+      }
+      expect(asked).toEqual([
+        { connection: 'c1', tool, ref: 'use-1', toldBefore: 0 },
+        { connection: 'c1', tool, ref: undefined, toldBefore: 0 },
+      ]);
+      expect([marked, bare].map(answerTo)).toEqual([
+        toolError('Not now, and here is why.'),
+        toolError('Not now, and here is why.'),
+      ]);
+      expect([marked.ended, bare.ended]).toEqual([true, true]);
+      expect(world.told).toEqual([]);
+      expect(world.server.presence('c1').state).toBe('absent');
+      expect(world.server.pending()).toEqual([]);
+    },
+  );
+
+  it('is not asked for a request whose input does not fit', async () => {
+    const asked: GatedCall[] = [];
+    const world = remoteChannel({
+      gate: (call) => {
+        asked.push(call);
+        return 'Not now.';
+      },
+    });
+    const agent = world.agent('c1');
+
+    await agent.call('ask', { question: 3 });
+    expect(asked).toEqual([]);
+    expect(world.factsSince(0)).toEqual(['refused ask @c1']);
+
+    await agent.ask();
+    expect(asked).toHaveLength(1);
+  });
 });

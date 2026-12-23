@@ -1,3 +1,5 @@
+import type { LoopTool } from '../shared/channel-shape.js';
+
 /**
  * Who a request is from, as `authenticate` tells it when a token alone does
  * not: the one that gives it knows its users and tells their clients apart,
@@ -40,4 +42,13 @@ export interface RefusedCaller {
    * one of those calls ends that call; nothing else of it is acted on.
    */
   readonly mayCancel?: readonly ServedCaller[];
+}
+
+/** A call as the gate is asked about it: one of a tool of the loop, or a declared request whose input fits. */
+export interface GatedCall {
+  readonly connection: string;
+  /** The loop's tool called, or `request` for a declared request. */
+  readonly tool: LoopTool['tool'] | 'request';
+  /** The agent's own mark of the call, by `callRefOf`; none when it carries none. */
+  readonly ref: string | undefined;
 }

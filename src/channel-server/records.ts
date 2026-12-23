@@ -40,7 +40,11 @@ export interface ChannelRefusal {
   readonly kind: 'notice' | 'request';
   /** The arguments as received, frozen. */
   readonly arguments: unknown;
-  /** Each way they do not fit; none when `ended` is there: the input was never judged. */
+  /**
+   * Each way they do not fit; none when the input was never judged: `ended`
+   * is there, or the connection's place was given to another and this call
+   * is the one that tells its agent.
+   */
   readonly issues: readonly Issue[];
   /**
    * The assignment the connection held, cancelled or lost meanwhile: the

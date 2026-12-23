@@ -57,6 +57,8 @@ export interface WaitingCall {
   readonly rpcId: JsonRpcId;
   /** The call's `_meta` as received, frozen. */
   readonly meta: Readonly<Record<string, unknown>>;
+  /** The agent's own mark of the call, when it carries one. */
+  readonly ref?: string | undefined;
   readonly progressToken?: JsonRpcId | undefined;
   /** The call's event stream, begun. */
   readonly stream: EventStream;
@@ -73,17 +75,27 @@ export interface EndingCall {
 
 type SettledState = 'done' | 'failed' | 'cancelled' | 'lost';
 
-/** The news a connection's next call is answered with: the assignment it held ended without it. */
+/** How a connection's place is given to another. */
+export interface Succession {
+  /** What the older's agent is told, as a tool error. */
+  readonly told: string;
+  /** What becomes of the assignment the older holds. */
+  readonly held: 'lost' | 'passed';
+}
+
+/** The news a connection's next call is answered with: the assignment it held ended without it, or its place was given to another. */
 export interface LoopNews {
-  /** What ended, and how. */
-  readonly ended: { readonly assignment: string; readonly state: 'cancelled' | 'lost' };
+  /** The assignment that ended, and how; none for an agent that held none as its place was given away. */
+  readonly ended?:
+    | { readonly assignment: string; readonly state: 'cancelled' | 'lost' }
+    | undefined;
   /** The tool error that tells the agent. */
   readonly answer: ToolResult;
 }
 
 /** The assignment a connection holds, and what its agent knows of it. */
 interface Holding {
-  /** The assignment as it was taken. */
+  /** The assignment as it was taken, by this connection or the one its place came from. */
   readonly record: ChannelAssignment;
   /**
    * `taken`: the assignment is open. `cancelled` or `lost`: it is settled so
@@ -92,14 +104,21 @@ interface Holding {
   told: 'taken' | 'cancelled' | 'lost';
 }
 
+/** A waiting call held open. */
+interface Waiting {
+  readonly call: HeldCall;
+  readonly meta: Readonly<Record<string, unknown>>;
+  readonly ref: string | undefined;
+}
+
 /** One connection's place in the loop. */
 interface Loop {
   readonly connection: string;
   /** The open waiting call. */
-  waiting?:
-    | { readonly call: HeldCall; readonly meta: Readonly<Record<string, unknown>> }
-    | undefined;
+  waiting?: Waiting | undefined;
   held?: Holding | undefined;
+  /** Its place was given to another, and its agent was not told yet: what its next call is answered with. */
+  displaced?: { readonly text: string; readonly ended: LoopNews['ended'] } | undefined;
   /** The queued assignments, in order. */
   readonly line: ChannelAssignment[];
   /** Runs after the work held ended, until a waiting call or its end. */
@@ -144,6 +163,8 @@ export class Assignments {
   /** The loop of each open assignment, by id. */
   readonly #open = new Map<string, Loop>();
   readonly #settled = new RecentSettlements<SettledState>();
+  /** The mark of each connection's waiting call served last, kept until the connection is closed. */
+  readonly #served = new Map<string, string>();
   /** How many declared requests of each connection are open. */
   readonly #openRequests = new Map<string, number>();
   /** The loops the running step moved. */
@@ -279,9 +300,73 @@ export class Assignments {
   }
 
   /**
+   * Gives a connection's place to another, in one step: see
+   * `ChannelServer.succeed`, whose order this is.
+   *
+   * @param from - The connection that has the place.
+   * @param to - The connection it is given to.
+   * @param how - See {@link Succession}.
+   */
+  succeed(from: string, to: string, how: Succession): void {
+    this.step(() => {
+      const older = this.#loops.get(from);
+      if (older === undefined) return;
+      const newer = this.#loops.get(to) ?? this.#begin(to);
+      newer.displaced = undefined;
+      this.#moved.add(older);
+      this.#moved.add(newer);
+      const { waiting } = older;
+      older.waiting = undefined;
+      const answered = waiting?.call.gone === false;
+      waiting?.call.answer(toolError(how.told));
+      this.#endGrace(older);
+      if (how.held === 'lost') this.#loseTo(older, how.told, answered);
+      else this.#passHeld(older, newer);
+      this.#watchSilence(older);
+      this.#tellPresence(older);
+      // Read once the older's end was told: a sink told of it may have cancelled any of these.
+      const passed = newer.held;
+      if (how.held === 'passed' && passed?.told === 'taken') {
+        this.#options.told.assignmentTaken(passed.record);
+      }
+      for (const queued of older.line.splice(0)) {
+        this.#open.set(queued.id, newer);
+        newer.line.push(queued);
+      }
+      this.#tellLine(newer);
+    });
+  }
+
+  /**
+   * Reads the marks a connection is known by: see `ChannelServer.marksOf`.
+   *
+   * @param connection - The connection.
+   */
+  marksOf(connection: string): readonly string[] {
+    const { waiting } = this.#loops.get(connection) ?? {};
+    const refs = waiting === undefined ? [this.#served.get(connection)] : [waiting.ref];
+    return refs.filter((ref) => ref !== undefined);
+  }
+
+  /**
+   * A call was refused before the loop heard of it: an agent whose place was
+   * given to another, refused with the very text it was to be told, has been
+   * told.
+   *
+   * @param connection - The call's connection.
+   * @param text - What the call was refused with.
+   */
+  refused(connection: string, text: string): void {
+    const loop = this.#loops.get(connection);
+    if (loop?.displaced?.text !== text) return;
+    loop.displaced = undefined;
+    this.#moved.add(loop);
+  }
+
+  /**
    * A call of a tool of the server came on a connection: its silence ends,
-   * and when the assignment it held was cancelled or lost meanwhile, this
-   * call is the one that tells it.
+   * and when its place was given to another, or the assignment it held was
+   * cancelled or lost meanwhile, this call is the one that tells it.
    *
    * @param connection - The connection.
    * @returns What ended, with the tool error to answer the call with,
@@ -293,7 +378,11 @@ export class Assignments {
     if (loop === undefined) return undefined;
     loop.lapsed = false;
     this.#heard(loop);
-    const held = loop.held;
+    const { held, displaced } = loop;
+    if (displaced !== undefined) {
+      loop.displaced = undefined;
+      return { ended: displaced.ended, answer: toolError(displaced.text) };
+    }
     if (held === undefined || held.told === 'taken') return undefined;
     this.#release(loop);
     const { id } = held.record;
@@ -329,14 +418,16 @@ export class Assignments {
     const loop = known ?? this.#begin(connection);
     this.#endGrace(loop);
     this.#moved.add(loop);
+    this.#serve(connection, call.ref);
     const head = loop.line.shift();
     if (head !== undefined) {
       const taken = this.#take(loop, head);
       this.#tellPlaces(loop);
       return handedOver(taken);
     }
-    const waiting = {
+    const waiting: Waiting = {
       meta: call.meta,
+      ref: call.ref,
       call: this.#options.held.hold({
         connection,
         caller: call.caller,
@@ -431,12 +522,14 @@ export class Assignments {
       });
     }
     this.step(() => {
+      this.#served.delete(connection);
       this.#options.held.closeConnection(connection);
       const loop = this.#loops.get(connection);
       if (loop === undefined) return;
       // What its agent was not told yet is forgotten with it: it can call no more.
       const held = loop.held;
       loop.held = undefined;
+      loop.displaced = undefined;
       loop.lapsed = false;
       this.#endGrace(loop);
       this.#watchSilence(loop);
@@ -454,6 +547,49 @@ export class Assignments {
     this.#loops.clear();
     this.#open.clear();
     this.#moved.clear();
+    this.#served.clear();
+  }
+
+  /** A waiting call is served: its mark, or that it has none, is what its connection is known by. */
+  #serve(connection: string, ref: string | undefined): void {
+    if (ref === undefined) this.#served.delete(connection);
+    else this.#served.set(connection, ref);
+  }
+
+  /**
+   * An older agent's hold ends as its place is given to another: the
+   * requests made within it cancelled, then it is lost. The agent is told at
+   * its next call, unless a call of its was answered with the text here.
+   */
+  #loseTo(older: Loop, text: string, answered: boolean): void {
+    const id = older.held?.told === 'taken' ? older.held.record.id : undefined;
+    const told = id !== undefined && this.#options.requests.endWithin(id, text);
+    // Read after the sinks were told: one of them may have ended the hold itself.
+    const { held } = older;
+    older.held = undefined;
+    older.lapsed = false;
+    this.#endGrace(older);
+    if (!answered && !told) {
+      const ended = held && {
+        assignment: held.record.id,
+        state: held.told === 'cancelled' ? held.told : ('lost' as const),
+      };
+      older.displaced = { text, ended };
+    }
+    if (held?.told === 'taken') this.#settle(held.record, 'lost');
+  }
+
+  /** What an agent holds goes to its new connection, as it stands: open, or ended and not told yet. */
+  #passHeld(older: Loop, newer: Loop): void {
+    const { held } = older;
+    if (held === undefined) return;
+    older.held = undefined;
+    const record = deepFrozen({ ...held.record, connection: newer.connection });
+    newer.held = { ...held, record };
+    newer.lapsed = older.lapsed;
+    if (held.told === 'taken') this.#open.set(record.id, newer);
+    newer.silentSince = older.silentSince;
+    this.#watchSilence(newer);
   }
 
   /** The assignment a result or a failure may end, with its loop; or the refusal of that call. */
@@ -524,19 +660,28 @@ export class Assignments {
   }
 
   /**
-   * Tells each assignment of a line whose place changed, in line order, as a
-   * new record: after what moved them was told. A line about to be emptied
-   * whole (its connection absent) is told no place.
+   * Tells each assignment of a line whose place changed: after what moved
+   * them was told. A line about to be emptied whole (its connection absent)
+   * is told no place.
    */
   #tellPlaces(loop: Loop): void {
-    if (this.#stateOf(loop) === 'absent') return;
-    // The line is read anew at each one: a sink told of a place may cancel another.
-    for (let at = 0; at < loop.line.length; at += 1) {
-      const queued = loop.line[at] as ChannelAssignment;
-      if (queued.place === at + 1) continue;
-      const moved: ChannelAssignment = deepFrozen({ ...queued, place: at + 1 });
-      loop.line[at] = moved;
+    if (this.#stateOf(loop) !== 'absent') this.#tellLine(loop);
+  }
+
+  /** Tells each assignment of a line not told yet where it now stands, in line order, as a new record. */
+  #tellLine({ connection, line }: Loop): void {
+    for (let at = 0; at < line.length; ) {
+      const queued = line[at] as ChannelAssignment;
+      if (queued.place === at + 1 && queued.connection === connection) {
+        at += 1;
+        continue;
+      }
+      const moved: ChannelAssignment = deepFrozen({ ...queued, connection, place: at + 1 });
+      line[at] = moved;
+      const { length } = line;
       this.#options.told.assignmentQueued(moved);
+      // A sink told of a place may cancel another: the line is then read anew.
+      if (line.length !== length) at = 0;
     }
   }
 
@@ -621,20 +766,21 @@ export class Assignments {
   }
 
   /**
-   * Sets the silence limit anew, or clears it: it runs only while the
-   * connection holds an assignment it was heard from since, and has no
-   * request open.
+   * Sets the silence limit, from when the connection was last heard, or
+   * clears it: it runs only while the connection holds an assignment it was
+   * heard from since, and has no request open.
    */
   #watchSilence(loop: Loop): void {
     clearTimeout(loop.silence);
     loop.silence = undefined;
     if (loop.held === undefined || loop.lapsed || this.#openRequests.has(loop.connection)) return;
     const since = loop.silentSince;
+    const ran = this.#options.clock().getTime() - Date.parse(since);
     const silence = setTimeout(() => {
       // Only the silence it was set for.
       if (loop.silence !== silence || loop.silentSince !== since) return;
       this.step(() => this.#lapse(loop));
-    }, this.#options.limits.silenceLimitMs);
+    }, this.#options.limits.silenceLimitMs - ran);
     loop.silence = silence;
   }
 
@@ -671,8 +817,16 @@ export class Assignments {
       for (let queued = loop.line.shift(); queued !== undefined; queued = loop.line.shift()) {
         this.#settle(queued, 'lost');
       }
-      if (loop.held === undefined) this.#loops.delete(loop.connection);
+      if (loop.held === undefined && loop.displaced === undefined) {
+        this.#loops.delete(loop.connection);
+      }
     }
+    this.#tellPresence(loop);
+  }
+
+  /** Tells a connection's presence, when it is not the one last told. */
+  #tellPresence(loop: Loop): void {
+    const state = this.#stateOf(loop);
     if (state !== loop.state) {
       loop.state = state;
       loop.since = this.#now();

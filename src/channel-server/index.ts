@@ -7,7 +7,7 @@
  * @packageDocumentation
  */
 
-export type { Caller, RefusedCaller, ServedCaller } from './caller.js';
+export type { Caller, GatedCall, RefusedCaller, ServedCaller } from './caller.js';
 export {
   type ChannelCallOrigin,
   type ChannelServer,
