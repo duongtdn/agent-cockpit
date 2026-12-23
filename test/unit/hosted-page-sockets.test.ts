@@ -16,7 +16,7 @@ import {
   messagesFor,
   refusalIn,
 } from '../support/hosted-users.ts';
-import { fullPages, saysBytes } from '../support/hosted-weights.ts';
+import { FULL_FRAME, fullPages, saysBytes } from '../support/hosted-weights.ts';
 import {
   type HostedWorld,
   hostedWorld,
@@ -37,6 +37,8 @@ useHostedWorlds();
 
 /** Room for a first message of several MiB, and for no more calls than three. */
 const worldOf = () => hostedWorld({ limits: { callBytes: 8 * PAGES.bodyBytes, callsPerUser: 3 } });
+
+const BEAT = PAGES.beatMs;
 
 const LIMIT = { code: 'refused', cause: 'limit' };
 
@@ -244,6 +246,9 @@ describe('the requests of one user', () => {
   });
 });
 
+/** A question larger than all a page may let wait beside its first message. */
+const LARGE = 'q'.repeat(5 * 1024 * 1024);
+
 describe('what waits for one page that does not read', () => {
   it.each([
     ['at 4 MiB', 0],
@@ -277,18 +282,21 @@ describe('what waits for one page that does not read', () => {
   );
 
   it.each([
-    ['none of it read, at 4 MiB after it', false, 0],
-    ['none of it read, one byte over', false, 1],
-    ['read whole, at 4 MiB after it', true, 0],
-    ['read whole, one byte over', true, 1],
+    ['none of it read, at 4 MiB after it', 0, 0],
+    ['none of it read, one byte over', 0, 1],
+    ['a part of it read, at 4 MiB after it', 2 * 1024 * 1024, 0],
+    ['a part of it read, one byte over', 2 * 1024 * 1024, 1],
+    ['read whole, at 4 MiB after it', Number.POSITIVE_INFINITY, 0],
+    ['read whole, one byte over', Number.POSITIVE_INFINITY, 1],
   ])(
     'is counted beside its first message, whatever the size of that: %s',
-    async (_name, readsFirst, over) => {
+    async (_name, readFirst, over) => {
       const world = worldOf();
       const ann = await hostedUser(world, ANN);
-      await ann.asks('q'.repeat(5 * 1024 * 1024));
-      const page = await world.page(ANN, { reads: readsFirst });
-      page.reads(readsFirst);
+      await ann.asks(LARGE);
+      const page = await world.page(ANN, { reads: false });
+      page.readsSome(readFirst);
+      await settle();
       page.reads(false);
       const from = world.told.length;
       await saysBytes(world, ann, PAGES.waitingOnOne + over);
@@ -359,6 +367,18 @@ describe('what waits for all the pages of one user that do not read', () => {
     },
   );
 
+  it('is what they have not read of a message, one of them part way through its first', async () => {
+    const world = worldOf();
+    const ann = await hostedUser(world, ANN);
+    const [page] = await fullPages(world, ann, PAGES.waitingInAll + 1);
+    expect((await probe(world)).status).toBe(403);
+
+    page?.readsSome(FULL_FRAME);
+    await settle();
+
+    expect((await probe(world)).status).toBe(426);
+  });
+
   it('lets one more open at the bound', async () => {
     const world = worldOf();
     const ann = await hostedUser(world, ANN);
@@ -369,7 +389,116 @@ describe('what waits for all the pages of one user that do not read', () => {
   });
 });
 
-const BEAT = PAGES.beatMs;
+describe('a page part way through a large message', () => {
+  /** Ann's page, some of its first message read and the rest waiting. */
+  async function partWay(bytes = 1024 * 1024) {
+    const world = worldOf();
+    const ann = await hostedUser(world, ANN);
+    await ann.asks(LARGE);
+    const timers = vi.getTimerCount();
+    const page = await world.page(ANN, { reads: false });
+    page.readsSome(bytes);
+    await settle();
+    expect([page.open, page.messages]).toEqual([true, []]);
+    return { world, ann, page, timers, from: world.told.length };
+  }
+
+  it('is sent the rest of it, then what was told meanwhile, small and large, in order', async () => {
+    const { world, ann, page, from } = await partWay();
+
+    await ann.says('Before.');
+    page.readsSome(1024 * 1024);
+    await ann.says('x'.repeat(3 * PAGES.frameBytes));
+    await ann.says('After.');
+    page.reads(true);
+    await settle();
+    await ann.says('Read.');
+
+    expect(page.first.pending.map(({ input }) => input)).toEqual([{ question: LARGE }]);
+    expect(page.live).toHaveLength(4);
+    expect(page.live).toEqual(toldSince(world, from));
+  });
+
+  it('is asked whether it is there between two parts of it, and answers', async () => {
+    const { page } = await partWay();
+
+    await pass(BEAT);
+    page.readsSome(2 * FULL_FRAME);
+    await settle();
+
+    expect([page.pinged, page.pongedAt !== undefined, page.messages]).toEqual([1, true, []]);
+  });
+
+  it('is told, its user revoked, the rest and what that settled, then closed', async () => {
+    const { world, ann, page, timers, from } = await partWay();
+    await ann.says('Before.');
+
+    expect(await world.cockpit.revoke(ANN)).toEqual({ action: 'revoked' });
+    expect(page.closed).toBeUndefined();
+    const told = toldSince(world, from);
+    expect(told.map(({ type }) => type)).toContain('channel-settled');
+    await pass(PAGES.closeMs - 1);
+    page.reads(true);
+    await settle();
+
+    expect(page.live).toEqual(told);
+    expect([page.open, page.closed]).toEqual([false, 1008]);
+    expect(vi.getTimerCount()).toBeLessThan(timers);
+  });
+
+  it('is told nothing more once its user was revoked, and keeps its place, 30 seconds at most, reading still', async () => {
+    const { world, page } = await partWay();
+    // One by one: at once, more would wait for them all than may.
+    for (let other = 1; other < PAGES.sockets; other += 1) await world.page(ANN);
+    await world.cockpit.revoke(ANN);
+    const from = world.told.length;
+    const again = await hostedUser(world, ANN);
+    await again.says('Anew.');
+    expect(world.told.length).toBeGreaterThan(from);
+
+    await pass(PAGES.closeMs - 1);
+    page.readsSome(FULL_FRAME);
+    await settle();
+    expect(page.closed).toBeUndefined();
+    await opened(world, PAGES.sockets - 1);
+    expect((await world.page(ANN)).refused?.status).toBe(403);
+    await pass(1);
+
+    expect([page.closed, page.messages]).toEqual([1006, []]);
+    expect((await world.page(ANN)).open).toBe(true);
+  });
+
+  it.each<[string, (page: HostedPage, world: HostedWorld) => unknown, number, readonly string[]]>([
+    ['its connection was reset', (page) => page.leaves('reset'), 1006, []],
+    ['the cockpit was closed', (_page, world) => world.cockpit.close(), 1006, []],
+    [
+      'the next part of it could not be sent',
+      (page) => {
+        page.failsNext(new Error('The connection broke.'));
+        page.reads(true);
+      },
+      1011,
+      ['handler'],
+    ],
+  ])('leaves nothing of it: %s', async (_name, ends, code, told) => {
+    const { world, ann, page, timers } = await partWay();
+    const beside = await world.page(ANN);
+    const from = world.told.length;
+
+    await ends(page, world);
+    await settle();
+
+    expect([page.open, page.closed, page.messages]).toEqual([false, code, []]);
+    expect(world.errors.map(({ where }) => where)).toEqual(told);
+    if (beside.open) {
+      await ann.says('To who is there.');
+      expect(beside.live).toEqual(toldSince(world, from));
+      beside.leaves('closed');
+      await settle();
+      expect(vi.getTimerCount()).toBe(timers);
+    } else expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe('a page’s user, asked for again while it is open', () => {
   it('is asked for with the page’s own handshake at 40 seconds and not before, then every 40, each page for itself', async () => {
@@ -453,6 +582,9 @@ describe('a page asked whether it is there', () => {
   const says = (_page: HostedPage, _world: HostedWorld, ann: HostedUser) => ann.says('Hello.');
   const silent = (page: HostedPage) => page.pongs(false);
   const readsNothing = (page: HostedPage) => page.reads(false);
+  const saysMuch = (_page: HostedPage, _world: HostedWorld, ann: HostedUser) =>
+    ann.says('x'.repeat(3 * 1024 * 1024));
+  const readsAPart = (page: HostedPage) => page.readsSome(2 * FULL_FRAME);
 
   it.each<[string, Script, number | 'stays']>([
     ['it answers at once', [], 'stays'],
@@ -488,6 +620,36 @@ describe('a page asked whether it is there', () => {
       ],
       3 * BEAT,
     ],
+    [
+      'it reads a part of one large message between any two, and answers nothing',
+      [
+        [0, silent],
+        [0, readsNothing],
+        [1, saysMuch],
+        [BEAT + 10, readsAPart],
+        [2 * BEAT + 10, readsAPart],
+        [3 * BEAT + 10, readsAPart],
+      ],
+      'stays',
+    ],
+    [
+      'it reads a part of one large message, and then nothing',
+      [
+        [0, silent],
+        [0, readsNothing],
+        [1, saysMuch],
+        [BEAT + 10, readsAPart],
+      ],
+      3 * BEAT,
+    ],
+    [
+      'it reads nothing of one large message',
+      [
+        [0, readsNothing],
+        [1, saysMuch],
+      ],
+      2 * BEAT,
+    ],
   ])(
     'is let go at the second beat with no answer, unless it reads what waited: %s',
     async (_name, script, gone) => {
@@ -508,6 +670,8 @@ describe('a page asked whether it is there', () => {
       if (gone === 'stays') {
         await until(4 * BEAT + 1);
         expect(page.open).toBe(true);
+        page.reads(true);
+        await settle();
         expect(page.pinged).toBe(4);
         return;
       }

@@ -49,6 +49,8 @@ export const HOSTED = {
 export const PAGES = {
   requests: 32,
   sockets: 32,
+  /** The most of a message one frame carries. */
+  frameBytes: 64 * 1024,
   /** What may wait on one socket beyond its first message. */
   waitingOnOne: 4 * 1024 * 1024,
   /** What may wait on all of a user's. */

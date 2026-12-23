@@ -1,25 +1,11 @@
+import { PageOutbox, type PageWebSocket } from './page-outbox.js';
+
 /** The largest amount waiting on one socket, beyond its first message, to which one record more is added. */
 const WAITING_BYTES = 4 * 1024 * 1024;
 
 /** The WebSocket close codes: what a page may not do or be, and a failure inside the server. */
 const REFUSED = 1008;
 const SERVER_ERROR = 1011;
-
-/**
- * What of `ws`'s socket a page needs. Written out: a declaration that named
- * `ws` would ask every app for its types.
- */
-export interface PageWebSocket {
-  readonly readyState: number;
-  readonly OPEN: number;
-  readonly bufferedAmount: number;
-  send(bytes: Buffer, options: { readonly binary: boolean }): void;
-  ping(): void;
-  close(code: number, reason: string): void;
-  terminate(): void;
-  on(event: 'error' | 'message' | 'pong', told: () => void): unknown;
-  once(event: 'close', told: () => void): unknown;
-}
 
 /** What a page's socket is told by. */
 export interface OpenPageOptions {
@@ -30,19 +16,18 @@ export interface OpenPageOptions {
 }
 
 /**
- * The open socket of one page: what is written to it, how much of that
+ * The open socket of one page: what is sent to it, whether too much of that
  * waits to be read, and whether its browser is there. The channel is written
  * on it as on any socket.
  */
 export class OpenPage {
   readonly #socket: PageWebSocket;
   readonly #options: OpenPageOptions;
+  readonly #outbox: PageOutbox;
   /** The bytes given to it, frame heads among them. */
   #given = 0;
   /** Those of its first message, once sent. */
   #first: number | undefined;
-  /** Whether it was cut: what waited for it is let go of. */
-  #cut = false;
   /** What it was found with when it was last asked whether it is there. */
   #lastAsked: { readonly waiting: number; readonly taken: number } | undefined;
   #answered = false;
@@ -54,6 +39,7 @@ export class OpenPage {
   constructor(socket: PageWebSocket, options: OpenPageOptions) {
     this.#socket = socket;
     this.#options = options;
+    this.#outbox = new PageOutbox(socket, (cause) => this.fail(cause));
     // A message over the limit is told as an error, which would crash the
     // server with no listener: `ws` closes that socket itself, 1009.
     socket.on('error', () => {});
@@ -65,12 +51,12 @@ export class OpenPage {
 
   /** Whether it may still be written to: not once it is being closed. */
   get open(): boolean {
-    return this.#socket.readyState === this.#socket.OPEN;
+    return this.#outbox.open;
   }
 
   /** How many bytes wait to be read; none once it is cut. */
   get waiting(): number {
-    return this.#cut ? 0 : this.#socket.bufferedAmount;
+    return this.#outbox.waiting;
   }
 
   /**
@@ -87,11 +73,8 @@ export class OpenPage {
       this.cut();
       return;
     }
-    // As bytes: of a text, `ws` and Node count the characters that wait.
-    const bytes = Buffer.from(text);
-    this.#given += bytes.length + headBytes(bytes.length);
+    this.#given += this.#outbox.send(text);
     this.#first ??= this.#given;
-    this.#socket.send(bytes, { binary: false });
   }
 
   /**
@@ -121,21 +104,21 @@ export class OpenPage {
     }
     this.#lastAsked = { waiting: this.waiting, taken };
     this.#answered = false;
-    this.#given += headBytes(0);
     try {
-      this.#socket.ping();
+      this.#given += this.#outbox.ping();
     } catch (cause) {
       this.fail(cause);
     }
   }
 
   /**
-   * Closes it, once what waits was read: nothing more is sent.
+   * Closes it, once what waits was read, or 30 seconds later: nothing more
+   * is sent.
    *
    * @param why - Why, for whoever reads the closing.
    */
   close(why: string): void {
-    this.#socket.close(REFUSED, why);
+    this.#outbox.close(REFUSED, why);
   }
 
   /**
@@ -145,23 +128,16 @@ export class OpenPage {
    */
   fail(cause: unknown): void {
     this.#options.reportFailure(cause);
-    this.#socket.close(SERVER_ERROR, 'The cockpit failed to serve this socket.');
+    this.#outbox.close(SERVER_ERROR, 'The cockpit failed to serve this socket.');
   }
 
   /** Ends it at once, what waits for it lost. */
   cut(): void {
-    this.#cut = true;
-    this.#socket.terminate();
+    this.#outbox.cut();
   }
 
   /** Whether too much waits, by what was given after the first message, which is taken before any of it. */
   #isOver(later: number): boolean {
     return Math.min(later, this.waiting) > WAITING_BYTES || this.#options.tooMuchWaits();
   }
-}
-
-/** The size of a frame's head as a server writes it, by the size of what it carries. */
-function headBytes(length: number): number {
-  if (length < 126) return 2;
-  return length < 65_536 ? 4 : 10;
 }
