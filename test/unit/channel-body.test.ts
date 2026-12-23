@@ -66,11 +66,14 @@ describe('a body with a limit', () => {
     expect(most.status).toBe(200);
     expect(over.status).toBe(413);
     expect(over.headers.connection).toBe('close');
-    expect(over.requestDestroyed).toBe(true);
 
+    // Closed at once, with more on its way, it would be reset and the answer lost.
     over.push('more');
-    await settle();
+    await pass(999);
+    expect(over.requestDestroyed).toBe(false);
     expect(over.pulled).toBeLessThanOrEqual(MAX_BYTES + 1);
+    await pass(1);
+    expect(over.requestDestroyed).toBe(true);
   });
 
   it('is refused when it is not whole in its time, counted from its start, whatever trickles in', async () => {
@@ -92,6 +95,7 @@ describe('a body with a limit', () => {
     await pass(1);
     expect(never.status).toBe(408);
     expect(never.headers.connection).toBe('close');
+    await pass(1000);
     expect(never.requestDestroyed).toBe(true);
   });
 });

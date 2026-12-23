@@ -53,6 +53,9 @@ const MAX_CANCELLATION_BYTES = 8 * 1024;
 /** How long such a body may take where bodies have no limits of their own. */
 const CANCELLATION_WITHIN_MS = 30_000;
 
+/** How long a client still sending the body it was refused has to read the answer, its connection open. */
+const READ_REFUSAL_MS = 1000;
+
 /** Asks a proxy between not to hold a stream's events back. */
 const UNBUFFERED = { 'x-accel-buffering': 'no' };
 
@@ -980,22 +983,34 @@ function cancelledBy(message: JsonRpcMessage): JsonRpcId | undefined {
  *
  * @param response - Its response.
  * @param refusal - The status, and the text.
- * @param cut - The request, when its body was given up on the way: destroyed
- * once the answer was written, or its client would read a broken connection
- * in place of it.
+ * @param cut - The request, its body read or given up on the way. Given up, its
+ * connection is closed a moment after the answer was written whole. Closed at
+ * once, with more of the body on its way, it is reset, and the client may lose
+ * the answer with it.
  */
 function refuse(
   response: ServerResponse,
   { refused, text }: { readonly refused: number; readonly text?: string },
   cut?: IncomingMessage,
 ): undefined {
-  if (cut !== undefined) response.once('finish', () => cut.destroy());
   response.writeHead(refused, {
     connection: 'close',
+    'content-length': String(Buffer.byteLength(text ?? '')),
     ...(refused === 405 ? { allow: 'POST' } : {}),
     ...(text === undefined ? {} : { 'content-type': 'text/plain; charset=utf-8' }),
   });
-  response.end(text);
+  if (cut === undefined || cut.readableEnded) {
+    response.end(text);
+    return undefined;
+  }
+  if (text === undefined) response.flushHeaders();
+  else response.write(text);
+  const closing = setTimeout(() => {
+    response.end();
+    cut.destroy();
+  }, READ_REFUSAL_MS);
+  // The client left first.
+  response.once('close', () => clearTimeout(closing));
   return undefined;
 }
 

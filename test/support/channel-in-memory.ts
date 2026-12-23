@@ -119,6 +119,7 @@ class RecordedResponse extends EventEmitter {
   flushHeaders(): void {}
 
   write(chunk: string): boolean {
+    if (this.headers['content-type']?.startsWith('text/plain') === true) this.body = chunk;
     for (const line of chunk.split('\n')) {
       if (!line.startsWith('data: ')) continue;
       const message: unknown = JSON.parse(line.slice('data: '.length));
