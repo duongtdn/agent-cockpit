@@ -1,6 +1,6 @@
 import { STATUS_CODES } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { headersOf, type WireAnswer } from './wire-answers.js';
+import { closingHeadersOf, type WireAnswer } from './wire-answers.js';
 
 /** A WebSocket handshake a handler took: the one way to refuse it, and whether its client is still there. */
 export interface Handshake {
@@ -33,11 +33,7 @@ export function takeHandshake(socket: Duplex): Handshake {
     refuse(answer) {
       const lines = [
         `HTTP/1.1 ${answer.status} ${STATUS_CODES[answer.status] ?? ''}`,
-        ...Object.entries({
-          ...headersOf(answer),
-          connection: 'close',
-          'content-length': String(Buffer.byteLength(answer.body ?? '')),
-        }).map(([name, value]) => `${name}: ${value}`),
+        ...Object.entries(closingHeadersOf(answer)).map(([name, value]) => `${name}: ${value}`),
       ];
       socket.end(`${lines.join('\r\n')}\r\n\r\n${answer.body ?? ''}`, () => socket.destroy());
     },

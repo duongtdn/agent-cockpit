@@ -154,18 +154,28 @@ export function errorAnswer(error: CockpitError): WireAnswer {
 
 /**
  * Writes an answer to an HTTP request. Nothing the cockpit answers may be
- * kept by a cache: its answers are the state of sessions, now.
+ * kept by a cache: it tells what stands now.
  */
 export function writeAnswer(response: ServerResponse, answer: WireAnswer): void {
   response.writeHead(answer.status, headersOf(answer)).end(answer.body);
 }
 
 /**
- * The headers an answer is written with, its own among them.
+ * The headers of an answer after which its connection ends: a handshake
+ * refused, or a request refused before the end of its body.
  *
  * @param answer - The answer.
  */
-export function headersOf(answer: WireAnswer): Record<string, string> {
+export function closingHeadersOf(answer: WireAnswer): Record<string, string> {
+  return {
+    ...headersOf(answer),
+    connection: 'close',
+    'content-length': String(Buffer.byteLength(answer.body ?? '')),
+  };
+}
+
+/** The headers every answer is written with, its own among them. */
+function headersOf(answer: WireAnswer): Record<string, string> {
   return {
     'cache-control': 'no-store',
     ...(answer.body === undefined ? {} : { 'content-type': 'application/json' }),

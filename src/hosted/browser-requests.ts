@@ -6,7 +6,7 @@ import type { FailureSite } from '../channel-server/failures.js';
 import { ChannelClosedError } from '../channel-server/held-calls.js';
 import type { ChannelServer } from '../channel-server/index.js';
 import { CHANNEL_CANCEL_BODY, CHANNEL_RESPOND_BODY } from '../channel-server/page-channel.js';
-import { announcesBody, closeAfter } from '../channel-server/refused-body.js';
+import { closeAfter, isBodyToCome } from '../channel-server/refused-body.js';
 import { isClientGone, onceOver } from '../channel-server/response-over.js';
 import { type Handshake, takeHandshake } from '../http/handshake.js';
 import { isListedHost, isListedOrigin } from '../http/origins.js';
@@ -16,8 +16,8 @@ import {
   bodyOf,
   CLOSED,
   COME_AGAIN,
+  closingHeadersOf,
   errorAnswer,
-  headersOf,
   json,
   NO_CONTENT,
   UPGRADE_REQUIRED,
@@ -307,15 +307,11 @@ export class BrowserRequests {
 
 /** Writes an answer; one given before the end of the request's body ends the connection. */
 function write(request: IncomingMessage, response: ServerResponse, answer: WireAnswer): void {
-  if (!announcesBody(request) || request.readableEnded) {
+  if (!isBodyToCome(request)) {
     writeAnswer(response, answer);
     return;
   }
-  response.writeHead(answer.status, {
-    ...headersOf(answer),
-    connection: 'close',
-    'content-length': String(Buffer.byteLength(answer.body ?? '')),
-  });
+  response.writeHead(answer.status, closingHeadersOf(answer));
   closeAfter(response, answer.body, request);
 }
 

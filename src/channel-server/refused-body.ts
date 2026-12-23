@@ -7,10 +7,10 @@ const READ_REFUSAL_MS = 1000;
 /**
  * Ends a refusal made before the end of its request's body. The client is
  * left a second to read it: a connection closed under what it still sends
- * is reset, and the answer lost with it. A request that announced no body,
- * whose body was read whole or whose client is gone, has nothing to wait for.
+ * is reset, and the answer lost with it. Where no more of a body is to come,
+ * there is nothing to wait for.
  *
- * @param response - The response, its head written: with `connection: close` for a request that announced a body.
+ * @param response - The response, its head written: with `connection: close` where more of a body is to come.
  * @param body - The answer's body; nothing for one with none.
  * @param request - The request refused.
  */
@@ -19,7 +19,7 @@ export function closeAfter(
   body: string | undefined,
   request: IncomingMessage,
 ): void {
-  if (!announcesBody(request) || request.readableEnded || request.destroyed) {
+  if (!isBodyToCome(request)) {
     response.end(body);
     return;
   }
@@ -34,10 +34,16 @@ export function closeAfter(
 }
 
 /**
- * Tells whether a request says that a body follows its head.
+ * Tells whether more of a request's body is to come: not of one that
+ * announced none, whose body was read whole, or whose client is gone.
  *
  * @param request - The request.
  */
-export function announcesBody({ headers }: IncomingMessage): boolean {
+export function isBodyToCome(request: IncomingMessage): boolean {
+  return announcesBody(request) && !request.readableEnded && !request.destroyed;
+}
+
+/** Whether a request says that a body follows its head. */
+function announcesBody({ headers }: IncomingMessage): boolean {
   return headers['transfer-encoding'] !== undefined || Number(headers['content-length'] ?? 0) > 0;
 }
