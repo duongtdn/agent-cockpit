@@ -44,6 +44,8 @@ beforeEach(async () => {
     name: 'quest',
     channel: QUEST,
     authenticate: async (token) => USERS.get(token),
+    browserUser: () => undefined,
+    origins: ['https://quest.example'],
   });
   cockpit.channel.followAssignments('check', (assignment) => told.push(assignment));
   cockpit.channel.followPresence(({ state, target }) =>

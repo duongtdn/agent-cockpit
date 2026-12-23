@@ -265,11 +265,13 @@ export interface CockpitErrorFields {
   };
   /** The request checks refused the request. */
   refused: {
-    /** The check that refused it. */
-    cause: 'remote' | 'forwarded' | 'origin' | 'host' | 'local-address' | 'terminal-off';
+    /** The check that refused it; `limit`, in a hosted cockpit alone: its user has as much open as they may. */
+    cause: 'remote' | 'forwarded' | 'origin' | 'host' | 'local-address' | 'terminal-off' | 'limit';
   };
   /** The request carries no valid token: the person must open the app's link. */
   'no-token': Record<never, never>;
+  /** In a hosted cockpit, the app knows no user of the page's browser: the person must sign in. */
+  'no-user': Record<never, never>;
   /** The server cannot be reached. */
   unreachable: Record<never, never>;
   /**
@@ -281,9 +283,15 @@ export interface CockpitErrorFields {
     /**
      * Where: the browser-facing handler, the app's `authorize`, or the
      * agent-facing listener; in a hosted cockpit, the endpoint its agents
-     * call, or the app's `authenticate`.
+     * call, or the app's `authenticate` or `browserUser`.
      */
-    where: 'handler' | 'authorize' | 'agent-listener' | 'agent-endpoint' | 'authenticate';
+    where:
+      | 'handler'
+      | 'authorize'
+      | 'agent-listener'
+      | 'agent-endpoint'
+      | 'authenticate'
+      | 'browserUser';
   };
 }
 

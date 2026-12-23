@@ -45,6 +45,7 @@ const everyField: { [C in CockpitErrorCode]: Required<CockpitErrorFields[C]> } =
   'api-error': { status: 529, detail: 'Overloaded.' },
   refused: { cause: 'origin' },
   'no-token': {},
+  'no-user': {},
   unreachable: {},
   'internal-failure': { where: 'authorize' },
   aborted: {},
@@ -316,7 +317,7 @@ describe('the types of a CockpitError', () => {
     expectTypeOf<CockpitError<'api-error'>['status']>().toEqualTypeOf<number | undefined>();
     expectTypeOf<CockpitError<'unobservable'>['cause']>().toEqualTypeOf<string>();
     expectTypeOf<CockpitError<'refused'>['cause']>().toEqualTypeOf<
-      'remote' | 'forwarded' | 'origin' | 'host' | 'local-address' | 'terminal-off'
+      'remote' | 'forwarded' | 'origin' | 'host' | 'local-address' | 'terminal-off' | 'limit'
     >();
     expectTypeOf<CockpitError<'unknown-key'>['cause']>().toEqualTypeOf<unknown>();
   });

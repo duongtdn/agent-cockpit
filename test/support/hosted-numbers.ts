@@ -45,6 +45,27 @@ export const HOSTED = {
   idLength: 256,
 } as const;
 
+/** What the browser side holds to: its bounds are a user's, and its times in milliseconds. */
+export const PAGES = {
+  requests: 32,
+  sockets: 32,
+  /** What may wait on one socket beyond its first message. */
+  waitingOnOne: 4 * 1024 * 1024,
+  /** What may wait on all of a user's. */
+  waitingInAll: 64 * 1024 * 1024,
+  /** The largest message a page may send, which closes its socket all the same. */
+  messageBytes: 1024,
+  bodyBytes: 1024 * 1024,
+  bodyMs: 30 * SECOND,
+  /** How often an open socket is asked about. */
+  beatMs: 40 * SECOND,
+  lookupMs: 10 * SECOND,
+  /** How long the connection of a refused body stands after the answer. */
+  refusedBodyMs: SECOND,
+  /** How long a socket closed waits for its page to close it too. */
+  closeMs: 30 * SECOND,
+} as const;
+
 /** The status of a request whose token could not be judged. */
 export const UNJUDGED_STATUS = 503;
 

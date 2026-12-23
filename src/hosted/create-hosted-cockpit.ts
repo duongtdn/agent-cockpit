@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { createAssignmentFollowing } from '../channel-server/assignment-following.js';
 import {
   assignedOf,
@@ -33,7 +34,10 @@ import {
 import type { CockpitError } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
 import { Admission, TOO_MANY_CALLS } from './admission.js';
+import { BrowserRequests } from './browser-requests.js';
 import { checkHostedOptions, type HostedCockpitOptions } from './hosted-options.js';
+import { PageSockets } from './page-sockets.js';
+import { PageViews } from './page-views.js';
 import { checkTarget, type HostedTarget, isUserId, Places } from './places.js';
 
 /** What every record of a hosted channel carries beside its own fields. */
@@ -64,6 +68,20 @@ interface HostedCore {
    */
   handleAgent(request: IncomingMessage, response: ServerResponse): void;
   /**
+   * Serves an HTTP request of a page's, mounted under a path of its own as
+   * `handleAgent` is: the client's `respond` and `cancel`, and why a socket
+   * of its did not open. It is served as the user `browserUser` gives, who
+   * reaches the requests and the assignments of their own agents alone. A
+   * function that needs no `this`.
+   */
+  handle(request: IncomingMessage, response: ServerResponse): void;
+  /**
+   * Serves a WebSocket upgrade of a page's, mounted as `handle` is, on the
+   * server's `upgrade` event: the channel as its user's agents have it. A
+   * function that needs no `this`.
+   */
+  upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /**
    * Ends a user's agents: every call of theirs held open, their work
    * settled `lost`, their requests `cancelled`, each told before the
    * promise is fulfilled; and forgets what they settled. The app forgets
@@ -76,10 +94,11 @@ interface HostedCore {
    */
   revoke(user: string): Promise<RevokeResult>;
   /**
-   * Tells the app of what failed while an agent was served: each an
-   * `internal-failure`, `where` `'authenticate'` for the app's own function,
-   * `'agent-endpoint'` for the rest, its `cause` what was thrown. While the
-   * app has no handler, they go to `console.error`.
+   * Tells the app of what failed while an agent or a page was served: each
+   * an `internal-failure`, `where` `'authenticate'` or `'browserUser'` for
+   * the app's own function, `'agent-endpoint'` for the rest of an agent's,
+   * `'handler'` for the rest of a page's, its `cause` what was thrown. While
+   * the app has no handler, they go to `console.error`.
    *
    * @param event - `'error'`.
    * @param handler - Receives each failure.
@@ -88,9 +107,10 @@ interface HostedCore {
    */
   on(event: 'error', handler: (error: CockpitError<'internal-failure'>) => void): () => void;
   /**
-   * Closes the cockpit: every call held open ends, nobody is told, every
-   * later request is answered 503, and `assign`, `respond` and `cancel`
-   * reject with an error with no code. Closing it again does nothing.
+   * Closes the cockpit: every call held open ends, every page's WebSocket is
+   * cut, nobody is told, every later request is answered 503, and `assign`,
+   * `respond` and `cancel` reject with an error with no code. Closing it
+   * again does nothing.
    */
   close(): Promise<void>;
 }
@@ -133,10 +153,10 @@ const NO_CONNECTION = '';
 
 /**
  * Creates a hosted cockpit: the endpoint the agents of an app's users call
- * over the network, and the app's side of the channel.
+ * over the network, what their pages call, and the app's side of the channel.
  *
  * @param options - See {@link HostedCockpitOptions}.
- * @returns The cockpit. It listens to nothing by itself: the app mounts `handleAgent`.
+ * @returns The cockpit. It listens to nothing by itself: the app mounts `handleAgent`, `handle` and `upgrade`.
  * @throws `CockpitError` `invalid-options` with every issue found.
  */
 export function createHostedCockpit<const C extends ChannelShape>(
@@ -210,6 +230,27 @@ export function createHostedCockpit<const C extends ChannelShape>(
     for (const each of [runtime, calls, work]) each.forgetBefore(new Date(past));
   }, LOOK_EVERY_MS).unref();
 
+  const views = new PageViews({
+    snapshot: (user) => ({ ...calls.snapshot(user), ...work.snapshot(user) }),
+    watch({ call, settled, assignment, presence }) {
+      const stops = [calls.watch(call, settled), work.watch(assignment, presence)];
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+  });
+  const sockets = new PageSockets({
+    viewOf: (user) => views.viewOf(user),
+    reportFailure: (cause) => failures.report('handler', cause),
+  });
+  const browser = new BrowserRequests({
+    browserUser: checked.browserUser,
+    origins: checked.origins,
+    runtime,
+    sockets,
+    reportFailure: (where, cause) => failures.report(where, cause),
+  });
+
   const members = {
     on(message: string, handler: (call: ChannelCall) => void): () => void {
       checkMessageName(declaration, message, false);
@@ -269,12 +310,15 @@ export function createHostedCockpit<const C extends ChannelShape>(
     handleAgent(request, response) {
       void admission.serve(request, () => runtime.handle(request, response));
     },
+    handle: (request, response) => browser.handle(request, response),
+    upgrade: (request, socket, head) => browser.upgrade(request, socket, head),
     async revoke(user) {
       if (!isUserId(user)) {
         throw new TypeError("Expected a user's id, a text of 1 to 256 characters.");
       }
       // First: one of theirs that a handler told of the end lets through would begin anew.
       admission.revoke(user);
+      browser.revoke(user);
       const known = places.endAllOf(user);
       // Called by a follower, it waits for the step that tells it: what is lost then is forgotten too.
       await undefined;
@@ -291,6 +335,9 @@ export function createHostedCockpit<const C extends ChannelShape>(
       clearInterval(looking);
       runtime.close();
       admission.close();
+      browser.close();
+      views.close();
+      sockets.close();
       places.clear();
     },
     // By name and value, as the runtime takes them: the declaration types them for the app.

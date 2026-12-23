@@ -397,6 +397,43 @@ page and no terminal, and knows only the channel.
   `authenticate`; the tokens themselves, how one is made, given to a person,
   kept and taken back.
 
+## The hosted cockpit's pages
+
+The app mounts `handle` and `upgrade` where the pages of its site reach them.
+A browser proves its user by the app's own cookie, which it sends whoever
+wrote the page that asks: so where a request comes from is checked first, and
+whose it is after.
+
+- **`Host` and `Origin` come before everything.** The `Host` must be that of
+  one of the app's `origins`, which stops a name of someone else's that leads
+  to the app's address, and the `Origin` one of them exactly. `SameSite` alone
+  holds back neither a sibling subdomain nor another port of the same host; a
+  WebSocket is held back by nothing else. Nothing of a user's is read, and
+  `browserUser` is not asked, before both passed. No name is let through
+  unlisted, `localhost` included, and a proxy's forwarding headers are not
+  read: whoever reaches the server can write them.
+- **A `GET` may lack the `Origin`**, as browsers send none for a page's own. It
+  is served nothing of a user's: only a refusal, or that the path is a
+  WebSocket's.
+- **A page is its user's and nobody else's.** Every record it is sent is of an
+  agent of its user, the user's id taken out of it. An id of another user's is
+  answered as one that never was.
+- **`browserUser` that fails lets nobody in**: 503, and the app is told. A user
+  revoked while it was asked, or while the request's body came, is not served on
+  what it said before: the page asks again.
+- **No CORS header is ever sent**, so that a page of another origin reads no
+  answer, and no answer may be cached.
+- **What one user may have at once**: 32 requests being served, each with a body
+  of 1 MiB at most, whole within 30 seconds. A page is asked for no message on
+  its WebSocket: one over 1 KiB closes it.
+- **A connection reset at any point ends itself alone**, never the process.
+- **Left to the app**: the session cookie, `HttpOnly`, `Secure`, `SameSite=Lax`
+  or `Strict`, best with the `__Host-` prefix, so that a sibling subdomain
+  cannot set it; TLS; a proxy that passes the `Host` on; the page reloaded at
+  sign-in and at sign-out, since what a page was shown stays in it; a rate
+  limiter, since each request costs one `browserUser`; and the trust in every
+  origin listed, whose pages can act as whoever is signed in.
+
 ## Assignments
 
 An assignment is work the app hands an agent through the channel

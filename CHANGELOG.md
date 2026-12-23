@@ -11,8 +11,10 @@ may break.
 - `@duongtdn/agent-cockpit/hosted`, a new entry: the channel alone, for an
   app's own site whose users each run their agent on their own machine and
   connect it over the network. `createHostedCockpit({ name, channel,
-  authenticate, assignments, limits })` serves the agents at `handleAgent`,
-  by the user a bearer token is of and the key its address names; its
+  authenticate, browserUser, origins, assignments, limits })` serves the
+  agents at `handleAgent`, by the user a bearer token is of and the key its
+  address names, and the site's pages at `handle` and `upgrade`, each shown
+  the channel of the user `browserUser` says it is of, and no other's; its
   `channel` has the members of `cockpit.channel` over `{ user, key }`, and
   `revoke(user)` ends a user's agents. See
   [Hosted cockpit](docs/api.md#hosted-cockpit).
@@ -32,6 +34,10 @@ may break.
   lineLimit, grace, silenceLimit } })`. New path: `POST /channel/cancel`.
   Assignments are kept in memory: a restart of the app's server keeps
   none.
+- An error code, `no-user` (401): a hosted cockpit's page whose browser is
+  signed in to no account. `refused.cause` has a new value, `'limit'`, and
+  `internal-failure.where` `'browserUser'`, both of a hosted cockpit alone: an
+  app that switches on either handles them.
 - `CockpitClient.serverTime()`: the time by the server's clock, as the
   channel's stream last told it. A page measures a presence's `silentSince`
   against it, whatever its own clock says.

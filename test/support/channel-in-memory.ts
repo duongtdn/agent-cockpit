@@ -175,6 +175,8 @@ class BodyStream extends Readable {
   readonly headers: Record<string, string>;
   readonly method: string;
   readonly url: string;
+  /** Its connection: gone with a request not read whole, or as the client closes it. */
+  readonly socket = Object.assign(new EventEmitter(), { destroyed: false });
   pulled = 0;
 
   constructor(url: string, method: string, headers: Record<string, string>) {
@@ -188,6 +190,18 @@ class BodyStream extends Readable {
   override emit(name: string | symbol, ...args: unknown[]): boolean {
     if (name === 'data') this.pulled += (args[0] as Buffer).length;
     return super.emit(name, ...args);
+  }
+
+  override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
+    if (!this.readableEnded) this.loseConnection();
+    done(error);
+  }
+
+  /** The connection is gone, its close told after the step. */
+  loseConnection(): void {
+    if (this.socket.destroyed) return;
+    this.socket.destroyed = true;
+    process.nextTick(() => this.socket.emit('close'));
   }
 
   /** Sends more of the body, or its end; nothing once the request is destroyed. */
@@ -264,6 +278,7 @@ export function sendInMemory(
     close() {
       // As Node does it: a request not answered yet goes with its connection.
       if (!response.writableEnded) request.destroy();
+      request.loseConnection();
       response.drop();
     },
     release() {

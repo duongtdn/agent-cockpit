@@ -7,6 +7,7 @@ describe('the wire’s answer to a failure', () => {
   it.each([
     [new CockpitError('refused', 'Refused.', { cause: 'origin' }), 403],
     [new CockpitError('no-token', 'No token.'), 401],
+    [new CockpitError('no-user', 'No user.'), 401],
     [new CockpitError('unknown-job', 'No job.', { jobId: 'x' }), 404],
     [
       new CockpitError('invalid-arguments', 'Bad.', { issues: [{ path: ['a'], message: 'm' }] }),

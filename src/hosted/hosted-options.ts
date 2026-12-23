@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import { z } from 'zod';
 import type { Channel } from '../channel/index.js';
 import { declarationIssues } from '../channel-server/index.js';
@@ -7,6 +8,7 @@ import {
   loopLimitsOf,
   unknownLoopLimits,
 } from '../channel-server/loop-limits.js';
+import { webOrigin } from '../http/origins.js';
 import type { ChannelShape } from '../shared/channel-shape.js';
 import { CockpitError, type Issue, issuesOf, unknownNames } from '../shared/cockpit-error.js';
 
@@ -34,6 +36,28 @@ export interface HostedCockpitOptions<C extends ChannelShape> {
   readonly authenticate: (
     token: string,
   ) => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * Whose a browser's request is: the user's id, the one `authenticate`
+   * gives for their agents, or nothing (`undefined`, `null`) for one that
+   * is signed in to no account. It is given the request as Node made it, its
+   * body not read, and reads the app's own cookie from its headers. Asked at
+   * every request of a page's and at every WebSocket handshake, once the
+   * `Host` and the `Origin` passed. It may be asynchronous. One that
+   * throws, rejects, gives anything else or takes over 10 seconds tells
+   * nothing: the request is refused, the page's streams go on trying, and
+   * `on('error')` is told, given what it threw as it is.
+   */
+  readonly browserUser: (
+    request: IncomingMessage,
+  ) => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * The app's own origins, one at least, each as a browser sends it
+   * (`https://app.example`). A browser is served only from a page of one of
+   * them, at a `Host` of one of them: `localhost` too only where it is
+   * listed. A page of a listed origin can act as whoever is signed in: list
+   * none the app does not trust as itself.
+   */
+  readonly origins: readonly string[];
   /** The assignment loop's limits, as `createCockpit` takes them. */
   readonly assignments?: {
     readonly lineLimit?: number;
@@ -56,6 +80,8 @@ export interface CheckedHostedOptions {
   readonly name: string;
   readonly channel: Channel;
   readonly authenticate: (token: string) => unknown;
+  readonly browserUser: (request: IncomingMessage) => unknown;
+  readonly origins: readonly string[];
   /** The assignment loop's limits the app gave, durations in milliseconds. */
   readonly loopLimits: CheckedLoopLimits;
   readonly callBytes: number;
@@ -63,6 +89,7 @@ export interface CheckedHostedOptions {
   readonly callsPerUser: number;
 }
 
+const ORIGINS_FORM = "Expected the app's own origins, a list of one or more.";
 const NAME_FORM = 'Expected a name of 1 or more letters, digits, _ or -.';
 
 const wholeFrom = (least: number) =>
@@ -85,6 +112,11 @@ const options = z.object({
     (value) => typeof value === 'function',
     "Expected a function from a token to its user's id.",
   ),
+  browserUser: z.custom<(request: IncomingMessage) => unknown>(
+    (value) => typeof value === 'function',
+    "Expected a function from a browser's request to its user's id.",
+  ),
+  origins: z.array(webOrigin, { error: ORIGINS_FORM }).min(1, ORIGINS_FORM),
   assignments: loopLimits.optional(),
   limits: limits.prefault({}),
 });
@@ -124,6 +156,8 @@ export function checkHostedOptions(given: unknown): CheckedHostedOptions {
     name: parsed.data.name,
     channel: channel as Channel,
     authenticate: parsed.data.authenticate,
+    browserUser: parsed.data.browserUser,
+    origins: parsed.data.origins,
     loopLimits: loopLimitsOf(parsed.data.assignments),
     ...parsed.data.limits,
   };

@@ -15,16 +15,19 @@ import {
 import { CLOCK_START, QUEST } from './channel-client.ts';
 import { type InMemoryExchange, type InMemoryRequest, sendInMemory } from './channel-in-memory.ts';
 import { isHeld, marked, type PingHabit, settle } from './channel-remote.ts';
+import { type HostedPages, type MadePages, madePages, OTHER_SITE, SITE } from './hosted-pages.ts';
 import {
   createSecrets,
   noteDigests,
+  type OfUser,
   type Secrets,
   stopNotingDigests,
+  strangersIn,
   watchConsole,
 } from './secrets.ts';
 
 export { answerTo, isHeld, pass, pingsOn, settle, since, standStill } from './channel-remote.ts';
-export { HOSTED, HOSTED_TEXT, UNJUDGED_STATUS } from './hosted-numbers.ts';
+export { HOSTED, HOSTED_TEXT, PAGES, UNJUDGED_STATUS } from './hosted-numbers.ts';
 
 /**
  * A hosted cockpit and the agents of its users, in memory: the real
@@ -86,7 +89,7 @@ export interface HostedAgent {
 }
 
 /** The hosted cockpit, its users, their agents, and all the app was told. */
-export interface HostedWorld {
+export interface HostedWorld extends HostedPages {
   readonly cockpit: HostedCockpit<typeof QUEST>;
   /** Every record told to a follower, in one order. */
   readonly told: ToldRecord[];
@@ -103,6 +106,8 @@ export interface HostedWorld {
   token(user?: string): string;
   /** Has the app's `authenticate` do this with a token from now on. */
   lookups(token: string, lookup: Lookup): void;
+  /** A text of a user's own: no page of another's may be sent it. */
+  mark(user: string): string;
   /** Every session id given to an agent, in order. */
   readonly sessionIds: string[];
   /** An agent that has called nothing yet; its user's one token unless another is given. */
@@ -123,6 +128,8 @@ interface Watched {
   readonly world: HostedWorld;
   readonly answers: InMemoryExchange[];
   readonly resolved: unknown[];
+  readonly pages: MadePages;
+  readonly ofUsers: () => OfUser[];
   heldACall: boolean;
 }
 
@@ -135,7 +142,9 @@ export const consoleSaid = (): readonly (readonly unknown[])[] => consoleLines;
 /**
  * Prepares a file's tests of hosted cockpits: the clock and the timers faked
  * before each, and after each, every cockpit closed and the search made that
- * no token, header, body, session id or digest showed anywhere.
+ * no cookie, token, header, body, session id or digest showed anywhere, that
+ * no page was sent anything of another user's nor any user's id, and that the
+ * heads of what it was answered are as they must be.
  */
 export function useHostedWorlds(): void {
   beforeEach(beginHostedWorlds);
@@ -152,14 +161,17 @@ export function beginHostedWorlds(): void {
 /** What {@link useHostedWorlds} does after a test: every cockpit closed, and the search made. */
 export async function endHostedWorlds(): Promise<void> {
   const worlds = watched.splice(0);
-  const found = worlds.flatMap(({ world, answers, resolved }) =>
-    world.secrets.foundIn({
+  const found = worlds.flatMap(({ world, answers, resolved, pages, ofUsers }) => [
+    ...strangersIn(pages.shown(), ofUsers()),
+    ...pages.wrongHeads(),
+    ...world.secrets.foundIn({
       records: [...world.told.map(({ record }) => record), ...resolved],
       errors: world.errors,
       answers,
+      pages: pages.shown(),
       console: consoleLines,
     }),
-  );
+  ]);
   // A mark of a held call's token made in a way the search does not see would go unnoticed.
   const unseen = worlds.filter(
     ({ world, heldACall }) => heldACall && world.secrets.digests() === 0,
@@ -185,6 +197,8 @@ export function hostedWorld(
   const lookups = new Map<string, Lookup>();
   const tokens = new Map<string, string>();
   const sessionIds: string[] = [];
+  const marks = new Map<string, string[]>();
+  const pages = madePages(() => cockpit, secrets);
   let rpcIds = 0;
 
   const cockpit = createHostedCockpit<typeof QUEST>({
@@ -194,6 +208,8 @@ export function hostedWorld(
       asked.push({ args, at: Date.now() });
       return lookups.get(args[0])?.();
     }) as HostedCockpitOptions<typeof QUEST>['authenticate'],
+    browserUser: pages.browserUser,
+    origins: [SITE, OTHER_SITE],
     ...options,
   });
 
@@ -326,7 +342,41 @@ export function hostedWorld(
     return known;
   }
 
+  /** Every user of the world, with what is theirs alone. */
+  function ofUsers(): OfUser[] {
+    const records = [...told.map(({ record }) => record), ...(resolved as HostedPlace[])];
+    const users = new Set([...tokens.keys(), ...marks.keys(), ...pages.users]);
+    for (const { target } of records) users.add(target.user);
+    return [...users].map((user) => ({
+      user,
+      ids: records.flatMap((record) => {
+        const { target, id, connection } = record as HostedPlace & {
+          readonly id?: string;
+          readonly connection?: string;
+        };
+        return target.user === user ? [id, connection].filter((each) => each !== undefined) : [];
+      }),
+      marks: marks.get(user) ?? [],
+    }));
+  }
+
   const world: HostedWorld = {
+    browserAsked: pages.browserAsked,
+    cookie: pages.cookie,
+    cookieOf: pages.cookieOf,
+    signs: pages.signs,
+    post: pages.post,
+    posted: pages.posted,
+    handshake: pages.handshake,
+    opens: pages.opens,
+    page: pages.page,
+    mark(user) {
+      const all = marks.get(user) ?? [];
+      marks.set(user, all);
+      const count = [...marks.values()].reduce((sum, each) => sum + each.length, 0);
+      all.push(`mark-${count + 1}.`);
+      return all.at(-1) as string;
+    },
     cockpit,
     stopHearingErrors,
     told,
@@ -373,7 +423,14 @@ export function hostedWorld(
       return kept.filter((each) => later.has(each)).map(({ line }) => line);
     },
   };
-  const watchedHere: Watched = { world, answers, resolved, heldACall: false };
+  const watchedHere: Watched = {
+    world,
+    answers,
+    resolved,
+    pages,
+    ofUsers,
+    heldACall: false,
+  };
   watched.push(watchedHere);
   return world;
 }

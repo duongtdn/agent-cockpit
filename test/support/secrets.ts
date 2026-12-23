@@ -22,17 +22,21 @@ export interface Shown {
     readonly body: unknown;
     readonly frames: readonly unknown[];
   }[];
+  /** What pages were sent: every byte as text, heads included. */
+  readonly pages?: readonly { readonly place: string; readonly text: string }[];
   /** Every line of the console: its arguments. */
   readonly console: readonly (readonly unknown[])[];
 }
 
 /** The kinds of mark. */
-type Kind = 'token' | 'header' | 'body' | 'session' | 'digest';
+type Kind = 'cookie' | 'token' | 'header' | 'body' | 'session' | 'digest';
 
 /** The marks of one run. */
 export interface Secrets {
   /** A token that carries a mark: it reads as its number to the test, and as a secret to the search. */
   token(): string;
+  /** A browser's cookie, as {@link Secrets.token} is an agent's. */
+  cookie(): string;
   /** A request header's value. */
   header(): string;
   /** A member of a body no schema knows. */
@@ -101,6 +105,7 @@ export function createSecrets(): Secrets {
   };
   const from = digests.length;
   return {
+    cookie: marked('cookie', 'ck'),
     token: marked('token', 'tok'),
     header: marked('header', 'hdr'),
     body: marked('body', 'body'),
@@ -137,9 +142,51 @@ export function createSecrets(): Secrets {
           }
         }
       }
+      for (const { place, text } of shown.pages ?? []) {
+        for (const [kind, form] of forms) if (text.includes(form)) found.add(`${kind} in ${place}`);
+      }
       return [...found];
     },
   };
+}
+
+/** What of a user's no page of another's may be sent. */
+export interface OfUser {
+  readonly user: string;
+  /** The ids of their records, and the connections of their agents. */
+  readonly ids: readonly string[];
+  /** The texts they alone wrote. */
+  readonly marks: readonly string[];
+}
+
+/** What one page was sent: whose it is, or nobody's when it was refused before that was known. */
+export interface SentToPage {
+  readonly user: string | undefined;
+  readonly place: string;
+  readonly text: string;
+}
+
+/**
+ * Looks for strangers in what pages were sent: a user's id, the page's own
+ * too, which none is ever told; and another's records, connections and texts.
+ *
+ * @param pages - What each page was sent.
+ * @param users - Every user of the run, with what is theirs.
+ * @returns Each found, as `<what> of <user> in <place>`; none when nothing is.
+ */
+export function strangersIn(pages: readonly SentToPage[], users: readonly OfUser[]): string[] {
+  const found = new Set<string>();
+  for (const { user: whose, place, text } of pages) {
+    for (const { user, ids, marks } of users) {
+      // A short name is part of many a word: as a text of its own alone.
+      const id = user.includes('@') ? user : JSON.stringify(user);
+      if (text.includes(id)) found.add(`the id of ${user} in ${place}`);
+      if (whose === user) continue;
+      if (ids.some((each) => text.includes(each))) found.add(`a record of ${user} in ${place}`);
+      if (marks.some((each) => text.includes(each))) found.add(`a text of ${user} in ${place}`);
+    }
+  }
+  return [...found];
 }
 
 /** A value's bytes in each encoding a text may hold them in, without the padding. */

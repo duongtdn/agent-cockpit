@@ -68,6 +68,7 @@ const fieldsByCode: {
   'api-error': { status: 'optional', detail: 'required' },
   refused: { cause: 'required' },
   'no-token': {},
+  'no-user': {},
   unreachable: {},
   'internal-failure': { where: 'required' },
   aborted: {},

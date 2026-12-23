@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { ChannelShape } from '../../src/channel/index.ts';
+import { z } from 'zod';
+import { assignment, type ChannelShape, defineChannel, request } from '../../src/channel/index.ts';
 import type { CockpitClient } from '../../src/client/index.ts';
 import {
   createHostedCockpit,
@@ -51,6 +52,45 @@ describe('a handler written for one cockpit', () => {
 
 /** Takes a text, and nothing else: not one that may be missing. */
 const ofText = (text: string): boolean => expectTypeOf(text).toEqualTypeOf<string>();
+
+/** A declaration of one message to follow and of one assignment. */
+const ONE = defineChannel({
+  ask: request({
+    description: 'Ask the person a question.',
+    input: z.object({ question: z.string() }),
+    output: z.object({ answer: z.string() }),
+  }),
+  check: assignment({
+    description: 'Check a piece of code.',
+    input: z.object({ code: z.string() }),
+    output: z.object({ passed: z.boolean() }),
+  }),
+});
+
+describe('a declaration of one request and one assignment', () => {
+  it('has each followed by its name alone, typed by it', () => {
+    const helpers = {
+      hosted({ channel }: HostedCockpit<typeof ONE>) {
+        // @ts-expect-error: no request of the declaration's
+        channel.follow('nope', () => {});
+        // @ts-expect-error: an assignment is no request
+        channel.follow('check', () => {});
+        channel.follow('ask', ({ message, input }) => {
+          expectTypeOf(message).toEqualTypeOf<'ask'>();
+          ofText(input.question);
+        });
+        // @ts-expect-error: no assignment of the declaration's
+        channel.followAssignments('nope', () => {});
+        channel.followAssignments('check', ({ message, input }) => {
+          expectTypeOf(message).toEqualTypeOf<'check'>();
+          ofText(input.code);
+        });
+      },
+    };
+
+    expect(Object.keys(helpers)).toHaveLength(1);
+  });
+});
 
 describe('the target of a record', () => {
   it('is a user and a key, always there, in a hosted cockpit; a key, or none, in one of sessions', () => {
@@ -120,22 +160,25 @@ describe('a hosted cockpit', () => {
       name: 'quest',
       channel: QUEST,
       authenticate: () => null,
+      browserUser: () => null,
+      origins: ['https://quest.example'],
     });
 
     expect(Object.keys(cockpit).toSorted()).toEqual([
       'channel',
       'close',
+      'handle',
       'handleAgent',
       'on',
       'revoke',
+      'upgrade',
     ]);
     expectTypeOf(cockpit).not.toHaveProperty('run');
     expectTypeOf(cockpit).not.toHaveProperty('send');
     expectTypeOf(cockpit).not.toHaveProperty('sessions');
     expectTypeOf(cockpit).not.toHaveProperty('asks');
     expectTypeOf(cockpit).not.toHaveProperty('link');
-    expectTypeOf(cockpit).not.toHaveProperty('handle');
-    for (const name of ['run', 'send', 'sessions', 'asks', 'link', 'handle']) {
+    for (const name of ['run', 'send', 'sessions', 'asks', 'link']) {
       expect(cockpit).not.toHaveProperty(name);
     }
   });

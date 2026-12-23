@@ -35,6 +35,7 @@ const MESSAGES: Readonly<Record<FailureSite, string>> = {
     'The channel failed while serving an agent: the call it made was refused, or the record it made did not reach the app.',
   authenticate:
     "The app's authenticate failed for an agent's token: whether it stands is not known.",
+  browserUser: "The app's browserUser failed for a page's request: whose it is, is not known.",
 };
 
 /**

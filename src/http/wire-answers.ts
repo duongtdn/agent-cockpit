@@ -15,7 +15,8 @@ import { type ErrorResponse, RETRY_AFTER_SECONDS, type RetryResponse } from '../
  * kind of failure in HTTP's terms:
  *
  * - 400: the request does not fit (its arguments, its answer, its prompt);
- * - 401: it carries no proof that it is the person's browser;
+ * - 401: it carries no proof that it is the person's browser, or the app
+ *   knows no user of it;
  * - 403: the request checks refuse it whatever it carries;
  * - 404: it names nothing the cockpit has (a job, a key, an id);
  * - 409: the state of the unit of work refuses it;
@@ -66,6 +67,7 @@ export const STATUS_OF_CODE: Readonly<Record<CockpitErrorCode, number>> = {
   aborted: 500,
   refused: 403,
   'no-token': 401,
+  'no-user': 401,
   unreachable: 500,
   'internal-failure': 500,
 };

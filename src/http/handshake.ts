@@ -2,8 +2,10 @@ import { STATUS_CODES } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { headersOf, type WireAnswer } from './wire-answers.js';
 
-/** A WebSocket handshake a handler took: the one way to refuse it. */
+/** A WebSocket handshake a handler took: the one way to refuse it, and whether its client is still there. */
 export interface Handshake {
+  /** Whether its connection was lost since: nobody is there to be answered. */
+  readonly gone: boolean;
   /**
    * Refuses it: writes the answer on its socket, then ends that. A browser
    * cannot read the answer; every other client can.
@@ -25,6 +27,9 @@ export interface Handshake {
 export function takeHandshake(socket: Duplex): Handshake {
   socket.on('error', () => socket.destroy());
   return {
+    get gone() {
+      return socket.destroyed;
+    },
     refuse(answer) {
       const lines = [
         `HTTP/1.1 ${answer.status} ${STATUS_CODES[answer.status] ?? ''}`,
