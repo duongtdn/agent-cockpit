@@ -55,13 +55,13 @@ export type UsersAgentOptions = (SiteOverTls | SiteWithoutTls) & {
 };
 
 /** Where a run of the program works. */
-export interface UsersFolder {
+interface UsersFolder {
   /** Another folder of the run's than the work folder. */
   readonly folder?: string;
 }
 
 /** What a test chooses about one start of an agent. */
-export interface UsersStart extends UsersFolder {
+interface UsersStart extends UsersFolder {
   /** The conversation to go on with; a new one by default. */
   readonly resume?: string;
   /** How long after its start, in milliseconds, its terminal ends itself, whoever still runs then; never by default. */

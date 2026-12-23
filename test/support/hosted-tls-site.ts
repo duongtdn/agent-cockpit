@@ -30,7 +30,7 @@ const USER = 'ann';
 export const PLACE = 'rust';
 
 /** The site's declaration: work that a model does with no tool of its own. */
-export const CLAIMS = defineChannel({
+const CLAIMS = defineChannel({
   check: assignment({
     description: 'Check whether a claim holds, with no tool: by thinking alone.',
     input: z.object({ claim: z.string() }),

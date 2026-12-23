@@ -20,7 +20,7 @@ export interface HostedSite {
 
 /** Who may sign in. */
 const USERS = ['ann', 'bob'] as const;
-export type SiteUser = (typeof USERS)[number];
+type SiteUser = (typeof USERS)[number];
 
 const tokenOf = (user: SiteUser): string => `token-of-${user}`;
 const sessionOf = (user: SiteUser): string => `session=of-${user}`;

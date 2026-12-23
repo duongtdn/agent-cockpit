@@ -17,7 +17,7 @@ import { openPage } from './browser-page.ts';
 const TOKEN = 'kq3J_x-9Zt0aPbXw2eYc8vRm4nLs6uHd1oQiGfAjK7E';
 
 /** Where a page stands when a test does not care. */
-export const PAGE_ORIGIN = 'http://127.0.0.1:8765';
+const PAGE_ORIGIN = 'http://127.0.0.1:8765';
 
 /**
  * What both clients have. Its records are typed as those of a cockpit of

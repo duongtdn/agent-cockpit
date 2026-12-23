@@ -62,7 +62,7 @@ function recordsOf(user: string): TheirRecords {
 }
 
 export const OF_ANN = recordsOf(ANN);
-export const OF_BOB = recordsOf(BOB);
+const OF_BOB = recordsOf(BOB);
 export const RECORDS: Readonly<Record<string, TheirRecords>> = { [ANN]: OF_ANN, [BOB]: OF_BOB };
 
 /** How a first message differs from one of the person's whole channel. */

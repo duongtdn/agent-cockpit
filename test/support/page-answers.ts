@@ -42,7 +42,7 @@ export const limitOf = (user: string): Reply => ({
   headers: { 'content-type': 'application/json', 'cockpit-viewer': markOf(user) as string },
 });
 
-export const NOBODY_SAID = 'The app knows no user here.';
+const NOBODY_SAID = 'The app knows no user here.';
 /** Nobody is signed in: as the cockpit says it, and as others do. */
 export const NOBODY = failed(401, { code: 'no-user', message: NOBODY_SAID });
 export const NOBODY_BY_A_PROXY: Reply = {
@@ -50,7 +50,7 @@ export const NOBODY_BY_A_PROXY: Reply = {
   body: '<!doctype html><title>Sign in</title>',
   headers: { 'content-type': 'text/html' },
 };
-export const NOBODY_BY_ANOTHER: Reply = {
+const NOBODY_BY_ANOTHER: Reply = {
   status: 401,
   body: '{"message":"Unauthorized","error":"no session"}',
   headers: { 'content-type': 'application/json' },

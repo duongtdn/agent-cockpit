@@ -56,7 +56,7 @@ export interface PageHandshake {
 }
 
 /** A handshake written by hand. */
-export interface RawHandshake {
+interface RawHandshake {
   /** The answer, once it came whole. */
   readonly answer: HandshakeAnswer | undefined;
   /** Whether the app's end of the connection is gone. */

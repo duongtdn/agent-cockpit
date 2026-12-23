@@ -11,10 +11,10 @@ import { Readable } from 'node:stream';
  */
 
 /** What serves one HTTP request: a runtime's `handle`. */
-export type ChannelHandle = (request: IncomingMessage, response: ServerResponse) => void;
+type ChannelHandle = (request: IncomingMessage, response: ServerResponse) => void;
 
 /** A message of an event stream, and when it was written, by the clock. */
-export interface WrittenEvent {
+interface WrittenEvent {
   readonly at: number;
   readonly message: unknown;
 }

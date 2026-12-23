@@ -9,7 +9,7 @@ import { type HostedWorld, PAGES } from './hosted-world.ts';
  */
 
 /** What a message takes on a page's socket: its text, and the head of each of its frames. */
-export const wireBytes = (message: unknown): number =>
+const wireBytes = (message: unknown): number =>
   withHeads(Buffer.byteLength(JSON.stringify(message)));
 
 /** What a whole frame of a large message takes. */
@@ -23,7 +23,7 @@ function withHeads(bytes: number): number {
 }
 
 /** What was told of a user since a point of `world.told`, on a page's socket. */
-export const bytesTold = (world: HostedWorld, user: string, from: number): number =>
+const bytesTold = (world: HostedWorld, user: string, from: number): number =>
   messagesFor(world.told.slice(from), user).reduce((sum, each) => sum + wireBytes(each), 0);
 
 /**

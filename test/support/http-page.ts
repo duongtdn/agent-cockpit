@@ -12,7 +12,7 @@ import { SITE, SITE_HOST } from './hosted-pages.ts';
 import { PATIENCE } from './patience.ts';
 
 /** What a page that follows was sent. */
-export interface Followed {
+interface Followed {
   readonly messages: readonly ChannelServerMessage[];
   /** Goes, as a page that is closed. */
   leave(): void;

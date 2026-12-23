@@ -48,7 +48,7 @@ export interface SiteRequest {
 }
 
 /** The requests of a site, as they come. */
-export interface SiteRequests {
+interface SiteRequests {
   /** Every request, in the order they came. */
   readonly all: readonly SiteRequest[];
   /** The calls of a tool the user's agent has open now. */

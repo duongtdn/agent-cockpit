@@ -39,7 +39,7 @@ import {
 export type PingHabit = 'at-once' | 'never' | number;
 
 /** A ping the agent was sent on a call's stream. */
-export interface SentPing {
+interface SentPing {
   readonly id: string | number;
   /** The JSON-RPC id of the call whose stream carried it. */
   readonly rpcId: string | number;
@@ -392,7 +392,7 @@ export function marked(message: Record<string, unknown>, secrets: Secrets): unkn
  * is named by its `code`. The calls of the loop's tools are left out, and
  * a presence told again in the same state, as a silence that moves tells it.
  */
-export function factsOf(told: readonly Told[]): string[] {
+function factsOf(told: readonly Told[]): string[] {
   const states = new Map<string, string>();
   return told.flatMap(([sink, record]) => {
     const { connection } = record as { connection: string };
@@ -450,7 +450,7 @@ export function pingsOn(
 export type Succession = Parameters<ChannelServer['succeed']>[2];
 
 /** An older agent and a newer one: the newer's first waiting call is given the older's place. */
-export interface TwoAgents extends RemoteChannel {
+interface TwoAgents extends RemoteChannel {
   readonly old: RemoteAgent;
   readonly newer: RemoteAgent;
 }
