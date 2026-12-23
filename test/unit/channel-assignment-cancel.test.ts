@@ -45,6 +45,7 @@ import {
   unplaced,
   waitForWork,
 } from '../support/channel-loop.ts';
+import { HOSTED } from '../support/hosted-numbers.ts';
 
 /**
  * Cancelling an assignment: always allowed while it is open. One in line is
@@ -464,6 +465,49 @@ describe('cancelling what is not open', () => {
       refused: 'already-settled',
       state: 'cancelled',
     });
+  });
+
+  it('remembers the last 200 of each owner given owners, forgets an owner’s, and those older than a time', async () => {
+    const served = await serveLoop({
+      authenticate: (token) => token,
+      ownerOf: (connection) => connection.split('/')[0] as string,
+    });
+    const connections = ['u1/a', 'u1/b', 'u2/a'] as const;
+    for (const token of connections) await holdAssignment(served, 1, { token });
+    /** Cancels an assignment queued on a connection; gives its id. */
+    async function cancelled(connection: (typeof connections)[number]): Promise<string> {
+      const { id } = await queueCheck(served, 'x', connection);
+      served.server.cancel(id);
+      return id;
+    }
+    const KNOWN = { refused: 'already-settled', state: 'cancelled' };
+    const UNKNOWN = { refused: 'unknown-id' };
+
+    const others = await cancelled('u2/a');
+    const first = await cancelled('u1/a');
+    const second = await cancelled('u1/b');
+    for (let count = 2; count < HOSTED.perOwnerKept; count += 1) await cancelled('u1/b');
+    expect(served.server.cancel(first)).toEqual(KNOWN);
+    await cancelled('u1/a');
+    expect([first, second, others].map((id) => served.server.cancel(id))).toEqual([
+      UNKNOWN,
+      KNOWN,
+      KNOWN,
+    ]);
+
+    served.server.forget('u1');
+    expect([second, others].map((id) => served.server.cancel(id))).toEqual([UNKNOWN, KNOWN]);
+
+    served.setTime(999);
+    const older = await cancelled('u1/a');
+    served.setTime(1000);
+    const newer = await cancelled('u1/a');
+    served.server.forgetBefore(new Date(at(1000)));
+    expect([others, older, newer].map((id) => served.server.cancel(id))).toEqual([
+      UNKNOWN,
+      UNKNOWN,
+      KNOWN,
+    ]);
   });
 
   it('throws once the runtime is closed, saying what was closed before', async () => {

@@ -9,6 +9,7 @@ import type {
 } from '../../src/channel-server/index.ts';
 import { createTellings } from '../../src/channel-server/tellings.ts';
 import type { ChannelAssignment, ChannelPresence } from '../../src/shared/channel.ts';
+import { HOSTED } from '../support/hosted-numbers.ts';
 
 // What an app follows of the assignment loop, alone: given the runtime's records through its
 // sinks, the session of a connection and the open assignments as the test sets them, and a clock
@@ -553,6 +554,61 @@ describe('its part of the first message', () => {
     for (let index = 1; index <= 5; index += 1) returned(`a-${index}`, 'r'.repeat(300 * KIB));
 
     expect(remembered()).toEqual(['a-3', 'a-4', 'a-5']);
+  });
+
+  describe('given the owner of each connection', () => {
+    beforeEach(() => {
+      following = createAssignmentFollowing({
+        placeOf: () => undefined,
+        ownerOf: (connection) => connection.split('/')[0] as string,
+        open: () => open,
+        tellings: createTellings(),
+        clock: () => new Date(NOW),
+      });
+    });
+
+    /** Takes and settles one of a connection's, with a result of so many KiB. */
+    function returnedBy(connection: string, id: string, kib = 0): void {
+      take(runtime(id, { connection }));
+      settle(
+        runtime(id, {
+          connection,
+          state: 'done',
+          settledAt: SETTLED,
+          output: 'r'.repeat(kib * KIB),
+        }),
+      );
+    }
+
+    it('remembers 200 settlements of each, over all its connections: the 201st drops its own first', () => {
+      returnedBy('u2/a', 'other');
+      returnedBy('u1/a', 'first');
+      const ids = Array.from({ length: HOSTED.perOwnerKept }, (_, index) => `a-${index}`);
+      for (const id of ids.slice(0, -1)) returnedBy('u1/b', id);
+      expect(remembered()).toEqual(['other', 'first', ...ids.slice(0, -1)]);
+
+      returnedBy('u1/b', ids.at(-1) as string);
+      expect(remembered()).toEqual(['other', ...ids]);
+    });
+
+    it('remembers 1 MiB of results of each, and past 64 MiB in all drops the oldest of who holds most', () => {
+      returnedBy('small/a', 'small', 100);
+      for (const id of ['big-1', 'big-2', 'big-3']) returnedBy('big/a', id, 505);
+      expect(remembered()).toEqual(['small', 'big-2', 'big-3']);
+
+      // 64 owners of 1,000 KiB, beside the 1,110 of the two: a little under 64 MiB.
+      const rest: string[] = [];
+      for (let owner = 0; owner < 64; owner += 1) {
+        for (const part of ['x', 'y']) {
+          returnedBy(`o${owner}/a`, `${owner}${part}`, 500);
+          rest.push(`${owner}${part}`);
+        }
+      }
+      expect(remembered()).toEqual(['small', 'big-2', 'big-3', ...rest]);
+
+      returnedBy('last/a', 'last', 500);
+      expect(remembered()).toEqual(['small', 'big-3', ...rest, 'last']);
+    });
   });
 
   it('does not keep a settlement that alone passes 1 MiB; the others stay, and its followers were told', () => {

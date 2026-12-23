@@ -3,16 +3,13 @@ import type { ChannelAssignment, ChannelPresence } from '../shared/channel.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
 import type { ChannelMessage } from '../shared/wire.js';
 import type { ConnectionPlace } from './connection-place.js';
-import { SETTLEMENTS_KEPT } from './recent-settlements.js';
+import { type OwnerOf, RecentSettlements } from './recent-settlements.js';
 import type {
   ChannelSinks,
   ChannelAssignment as RuntimeAssignment,
   ChannelPresence as RuntimePresence,
 } from './records.js';
 import type { Recipient, Tellings } from './tellings.js';
-
-/** How many bytes of JSON the settled assignments remembered may hold together. */
-const SETTLED_BYTES_KEPT = 1024 * 1024;
 
 /**
  * What an app follows of the assignment loop: the public records made of
@@ -83,12 +80,26 @@ export interface AssignmentFollowing {
     onAssignment: (assignment: ChannelAssignment) => void,
     onPresence: (presence: ChannelPresence) => void,
   ): () => void;
+  /**
+   * Forgets one owner's settlements.
+   *
+   * @param owner - The owner, as `ownerOf` gives it.
+   */
+  forget(owner: string): void;
+  /**
+   * Forgets the settlements older than a time.
+   *
+   * @param time - The time.
+   */
+  forgetBefore(time: Date): void;
 }
 
 /** What a following is made of. */
 export interface AssignmentFollowingOptions {
   /** What a connection's records name it by; `undefined` for a connection of no place. */
   readonly placeOf: (connection: string) => ConnectionPlace | undefined;
+  /** Whose memory of settlements a connection's is; one for all by default. */
+  readonly ownerOf?: OwnerOf | undefined;
   /** The open assignments, in the runtime's order: each connection's taken one, then its line. */
   readonly open: () => readonly RuntimeAssignment[];
   /** Tells the followers, in one order with what else the channel tells. */
@@ -110,6 +121,7 @@ interface AssignmentFollower extends Recipient<ChannelAssignment> {
  */
 export function createAssignmentFollowing({
   placeOf,
+  ownerOf,
   open,
   tellings,
   clock = () => new Date(),
@@ -121,12 +133,11 @@ export function createAssignmentFollowing({
   const places = new Map<string, ConnectionPlace | undefined>();
   /** How many assignments each connection has open. */
   const openCount = new Map<string, number>();
-  /** The ids open. */
-  const openIds = new Set<string>();
+  /** The connection of each open one, by its id: it changes when the connection's place is given to another. */
+  const openIds = new Map<string, string>();
   /** The presence of each agent in the loop, waiting or working, by connection. */
   const presences = new Map<string, ChannelPresence>();
-  const settled: { readonly record: ChannelAssignment; readonly bytes: number }[] = [];
-  let settledBytes = 0;
+  const settled = new RecentSettlements<ChannelAssignment>(ownerOf);
   const assignmentFollowers = new Set<AssignmentFollower>();
   const presenceFollowers = new Set<Recipient<ChannelPresence>>();
 
@@ -193,35 +204,46 @@ export function createAssignmentFollowing({
   }
 
   function opened(record: RuntimeAssignment): void {
-    if (!openIds.has(record.id)) {
-      openIds.add(record.id);
-      openCount.set(record.connection, (openCount.get(record.connection) ?? 0) + 1);
+    const { id, connection } = record;
+    const before = openIds.get(id);
+    if (before !== connection) {
+      openIds.set(id, connection);
+      openCount.set(connection, (openCount.get(connection) ?? 0) + 1);
+      if (before !== undefined) {
+        countDown(before);
+        // Told absent before what it had passed on: nothing else reads its place.
+        if (!openCount.has(before) && !presences.has(before)) places.delete(before);
+      }
     }
     const made = tellAssignment(record);
     tellings.tell(toldOf(made), made);
   }
 
-  function remember(record: ChannelAssignment): void {
-    const bytes = Buffer.byteLength(JSON.stringify(record));
-    // One that alone passes the bound would push every other out, and still not fit.
-    if (bytes > SETTLED_BYTES_KEPT) return;
-    settled.push({ record, bytes });
-    settledBytes += bytes;
-    while (settled.length > SETTLEMENTS_KEPT || settledBytes > SETTLED_BYTES_KEPT) {
-      settledBytes -= settled.shift()?.bytes ?? 0;
-    }
+  /** One less open on a connection. */
+  function countDown(connection: string): void {
+    const left = (openCount.get(connection) ?? 1) - 1;
+    if (left > 0) openCount.set(connection, left);
+    else openCount.delete(connection);
+  }
+
+  function remember(record: ChannelAssignment, settledAt = record.since): void {
+    settled.remember(record.id, record, {
+      connection: record.connection,
+      at: new Date(settledAt),
+      bytes: Buffer.byteLength(JSON.stringify(record)),
+    });
   }
 
   function assignmentSettled(record: RuntimeAssignment): void {
     const made = tellAssignment(record);
-    if (openIds.delete(record.id)) {
-      const left = (openCount.get(record.connection) ?? 1) - 1;
-      if (left > 0) openCount.set(record.connection, left);
-      else openCount.delete(record.connection);
+    const held = openIds.get(record.id);
+    if (held !== undefined) {
+      openIds.delete(record.id);
+      countDown(held);
     }
     try {
       // Before it is told: a handler that reads the first message finds it there.
-      remember(made);
+      remember(made, record.settledAt);
     } finally {
       tellings.tell(toldOf(made), made);
     }
@@ -277,7 +299,7 @@ export function createAssignmentFollowing({
         epoch,
         at: clock().toISOString(),
         assignments: openNow(),
-        assignmentsSettled: settled.map(({ record }) => record),
+        assignmentsSettled: settled.all(),
         presence: [...presences.values()],
       };
     },
@@ -293,5 +315,7 @@ export function createAssignmentFollowing({
         presenceFollowers.delete(presence);
       };
     },
+    forget: (owner) => settled.forget(owner),
+    forgetBefore: (time) => settled.forgetBefore(time),
   };
 }

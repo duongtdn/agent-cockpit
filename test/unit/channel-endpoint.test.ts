@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ChannelServerOptions } from '../../src/channel-server/index.ts';
 import {
   closeServedChannels,
   connectionOf,
@@ -12,6 +13,7 @@ import {
   TOKEN,
 } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
+import { HOSTED_TEXT, REMOTE } from '../support/hosted-numbers.ts';
 
 /**
  * The runtime's endpoint, served by `node:http` on loopback and called by
@@ -264,6 +266,21 @@ describe("the channel's endpoint", () => {
           "This server hands you work as assignments. Call next_assignment and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with return_<kind>, or call fail_assignment with a reason if it cannot be done, each time giving the assignment's id. Then call next_assignment again, every time, until the person tells you to stop. Wait for the result of return_<kind> or fail_assignment before you call next_assignment: never send the two calls together, since next_assignment is refused while you hold an assignment. You hold one assignment at a time.",
       },
     });
+  });
+
+  it('adds what an agent across a network does after a lost connection, below the loop’s own', async () => {
+    const instructionsOf = async (overrides: Partial<ChannelServerOptions>) => {
+      const { base } = await serveChannel({ declaration: QUEST, ...overrides });
+      const message = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} };
+      const { body } = await rpcJson(base, message);
+      return (body as { result: { instructions: string } }).result.instructions;
+    };
+    const { instructions } = HOSTED_TEXT;
+
+    const loops = await instructionsOf({});
+    expect(await instructionsOf({ remote: { ...REMOTE, instructions } })).toBe(
+      `${loops}\n\n${instructions}`,
+    );
   });
 
   it.each([{ protocolVersion: '2099-01-01' }, {}, undefined])(

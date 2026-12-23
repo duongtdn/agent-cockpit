@@ -4,7 +4,7 @@ import type { ServedCaller } from './caller.js';
 import type { EventStream } from './event-stream.js';
 import { ChannelClosedError, type HeldCall, type HeldCalls } from './held-calls.js';
 import type { JsonRpcId } from './json-rpc.js';
-import { RecentSettlements } from './recent-settlements.js';
+import { type OwnerOf, RecentSettlements } from './recent-settlements.js';
 import type { ChannelCall, ChannelSettlement, ChannelSinks } from './records.js';
 import { textResult, toolError } from './tool-results.js';
 
@@ -43,6 +43,8 @@ export interface OpeningRequest {
 /** What the registry needs. */
 export interface OpenRequestsOptions {
   readonly clock: () => Date;
+  /** Whose memory of settlements a connection's is; one for all by default. */
+  readonly ownerOf?: OwnerOf | undefined;
   /** Holds each request's call open: its stream, its progress, the agent's cancellation of it. */
   readonly held: HeldCalls;
   /** Told of each request opened and settled; what they throw is theirs to catch. */
@@ -68,11 +70,12 @@ interface Open {
 export class OpenRequests {
   readonly #options: OpenRequestsOptions;
   readonly #open = new Map<string, Open>();
-  readonly #settled = new RecentSettlements<ChannelSettlement['by']>();
+  readonly #settled: RecentSettlements<ChannelSettlement['by']>;
 
   /** @param options - See {@link OpenRequestsOptions}. */
   constructor(options: OpenRequestsOptions) {
     this.#options = options;
+    this.#settled = new RecentSettlements(options.ownerOf);
   }
 
   /**
@@ -171,13 +174,23 @@ export class OpenRequests {
    */
   lost(id: string): boolean {
     if (this.#open.has(id)) return false;
-    this.#settled.remember(id, 'lost');
+    this.#settled.remember(id, 'lost', { connection: '', at: this.#options.clock() });
     return true;
   }
 
   /** The open requests' calls, in the order they opened. */
   pending(): readonly ChannelCall[] {
     return [...this.#open.values()].map(({ call }) => call);
+  }
+
+  /** Forgets one owner's settled requests. */
+  forget(owner: string): void {
+    this.#settled.forget(owner);
+  }
+
+  /** Forgets the requests settled before a time. */
+  forgetBefore(time: Date): void {
+    this.#settled.forgetBefore(time);
   }
 
   /** Forgets the open requests, as the runtime closes: nothing is settled or told. */
@@ -212,8 +225,9 @@ export class OpenRequests {
   #takenOut(open: Open, by: ChannelSettlement['by']): ChannelSettlement {
     const { id, connection, message } = open.call;
     this.#open.delete(id);
-    this.#settled.remember(id, by);
-    return { id, connection, message, by, at: this.#options.clock().toISOString() };
+    const at = this.#options.clock();
+    this.#settled.remember(id, by, { connection, at });
+    return { id, connection, message, by, at: at.toISOString() };
   }
 }
 

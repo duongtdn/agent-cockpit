@@ -28,6 +28,7 @@ import {
   rpcResult,
 } from './json-rpc.js';
 import { OpenRequests, type Schema } from './open-requests.js';
+import type { OwnerOf } from './recent-settlements.js';
 import type {
   AssignOutcome,
   CancelOutcome,
@@ -90,6 +91,7 @@ export interface RemoteOptions extends AskingTimes {
   readonly giveAgainFirstMs: number;
   /** The same, each later time. */
   readonly giveAgainMs: number;
+  /** Added to the server's instructions: what the agent does after a lost connection. */
   readonly instructions: string;
 }
 
@@ -158,6 +160,12 @@ export interface ChannelServerOptions {
    * written to at once.
    */
   readonly remote?: RemoteOptions | undefined;
+  /**
+   * Whose memory of settlements a connection's is, where one owner has
+   * several: each owner's 200 last are then remembered, and no owner pushes
+   * out another's. Without it, the 1,000 last of all.
+   */
+  readonly ownerOf?: OwnerOf | undefined;
   /**
    * Asked first in the step of every call of the loop's tools, and of a
    * declared request whose input fits: a text refuses the call with it, as a
@@ -284,6 +292,18 @@ export interface ChannelServer {
    */
   marksOf(connection: string): readonly string[];
   /**
+   * Forgets one owner's settlements.
+   *
+   * @param owner - The owner, as `ownerOf` gives it.
+   */
+  forget(owner: string): void;
+  /**
+   * Forgets the settlements older than a time.
+   *
+   * @param time - The time.
+   */
+  forgetBefore(time: Date): void;
+  /**
    * Closes the runtime: every open stream ended with no event, nobody told;
    * from then on requests are answered 503, and answers, assignments and
    * cancellations refused. Idempotent.
@@ -315,8 +335,10 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
       reportFailure: options.reportFailure,
     },
   });
+  const { ownerOf } = options;
   const requests = new OpenRequests({
     clock,
+    ownerOf,
     held,
     told: {
       // The sink first: the presence a request changes is told after the request.
@@ -333,6 +355,7 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
   const assignments: Assignments = new Assignments({
     channel,
     clock,
+    ownerOf,
     limits: { ...ASSIGNMENT_LIMITS, ...definedOf(options.assignments) },
     givingAgain: remote && { firstMs: remote.giveAgainFirstMs, laterMs: remote.giveAgainMs },
     held,
@@ -350,7 +373,8 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     reportFailure: options.reportFailure,
     channel,
     tools,
-    instructions,
+    instructions:
+      instructions && [instructions, ...(remote ? [remote.instructions] : [])].join('\n\n'),
     clock,
     sinks,
     held,
@@ -370,6 +394,14 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     closeConnection: (connection) => assignments.closeConnection(connection),
     succeed: (from, to, how) => assignments.succeed(from, to, how),
     marksOf: (connection) => assignments.marksOf(connection),
+    forget: (owner) => {
+      requests.forget(owner);
+      assignments.forget(owner);
+    },
+    forgetBefore: (time) => {
+      requests.forgetBefore(time);
+      assignments.forgetBefore(time);
+    },
     close: () => {
       held.close();
       requests.close();

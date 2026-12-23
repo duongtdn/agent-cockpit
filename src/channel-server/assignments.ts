@@ -10,7 +10,7 @@ import { ChannelClosedError, type HeldCall, type HeldCalls } from './held-calls.
 import type { JsonRpcId } from './json-rpc.js';
 import { LOOP_ANSWER } from './loop-tools.js';
 import type { OpenRequests, Schema } from './open-requests.js';
-import { RecentSettlements } from './recent-settlements.js';
+import { type OwnerOf, RecentSettlements } from './recent-settlements.js';
 import type {
   AssignOutcome,
   CancelOutcome,
@@ -43,6 +43,8 @@ export interface AssignmentsOptions {
    * call is refused, and nothing is asked of a call before it is written to.
    */
   readonly givingAgain?: { readonly firstMs: number; readonly laterMs: number } | undefined;
+  /** Whose memory of settlements a connection's is; one for all by default. */
+  readonly ownerOf?: OwnerOf | undefined;
   /** Holds each waiting call open. */
   readonly held: HeldCalls;
   /** The declared requests: those made within an assignment end with its cancellation. */
@@ -183,7 +185,7 @@ export class Assignments {
   readonly #loops = new Map<string, Loop>();
   /** The loop of each open assignment, by id. */
   readonly #open = new Map<string, Loop>();
-  readonly #settled = new RecentSettlements<Settled>();
+  readonly #settled: RecentSettlements<Settled>;
   /** The mark of each connection's waiting call served last, kept until the connection is closed. */
   readonly #served = new Map<string, string>();
   /** How many declared requests of each connection are open. */
@@ -195,6 +197,7 @@ export class Assignments {
   /** @param options - See {@link AssignmentsOptions}. */
   constructor(options: AssignmentsOptions) {
     this.#options = options;
+    this.#settled = new RecentSettlements(options.ownerOf);
   }
 
   /**
@@ -570,6 +573,16 @@ export class Assignments {
     });
   }
 
+  /** Forgets one owner's settled assignments. */
+  forget(owner: string): void {
+    this.#settled.forget(owner);
+  }
+
+  /** Forgets the assignments settled before a time. */
+  forgetBefore(time: Date): void {
+    this.#settled.forgetBefore(time);
+  }
+
   /** Stops the loop, as the runtime closes: the timers cleared, nothing settled, nobody told. */
   close(): void {
     for (const loop of this.#loops.values()) {
@@ -926,11 +939,13 @@ export class Assignments {
     outcome: { readonly output?: unknown; readonly reason?: string } = {},
   ): ChannelAssignment {
     this.#open.delete(record.id);
-    this.#settled.remember(record.id, { state, connection: record.connection });
+    const { id, connection } = record;
+    const at = this.#options.clock();
+    this.#settled.remember(id, { state, connection }, { connection, at });
     const settled: ChannelAssignment = deepFrozen({
       ...unplaced(record),
       state,
-      settledAt: this.#now(),
+      settledAt: at.toISOString(),
       ...outcome,
     });
     this.#options.told.assignmentSettled(settled);

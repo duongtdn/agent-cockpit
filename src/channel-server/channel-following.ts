@@ -8,7 +8,7 @@ import type {
 import { CockpitError, type CockpitErrorFields } from '../shared/cockpit-error.js';
 import { deepFrozen } from '../shared/deep-frozen.js';
 import type { ConnectionPlace } from './connection-place.js';
-import { SETTLEMENTS_KEPT } from './recent-settlements.js';
+import { type OwnerOf, RecentSettlements } from './recent-settlements.js';
 import type {
   AssignOutcome,
   CancelOutcome,
@@ -26,6 +26,8 @@ export type RequestPlace = ConnectionPlace & { readonly task?: AskingTask };
 export interface ChannelFollowingOptions {
   /** What a connection's records name it by; `undefined` for a connection of no place. */
   readonly placeOf: (connection: string) => ConnectionPlace | undefined;
+  /** Whose memory of settlements a connection's is; one for all by default. */
+  readonly ownerOf?: OwnerOf | undefined;
   /** The open requests, in the order they opened. */
   readonly pending: () => readonly RuntimeCall[];
   /** Tells the followers, in one order with what else the channel tells. */
@@ -94,6 +96,18 @@ export interface ChannelFollowing {
     readonly pending: readonly ChannelRequest[];
     readonly settled: readonly ChannelSettled[];
   };
+  /**
+   * Forgets one owner's settlements.
+   *
+   * @param owner - The owner, as `ownerOf` gives it.
+   */
+  forget(owner: string): void;
+  /**
+   * Forgets the settlements older than a time.
+   *
+   * @param time - The time.
+   */
+  forgetBefore(time: Date): void;
 }
 
 /** Someone told what a message's calls bring: an `on`, a `follow`, or for a watcher, of every message. */
@@ -110,6 +124,7 @@ interface Follower<Fact> extends Recipient<Fact> {
  */
 export function createChannelFollowing({
   placeOf,
+  ownerOf,
   pending,
   tellings,
   opening = (call) => placeOf(call.connection) ?? {},
@@ -118,7 +133,7 @@ export function createChannelFollowing({
   /** The public request of each request told opened and not yet settled. */
   const requests = new Map<string, ChannelRequest>();
   /** The settlements remembered for the snapshot, oldest first. */
-  const settlements: ChannelSettled[] = [];
+  const settlements = new RecentSettlements<ChannelSettled>(ownerOf);
   /** Told each call: the `on` handlers and the watchers. */
   const callFollowers = new Set<Follower<ChannelCall>>();
   /** Told each request: the `follow` handlers. */
@@ -153,8 +168,7 @@ export function createChannelFollowing({
   function tellSettled(settlement: RuntimeSettlement, place: RequestPlace = {}): void {
     const { id, message, by, at, connection } = settlement;
     const told: ChannelSettled = deepFrozen({ id, message, by, at, connection, ...named(place) });
-    settlements.push(told);
-    if (settlements.length > SETTLEMENTS_KEPT) settlements.shift();
+    settlements.remember(id, told, { connection, at: new Date(at) });
     recorded?.settled(settlement, told, place.task);
     tellings.tell(followersOf(settlementFollowers, told), told);
   }
@@ -192,7 +206,9 @@ export function createChannelFollowing({
         for (const stop of stops) stop();
       };
     },
-    snapshot: () => ({ pending: pendingNow(), settled: [...settlements] }),
+    snapshot: () => ({ pending: pendingNow(), settled: settlements.all() }),
+    forget: (owner) => settlements.forget(owner),
+    forgetBefore: (time) => settlements.forgetBefore(time),
   };
 }
 

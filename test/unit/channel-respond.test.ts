@@ -7,6 +7,7 @@ import { type ChannelCall, ChannelClosedError } from '../../src/channel-server/i
 import { OpenRequests } from '../../src/channel-server/open-requests.ts';
 import { CockpitError, type CockpitErrorCode } from '../../src/shared/cockpit-error.ts';
 import {
+  CLOCK_START,
   cancellation,
   closeServedChannels,
   END,
@@ -21,7 +22,9 @@ import {
   toldOf,
   toolCall,
 } from '../support/channel-client.ts';
+import { callInMemory } from '../support/channel-in-memory.ts';
 import { eventually } from '../support/eventually.ts';
+import { HOSTED } from '../support/hosted-numbers.ts';
 
 /**
  * Answering a request, `respond`, checked in order and written in one
@@ -393,6 +396,61 @@ describe('the settled requests remembered', () => {
 
     await refusal(requests.respond('request-0', {}), 'unknown-id');
     expect((await refusal(requests.respond('request-1', {}), 'already-settled')).by).toBe('app');
+  });
+
+  it('are the last 200 of each owner given owners; an owner’s are forgotten, and those older than a time', async () => {
+    let now = CLOCK_START;
+    let opened: (id: string) => void = () => {};
+    const served = await serveChannel({
+      sinks: { ...recordingSinks([]), requestOpened: ({ id }) => opened(id) },
+      authenticate: (token) => token,
+      ownerOf: (connection) => connection.split('/')[0] as string,
+      clock: () => new Date(now),
+    });
+    /** Opens a request of a connection and answers it; gives its id. */
+    async function answered(connection: string): Promise<string> {
+      const id = await new Promise<string>((resolve) => {
+        opened = resolve;
+        callInMemory(served.server.handle, {
+          token: connection,
+          message: 'awaitReview',
+          arguments: { summary: 's' },
+        });
+      });
+      await served.server.respond(id, { approved: true });
+      return id;
+    }
+    const again = async (id: string) =>
+      served.server.respond(id, { approved: true }).then(
+        () => 'answered',
+        (error: CockpitError) => error.code,
+      );
+
+    const others = await answered('u2/a');
+    const first = await answered('u1/a');
+    const second = await answered('u1/b');
+    for (let count = 2; count < HOSTED.perOwnerKept; count += 1) await answered('u1/b');
+    expect(await again(first)).toBe('already-settled');
+    await answered('u1/a');
+    expect([await again(first), await again(second), await again(others)]).toEqual([
+      'unknown-id',
+      'already-settled',
+      'already-settled',
+    ]);
+
+    served.server.forget('u1');
+    expect([await again(second), await again(others)]).toEqual(['unknown-id', 'already-settled']);
+
+    now = CLOCK_START + 999;
+    const older = await answered('u1/a');
+    now = CLOCK_START + 1000;
+    const newer = await answered('u1/a');
+    served.server.forgetBefore(new Date(now));
+    expect([await again(others), await again(older), await again(newer)]).toEqual([
+      'unknown-id',
+      'unknown-id',
+      'already-settled',
+    ]);
   });
 });
 
