@@ -143,10 +143,11 @@ const KEPT_MS = 24 * 3_600_000;
 /** How often what is past its time is looked for. */
 const LOOK_EVERY_MS = 3_600_000;
 
-/** What the server's instructions add for an agent whose connection may be lost. */
+/** What the server's instructions add for an agent on another machine: its connection may be lost, and its waiting call moved to the background. */
 const INSTRUCTIONS = [
   'If next_assignment ends with an error that says it never answered, timed out, lost its connection or is not connected, nothing is wrong with your work: the network dropped or this machine slept. Call it again, up to five times in a row. Between two attempts wait about 30 seconds if you can do so without asking the person anything; if you cannot, call again at once. If the fifth fails too, stop, tell the person that the connection is down, and wait for them.',
   'If a return_... or fail_assignment ends that way, send it again exactly as it was, by the same rule: if the first one arrived, you are told so and nothing is taken twice. If you are told that the assignment is no longer yours, it is settled: do not send it again, call next_assignment.',
+  'While nothing is to be done, next_assignment may be moved to the background after about two minutes. That is normal and it goes on waiting: end your turn, and do not call it again, stop it or check on it. When the app hands you an assignment, a notification that this task completed brings it as its result: that result is your next assignment. Do it at once, as if the call had just returned, though the notification says it is no message from the person.',
 ].join('\n');
 
 /** A connection no agent has: what a place with no agent is handed to, which finds nobody. */

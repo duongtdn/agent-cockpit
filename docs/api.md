@@ -1719,6 +1719,11 @@ answer the site sees no agent. By itself Claude Code may start in `auto`, where
 a check of Anthropic's, not the person, judges what runs: a user who starts it
 otherwise has not the same asks.
 
+**A waiting call goes to the background** after about two minutes, and Claude
+Code ends its turn there. It goes on waiting: the next assignment wakes the
+agent, with no word from its person. The hosted cockpit's instructions tell
+the agent so.
+
 **A folder, one key.** Within one git repository Claude Code keeps one entry
 of a name, whatever the folder: two keys need two repositories, or folders in
 none.

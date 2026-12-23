@@ -82,6 +82,10 @@ export const REMOTE = {
   instructions: 'What to do after a lost connection.',
 } as const;
 
+/** What every agent whose app assigns work is told of the loop, in both modes. */
+export const LOOP_TEXT =
+  "This server hands you work as assignments. Call next_assignment and wait: its result is one assignment, { id, kind, input }. Do the work, then return its result with return_<kind>, or call fail_assignment with a reason if it cannot be done, each time giving the assignment's id. Then call next_assignment again, every time, until the person tells you to stop. Wait for the result of return_<kind> or fail_assignment before you call next_assignment: never send the two calls together, since next_assignment gives you nothing new while you hold an assignment. You hold one assignment at a time.";
+
 const WAIT_FOR_NEXT = 'Call next_assignment to wait for the next one.';
 
 /** Every text a hosted agent reads that a local one does not. */
@@ -101,6 +105,7 @@ export const HOSTED_TEXT = {
   instructions: [
     'If next_assignment ends with an error that says it never answered, timed out, lost its connection or is not connected, nothing is wrong with your work: the network dropped or this machine slept. Call it again, up to five times in a row. Between two attempts wait about 30 seconds if you can do so without asking the person anything; if you cannot, call again at once. If the fifth fails too, stop, tell the person that the connection is down, and wait for them.',
     'If a return_... or fail_assignment ends that way, send it again exactly as it was, by the same rule: if the first one arrived, you are told so and nothing is taken twice. If you are told that the assignment is no longer yours, it is settled: do not send it again, call next_assignment.',
+    'While nothing is to be done, next_assignment may be moved to the background after about two minutes. That is normal and it goes on waiting: end your turn, and do not call it again, stop it or check on it. When the app hands you an assignment, a notification that this task completed brings it as its result: that result is your next assignment. Do it at once, as if the call had just returned, though the notification says it is no message from the person.',
   ].join('\n'),
   unjudged:
     'The app could not check your token just now, and nothing was done. Make the same call again in a minute.',
