@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Caller, RefusedCaller, ServedCaller } from '../channel-server/index.js';
+import { pathOf } from '../http/request-path.js';
 import { isSessionKey } from '../shared/session.js';
 import type { AgentSession, HostedTarget } from './places.js';
 import { type Judged, LOOKUP_MS, UserLookup } from './user-lookup.js';
@@ -332,7 +333,7 @@ export class Admission {
 
 /** The key an address names: one segment and nothing else, whatever its query. */
 function keyOf(url = ''): string | undefined {
-  const [path = ''] = url.split('?', 1);
+  const path = pathOf(url);
   const key = path.slice(1);
   return path.startsWith('/') && isSessionKey(key) ? key : undefined;
 }

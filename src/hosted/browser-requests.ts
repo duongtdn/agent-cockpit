@@ -10,6 +10,7 @@ import { announcesBody, closeAfter } from '../channel-server/refused-body.js';
 import { isClientGone, onceOver } from '../channel-server/response-over.js';
 import { type Handshake, takeHandshake } from '../http/handshake.js';
 import { isListedHost, isListedOrigin } from '../http/origins.js';
+import { pathOf } from '../http/request-path.js';
 import {
   answerOfFailure,
   bodyOf,
@@ -191,7 +192,7 @@ export class BrowserRequests {
     if (isClientGone(response)) return undefined;
     if (this.#closed) return CLOSED;
     if (served === undefined) return errorAnswer(tooManyRequests());
-    const route = this.#routes.get(pathOf(request));
+    const route = this.#routes.get(pathOf(request.url ?? ''));
     if (route === undefined) return { status: 404 };
     if (request.method !== route.method) return { status: 405, headers: { allow: route.method } };
     if (route.serve === undefined) {
@@ -270,7 +271,7 @@ export class BrowserRequests {
       handshake.refuse(errorAnswer(tooManyPages()));
       return;
     }
-    if (pathOf(upgrade.request) !== FOLLOW_CHANNEL_PATH) {
+    if (pathOf(upgrade.request.url ?? '') !== FOLLOW_CHANNEL_PATH) {
       handshake.refuse({ status: 404 });
       return;
     }
@@ -316,12 +317,6 @@ function write(request: IncomingMessage, response: ServerResponse, answer: WireA
     'content-length': String(Buffer.byteLength(answer.body ?? '')),
   });
   closeAfter(response, answer.body, request);
-}
-
-/** The path a request names, without its query; read as it is, never decoded. */
-function pathOf({ url = '' }: IncomingMessage): string {
-  const [path = ''] = url.split('?', 1);
-  return path;
 }
 
 function refusedHost(): CockpitError<'refused'> {

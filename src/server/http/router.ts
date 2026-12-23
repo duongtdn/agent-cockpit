@@ -1,3 +1,4 @@
+import { pathOf } from '../../http/request-path.js';
 import {
   ACTIVITY_HISTORY_PATH,
   ASKS_ANSWER_PATH,
@@ -118,10 +119,4 @@ export function socketRouteOf(url: string): SocketRoute | undefined {
   if (activity !== undefined) return { route: 'follow-activity', ...activity };
   const key = keyOfTerminalPath(path);
   return key === undefined ? undefined : { route: 'terminal', key };
-}
-
-/** The URL's path, without its query; read as it is, never decoded. */
-function pathOf(url: string): string {
-  const query = url.indexOf('?');
-  return query === -1 ? url : url.slice(0, query);
 }

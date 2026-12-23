@@ -22,7 +22,7 @@ src/
                 an entry, imported only by `server/` and `hosted/`
   http/         what the browser handlers of `server/` and `hosted/` share of
                 HTTP: an answer and its status, a handshake taken or refused,
-                an origin the app lists; not an entry
+                an origin the app lists, a request's path; not an entry
   client/       `./client`: the framework-free browser client
   terminal/     `./terminal`: the mounted terminal (xterm.js)
   shared/       what both sides use: CockpitError, the wire's types
