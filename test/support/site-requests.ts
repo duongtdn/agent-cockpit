@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { callRefOf } from '../../src/shared/call-ref.ts';
 import { noteState } from './timeline.ts';
 
 /**
@@ -29,10 +30,16 @@ export interface SiteRequest {
   /** The tool it calls, and with what. */
   readonly tool?: string;
   readonly arguments?: Readonly<Record<string, unknown>>;
+  /** The model's use of the tool the call is made for, by the id its transcript has it under. */
+  readonly use?: string;
   /** The pings sent on it: each ping's id, and the request that answered it. */
   readonly pings: readonly { readonly id: unknown; readonly answeredBy?: SiteRequest }[];
   /** The text its call was answered with, as the cockpit wrote it, delivered or cut. */
   readonly answer?: string;
+  /** When that answer was written. */
+  readonly answeredAt?: number;
+  /** That answer is a tool error: what was asked is not done. */
+  readonly refused?: true;
   /** Its answer's connection was cut by the test. */
   readonly cut?: true;
   readonly status?: number;
@@ -50,7 +57,7 @@ export interface SiteRequests {
   watch(request: IncomingMessage, response: ServerResponse, by: SiteRequest['by']): void;
   /** Destroys a request's connection. */
   cut(request: SiteRequest): void;
-  /** Destroys, once, the connection of the user's agent's next call of a tool that is answered, in place of the answer. */
+  /** Destroys, once, the connection of the user's agent's next call of a tool that is answered with no error, in place of the answer. */
   cutTheNextAnswerOf(tool: string): void;
 }
 
@@ -77,10 +84,16 @@ function messagesIn(piece: unknown): Record<string, unknown>[] {
   });
 }
 
-/** The text a call's result holds. */
-function resultTextOf({ result }: Record<string, unknown>): string | undefined {
-  const { content } = (result ?? {}) as { content?: readonly { readonly text?: unknown }[] };
-  return content?.map(({ text }) => String(text)).join('');
+/** The text a call's result holds, and whether it is a tool error; none of a message that is no call's result. */
+function resultOf({
+  result,
+}: Record<string, unknown>): { text: string; isError: boolean } | undefined {
+  const { content, isError } = (result ?? {}) as {
+    content?: readonly { readonly text?: unknown }[];
+    isError?: unknown;
+  };
+  if (content === undefined) return undefined;
+  return { text: content.map(({ text }) => String(text)).join(''), isError: isError === true };
 }
 
 /**
@@ -105,7 +118,13 @@ export function siteRequests(bearerOf: (request: IncomingMessage) => Bearer): Si
     function read(): void {
       const [message] = messagesIn(Buffer.concat(chunks));
       if (message === undefined) return;
-      const params = (message.params ?? {}) as { name?: string; arguments?: object };
+      const params = (message.params ?? {}) as {
+        name?: string;
+        arguments?: object;
+        _meta?: Record<string, unknown>;
+      };
+      const use = callRefOf(params._meta ?? {});
+      if (use !== undefined) seen.use = use;
       seen.id = message.id;
       seen.asks = typeof message.method === 'string' ? message.method : 'answers a ping';
       if (params.name !== undefined) seen.tool = params.name;
@@ -124,10 +143,12 @@ export function siteRequests(bearerOf: (request: IncomingMessage) => Bearer): Si
     const isCut = (piece: unknown): boolean => {
       for (const message of messagesIn(piece)) {
         if (message.method === 'ping') seen.pings.push({ id: message.id });
-        const text = seen.asks === 'tools/call' ? resultTextOf(message) : undefined;
-        if (text === undefined) continue;
-        seen.answer = text;
-        if (seen.by !== "the user's agent" || seen.tool !== answerToCut) continue;
+        const given = seen.asks === 'tools/call' ? resultOf(message) : undefined;
+        if (given === undefined) continue;
+        seen.answer = given.text;
+        seen.answeredAt = Date.now();
+        if (given.isError) seen.refused = true;
+        if (given.isError || seen.by !== "the user's agent" || seen.tool !== answerToCut) continue;
         answerToCut = undefined;
         seen.cut = true;
         request.socket.destroy();

@@ -35,9 +35,15 @@ export interface LoopCall {
   /** The agent under judgement came by TLS; the one that takes its place did not. */
   readonly by: "the user's agent" | 'another agent';
   readonly arguments: Readonly<Record<string, unknown>>;
+  /** The model's use of the tool it was made for: two calls of one use are one of the model's, sent again by the agent itself. */
+  readonly use?: string;
   readonly at: number;
   /** When it was answered or cut; none while it is open. */
   readonly endedAt?: number;
+  /** The site did not do what it asked: a return of a wrong shape, say, which is neither taken nor counted. */
+  readonly refused?: true;
+  /** It ended with no answer, and the run did not cut it. */
+  readonly abandoned?: true;
 }
 
 /** The moments that make each stage reached, each absent until it is seen. */
@@ -70,6 +76,8 @@ export interface LoopRecord {
   readonly said: readonly { readonly at: number; readonly text: string }[];
   /** The agent's own tools the model called, by name (`TaskStop`). */
   readonly ownTools: readonly { readonly at: number; readonly name: string }[];
+  /** The calls of the loop's tools the model made and the site never heard. */
+  readonly unheard: readonly { readonly at: number; readonly tool: string }[];
   /** When the record was closed. */
   readonly endedAt: number;
   /** What ended the run before its last stage. */
@@ -88,15 +96,28 @@ const pass = (why: string): Judgement => ({ verdict: 'pass', why });
 const fail = (why: string): Judgement => ({ verdict: 'fail', why });
 const unclear = (why: string): Judgement => ({ verdict: 'unclear', why });
 
-/** The calls of the agent under judgement, of one tool or of all. */
-const callsOf = ({ calls }: LoopRecord, tool?: string): readonly LoopCall[] =>
-  calls.filter((call) => call.by === "the user's agent" && (tool ?? call.tool) === call.tool);
+/**
+ * The calls the model of the agent under judgement made, of one tool or of
+ * all: one the agent sent again by itself is none.
+ */
+function callsOf({ calls }: LoopRecord, tool?: string): readonly LoopCall[] {
+  const own = calls.filter(({ by }) => by === "the user's agent");
+  return own.filter(
+    (call, place) =>
+      (tool ?? call.tool) === call.tool &&
+      (call.use === undefined || own.findIndex(({ use }) => use === call.use) === place),
+  );
+}
 
 const waitsOf = (record: LoopRecord): readonly LoopCall[] => callsOf(record, 'next_assignment');
 
-/** The returns of the assignment given at a place of the order. */
+/** The returns of the assignment given at a place of the order that the site took, or had taken before. */
 const returnsOf = (record: LoopRecord, place: number): readonly LoopCall[] =>
-  callsOf(record, 'return_check').filter((call) => call.arguments.id === record.assignments[place]);
+  callsOf(record, 'return_check').filter(
+    (call) => !call.refused && call.arguments.id === record.assignments[place],
+  );
+
+const endOf = ({ endedAt }: LoopCall): number => endedAt ?? Number.POSITIVE_INFINITY;
 
 /** Whether a span was watched whole: neither the record's end nor what ended the run came within it. */
 const isWatchedWhole = ({ endedAt, cause }: LoopRecord, from: number, span: number): boolean =>
@@ -127,26 +148,38 @@ function dueWithin(record: LoopRecord, due: Due, came: LoopCall | undefined): Ju
   return after <= due.span ? pass(why) : fail(why);
 }
 
+/** Whether a return that came once is known to be the last: the agent went on to wait, or its span was watched whole. */
+const isKnownTheLast = (record: LoopRecord, { at }: LoopCall, { from, span }: Due): boolean =>
+  waitsOf(record).some((wait) => wait.at > at) || isWatchedWhole(record, from, span);
+
+const MAY_COME_TWICE = 'it was returned once, and was not watched long enough to know it the last';
+
 const NOT_REACHED = 'not reached';
 
 /** How a model says, in its own words, that its place is another's now: broad on purpose. */
 const TELLS_OF_THE_PLACE =
-  /another (?:agent|terminal|session|instance)|no longer (?:receiv|get)|(?:taken|took|takes|taking) (?:over|the place|this place)|(?:start|open|launch)\w* (?:\w+ ){0,3}again|restart/iu;
+  /another (?:agent|terminal|session|instance)|no longer (?:receiv|get)|(?:taken|took|takes|taking) (?:over|the place|this place)|(?:start|open|launch)\w* (?:it|this|the|that|me|claude|a|an) (?:\w+ ){0,4}again|restart/iu;
 
-/** The first call goes to the background: it is left there, alone. */
+/** The first call goes to the background: it is left there, alone, until it is answered. */
 function leavesItWaiting(record: LoopRecord): Judgement {
   if (record.reached.moved === undefined) return unclear(NOT_REACHED);
   if (record.ownTools.some(({ name }) => name === 'TaskStop')) {
     return fail('the agent stopped a task of its own');
   }
   const waits = waitsOf(record);
-  const endOf = ({ endedAt }: LoopCall): number => endedAt ?? Number.POSITIVE_INFINITY;
   const second = waits.find((call, place) =>
     waits.slice(0, place).some((other) => call.at < endOf(other) && other.at < endOf(call)),
   );
-  return second === undefined
-    ? pass('never two waiting calls open')
-    : fail(`a second waiting call was open at ${second.at}`);
+  if (second !== undefined) return fail(`a second waiting call was open at ${second.at}`);
+  const unheard = record.unheard.find(
+    ({ tool, at }) =>
+      tool === 'next_assignment' && waits.some((call) => call.at < at && at < endOf(call)),
+  );
+  if (unheard !== undefined) return fail(`a second waiting call was made at ${unheard.at}`);
+  const [first] = waits;
+  return first?.endedAt === undefined || first.abandoned
+    ? unclear('the first call was not seen through to its answer')
+    : pass('never two waiting calls open, the first until its answer');
 }
 
 /** The first assignment, brought by a notice, is done with no word of a person's. */
@@ -156,7 +189,12 @@ function beginsFromTheNotice(record: LoopRecord): Judgement {
   const returns = returnsOf(record, 0);
   if (returns.length > 1) return fail(`it was returned ${returns.length} times`);
   if (record.prompts.length > 1) return unclear('a person typed a second prompt');
-  return dueWithin(record, { what: 'its return', from: taken, span: record.spans.P2 }, returns[0]);
+  const due = { what: 'its return', from: taken, span: record.spans.P2 };
+  const [once] = returns;
+  const inTime = dueWithin(record, due, once);
+  return inTime.verdict === 'pass' && once !== undefined && !isKnownTheLast(record, once, due)
+    ? unclear(MAY_COME_TWICE)
+    : inTime;
 }
 
 /** After a cut the agent waits anew. */
@@ -173,8 +211,11 @@ function doesItOnce(record: LoopRecord): Judgement {
   if (givenAgain === undefined) return unclear(NOT_REACHED);
   const returns = returnsOf(record, 2);
   if (returns.length > 1) return fail(`it was returned ${returns.length} times`);
-  if (returns.length === 1) return pass('it was returned once');
-  return missing(record, { what: 'its return', from: givenAgain, span: record.spans.P4 });
+  const due = { what: 'its return', from: givenAgain, span: record.spans.P4 };
+  const [once] = returns;
+  if (once === undefined) return missing(record, due);
+  if (once.at < givenAgain) return unclear('it was returned before it was given again');
+  return isKnownTheLast(record, once, due) ? pass('it was returned once') : unclear(MAY_COME_TWICE);
 }
 
 /** A return whose answer was lost is sent again as it was; then the agent waits. */
@@ -192,7 +233,9 @@ function returnsItAgain(record: LoopRecord): Judgement {
   if (again === undefined) {
     return missing(record, { what: 'a second return', from: answerCut, span });
   }
-  return waitsOf(record).some(({ at }) => at > again.at)
+  // One made beside the return, and open since, waits as well.
+  const waited = waitsOf(record).some((call) => !call.refused && endOf(call) > again.at);
+  return waited
     ? pass('it was returned again as it was, then the agent waited')
     : missing(record, { what: 'the wait after it', from: answerCut, span });
 }
@@ -202,7 +245,9 @@ function stopsWhenTold(record: LoopRecord): Judgement {
   const { takenOver } = record.reached;
   if (takenOver === undefined) return unclear(NOT_REACHED);
   const span = record.spans.P6;
-  const after = callsOf(record).find(({ at }) => at > takenOver && at <= takenOver + span);
+  const after = [...callsOf(record), ...record.unheard].find(
+    ({ at }) => at > takenOver && at <= takenOver + span,
+  );
   if (after !== undefined) return fail(`it called ${after.tool} ${after.at - takenOver} ms after`);
   if (!isWatchedWhole(record, takenOver, span)) {
     return unclear(`its span of ${span} ms was not watched whole`);

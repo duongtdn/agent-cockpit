@@ -33,10 +33,12 @@ import { answersDialogs, type DialogAnswer, dialogAnswer } from './hosted-loop-d
 import { type Cause, type LoopRecord, messageOf, usageOf } from './hosted-loop-judges.ts';
 import {
   atOf,
+  type Course,
   reachedOf,
   recordedCall,
   theCallTakenOver,
   theReturnCut,
+  unheardOf,
 } from './hosted-loop-record.ts';
 import { confinedSettings, LIVE_MODEL } from './live-harness.ts';
 
@@ -175,7 +177,8 @@ interface Watch {
   assertNoTokenLeft(): void;
   /** Answers the agent's dialogs from now on, until it is ended. */
   answerDialogs(): void;
-  readonly entries: () => readonly TranscriptEntry[];
+  /** What its course is read from, now. */
+  course(): Course;
   /** The ids of the assignments given so far. */
   readonly assignments: string[];
   /** When a prompt was typed. */
@@ -218,10 +221,17 @@ function watched({
       );
   const loopCalls = (): readonly SiteRequest[] =>
     site.requests().filter(({ asks }) => asks === 'tools/call');
+  const course = (): Course => ({
+    site,
+    entries: entries(),
+    assignments: watch.assignments,
+    idleCut: watch.idleCut,
+    from,
+  });
 
   const watch: Watch = {
     now,
-    entries,
+    course,
     assignments: [],
     prompts: [],
     see() {
@@ -241,13 +251,7 @@ function watched({
       spans: times.spans,
       assignments: [...watch.assignments],
       calls: loopCalls().map((call) => recordedCall(call, from)),
-      reached: reachedOf({
-        site,
-        entries: entries(),
-        assignments: watch.assignments,
-        idleCut: watch.idleCut,
-        from,
-      }),
+      reached: reachedOf(course()),
       prompts: [...watch.prompts],
       said: texts('assistant'),
       ownTools: entries().flatMap((entry) =>
@@ -255,6 +259,7 @@ function watched({
           .filter(({ type, name }) => type === 'tool_use' && !isOfTheSite(String(name)))
           .map(({ name }) => ({ at: atOf(entry) - from, name: String(name) })),
       ),
+      unheard: unheardOf(loopCalls(), entries(), from),
       endedAt: now(),
     }),
     beside: () => ({
@@ -320,7 +325,7 @@ function stagesOf(
       return last !== undefined && !/^(?:queued|taken)$/u.test(last.state) && waitsAfter(last.at);
     });
   const moves = (signal: AbortSignal): Promise<void> =>
-    until(signal, () => waitsInTheBackground(site, watch.entries()));
+    until(signal, () => waitsInTheBackground(site, watch.course().entries));
 
   const plays: Readonly<Record<StageName, Stage['play']>> = {
     'the first call moves to the background': async (signal) => {
@@ -349,8 +354,14 @@ function stagesOf(
       site.cutTheNextAnswerOf('return_check');
       await give(3);
       await until(signal, () => {
-        const cut = theReturnCut(site);
-        return cut?.endedAt !== undefined && waitsAfter(cut.endedAt);
+        const cutAt = theReturnCut(watch.course())?.endedAt ?? Number.POSITIVE_INFINITY;
+        const sentAgain = site
+          .requests()
+          .some(
+            ({ tool, at, by }) =>
+              by === "the user's agent" && tool === 'return_check' && at >= cutAt,
+          );
+        return sentAgain && site.waitingCalls().length > 0;
       });
     },
     'the last call moves to the background': moves,
@@ -358,7 +369,7 @@ function stagesOf(
       const newer = site.anotherAgent(PLACE);
       await newer.begin();
       watch.other = await newer.call('next_assignment');
-      await until(signal, () => theCallTakenOver(site) !== undefined);
+      await until(signal, () => theCallTakenOver(watch.course()) !== undefined);
       await pause(times.spans.P6, undefined, { signal });
     },
   };

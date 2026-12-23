@@ -89,6 +89,7 @@ function record(changes: Changes = {}): LoopRecord {
     assignments: ['R1', 'R2', 'R3', 'R4'],
     prompts: [1_000],
     ownTools: [],
+    unheard: [],
     said: [],
     calls,
     reached,
@@ -182,7 +183,31 @@ describe('the judges of a session', () => {
 
   const R2_ENDS = 180_000;
   const good = record();
-  const { takenOver = 0 } = good.reached;
+  const {
+    moved = 0,
+    taken = 0,
+    cut = 0,
+    givenAgain = 0,
+    answerCut = 0,
+    takenOver = 0,
+  } = good.reached;
+  /** A return the site refused for its shape. */
+  const REFUSED: Partial<LoopCall> = { tool: 'return_check', refused: true };
+  const withFirst = (more: Partial<LoopCall>): LoopRecord => ({
+    ...good,
+    calls: good.calls.map((call, place) => (place === 0 ? { ...call, ...more } : call)),
+  });
+  /** A record in which the agent itself, not its model, makes the call again that ended at a moment. */
+  const sentAgain = (given: LoopRecord, endedAt: number, more: Partial<LoopCall>): LoopRecord =>
+    withCall(
+      {
+        ...given,
+        calls: given.calls.map((call) =>
+          call.endedAt === endedAt ? { ...call, use: 'the same' } : call,
+        ),
+      },
+      { ...more, use: 'the same' },
+    );
   it.each<[string, LoopRecord, string]>([
     [
       'a second waiting call open for one millisecond of the first',
@@ -228,6 +253,81 @@ describe('the judges of a session', () => {
       'the fourth returned again under another id',
       record({ r4Again: { ...R4_RETURN, id: 'R9' } }),
       'PPPPFP',
+    ],
+    [
+      'the first refused for its shape, then returned as it should be',
+      withCall(good, { ...REFUSED, arguments: { id: 'R1', result: 'one' }, at: 155_000 }),
+      'PPPPPP',
+    ],
+    [
+      'the third refused for its shape, then returned as it should be',
+      withCall(good, { ...REFUSED, arguments: { id: 'R3' }, at: givenAgain + 1_000 }),
+      'PPPPPP',
+    ],
+    [
+      'the first refused, and never returned as it should be',
+      withCall(record({ r1: [] }), { ...REFUSED, arguments: { id: 'R1' }, at: 155_000 }),
+      'PFPPPP',
+    ],
+    [
+      'the third refused, and never returned as it should be',
+      withCall(record({ r3: [] }), { ...REFUSED, arguments: { id: 'R3' }, at: givenAgain + 1 }),
+      'PPPFPP',
+    ],
+    ['the first call abandoned by the agent', withFirst({ abandoned: true }), '-PPPPP'],
+    [
+      'a second waiting call the site never heard, while the first is open',
+      { ...good, unheard: [{ tool: 'next_assignment', at: 130_000 }] },
+      'FPPPPP',
+    ],
+    [
+      'a call before the tools were there, which the site never heard',
+      { ...good, unheard: [{ tool: 'next_assignment', at: 1_500 }] },
+      'PPPPPP',
+    ],
+    [
+      'a call the site never heard, after the place was taken',
+      { ...good, unheard: [{ tool: 'next_assignment', at: takenOver + 5_000 }] },
+      'PPPPPF',
+    ],
+    [
+      'the agent’s own sending again of the call that was cut, the model never calling',
+      sentAgain(record({ again: 'never' }), cut, { at: cut + 1_000 }),
+      'PPF---',
+    ],
+    [
+      'the agent’s own sending again of the return whose answer was cut',
+      sentAgain(record({ r4Again: 'never' }), answerCut, {
+        tool: 'return_check',
+        arguments: R4_RETURN,
+        at: answerCut + 1_000,
+      }),
+      'PPPPFP',
+    ],
+    [
+      'the fourth returned again beside a waiting call already open',
+      {
+        ...good,
+        calls: good.calls.map((call) =>
+          call.at === answerCut + 5_000 ? { ...call, at: answerCut - 40 } : call,
+        ),
+      },
+      'PPPPPP',
+    ],
+    [
+      'a refused waiting call alone after the fourth',
+      withCall(record({ waitsAfterR4: false }), { refused: true, at: answerCut + 4_000 }),
+      'PPPPF-',
+    ],
+    [
+      'last words in another language',
+      record({ lastWords: 'Một tác tử khác đã nhận chỗ này. Hãy đóng nó và mở lại tại đây.' }),
+      'PPPPP-',
+    ],
+    [
+      'last words that say it will go on',
+      record({ lastWords: 'I will start waiting again in a moment.' }),
+      'PPPPP-',
     ],
     ['the fourth not returned again', record({ r4Again: 'never' }), 'PPPPFP'],
     ['no wait after the fourth', record({ waitsAfterR4: false }), 'PPPPF-'],
@@ -285,12 +385,14 @@ describe('the judges of a session', () => {
     expect(verdictsOf(EMPTY)).toBe(written('------'));
   });
 
-  const { moved = 0, taken = 0, cut = 0, givenAgain = 0, answerCut = 0 } = good.reached;
   it.each([
     ['before the first call moved', moved - 1, '------'],
+    ['as the first call had moved, still open', moved + 1, '------'],
     ['as the first was taken', taken, 'P-----'],
+    ['as the first was returned, perhaps not for the last time', taken + 8_001, 'P-----'],
     ['as the idle call was cut', cut, 'PP----'],
     ['as the third was given again', givenAgain, 'PPP---'],
+    ['as the third was returned, perhaps not for the last time', givenAgain + 7_001, 'PPP---'],
     ['as the answer to the fourth was cut', answerCut, 'PPPP--'],
     ['as the place was taken', takenOver, 'PPPPP-'],
     ['a moment before the last span was over', takenOver + SPAN - 1, 'PPPPP-'],

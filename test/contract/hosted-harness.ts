@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, onTestFinished } from 'vitest';
+import { whenMoved } from '../live/hosted-loop-record.ts';
 import type { AgentSession, TranscriptEntry } from '../support/agent-session.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
 import {
@@ -18,7 +19,7 @@ import {
   LOOP_TOOL,
   startHostedTlsSite,
 } from '../support/hosted-tls-site.ts';
-import { blocksOf, blockText, entryBlocks } from '../support/message-blocks.ts';
+import { blocksOf, blockText } from '../support/message-blocks.ts';
 import { PATIENCE } from '../support/patience.ts';
 import { agentFoldersOutside } from '../support/real-agent/run-root.ts';
 import { type UsersAgent, usersAgent } from '../support/real-agent/users-agent.ts';
@@ -68,27 +69,15 @@ export const returnsWhatItWasGiven = (request: LoggedRequest): ScriptedAnswer =>
   );
 
 /**
- * Tells whether the agent told its model that its waiting call goes on in the
- * background: a call of the tool was given its result, in the transcript,
- * since the one still open at the site came. The transcript may lag the site,
- * and hold the result of an earlier call alone.
+ * Tells whether the agent told its model that its waiting call, the one still
+ * open at the site, goes on in the background.
  */
 export function waitsInTheBackground(
   site: HostedTlsSite,
   entries: readonly TranscriptEntry[],
 ): boolean {
   const open = site.waitingCalls().at(-1);
-  if (open === undefined) return false;
-  const calls = new Set(
-    entries
-      .flatMap(entryBlocks)
-      .filter(({ type, name }) => type === 'tool_use' && name === LOOP_TOOL.next)
-      .map(({ id }) => id),
-  );
-  return entries
-    .filter(({ timestamp }) => Date.parse(String(timestamp)) >= open.at)
-    .flatMap(entryBlocks)
-    .some(({ type, tool_use_id }) => type === 'tool_result' && calls.has(tool_use_id));
+  return open !== undefined && whenMoved(open, entries) !== undefined;
 }
 
 /** How many times Enter is pressed on a prompt that stays in the box, as the driver does. */

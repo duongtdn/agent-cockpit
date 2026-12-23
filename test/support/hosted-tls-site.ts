@@ -81,7 +81,7 @@ export interface HostedTlsSite {
   assign(claim: string): Promise<ChannelAssignment>;
   /** Destroys a request's connection. */
   cut(request: SiteRequest): void;
-  /** Destroys, once, the connection of the user's agent's next call of a tool that is answered, in place of the answer. */
+  /** Destroys, once, the connection of the user's agent's next call of a tool that is answered with no error, in place of the answer. */
   cutTheNextAnswerOf(tool: 'next_assignment' | 'return_check'): void;
   /** Knows the second token alone, and ends what the first one's agents had open. */
   renewToken(): Promise<void>;
