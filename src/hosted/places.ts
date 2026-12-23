@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ChannelServer, GatedCall, RefusedCaller } from '../channel-server/index.js';
+import { LOOP_ANSWER } from '../channel-server/loop-tools.js';
 import { isSessionKey } from '../shared/session.js';
 
 /** A place in a hosted channel: a user of the app's, and the key of what they work on. */
@@ -57,9 +58,6 @@ const tooManyKeys = (places: number): string =>
 /** What an agent is told whose place an agent started later has. */
 const STOP =
   'Another agent, started later, now takes the work of this place. Stop: do not call next_assignment again now. Tell the person that this terminal no longer receives work, and how to have it back: close this agent and start it again here, then ask it to wait for work. An agent started again takes the place at once.';
-
-/** What a waiting call is answered whose own agent, connected anew, waits by another. */
-const REPLACED = 'Another call of yours waits in place of this one. Nothing is to be done.';
 
 /** One client of an agent's, from its `initialize` until it is ended. */
 export class AgentSession {
@@ -214,7 +212,9 @@ export class Places {
       this.#runtime.succeed(
         holder.connection,
         connection,
-        rank === holders ? { told: REPLACED, held: 'passed' } : { told: STOP, held: 'lost' },
+        rank === holders
+          ? { told: LOOP_ANSWER.replaced, held: 'passed' }
+          : { told: STOP, held: 'lost' },
       );
     }
     return undefined;

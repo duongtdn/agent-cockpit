@@ -230,7 +230,7 @@ export class Endpoint {
     const client = clientOf(given);
     // Known from here: closing the connection drops the call its body carries.
     if ('connection' in client) arrival.authenticated(client.connection);
-    if (request.method !== 'POST') return this.#turnAway(response, 405, { allow: 'POST' });
+    if (request.method !== 'POST') return this.#turnAway(response, 405);
     const { body: limits } = this.#context;
     const read = await (limits === undefined
       ? readBodyWhole(request, MAX_BODY_BYTES)
@@ -268,12 +268,8 @@ export class Endpoint {
   }
 
   /** Answers a request the runtime's own checks refuse; where bodies have limits, its connection is closed. */
-  #turnAway(
-    response: ServerResponse,
-    status: number,
-    headers: Record<string, string> = {},
-  ): undefined {
-    if (this.#context.body === undefined) return answer(response, status, headers);
+  #turnAway(response: ServerResponse, status: number): undefined {
+    if (this.#context.body === undefined) return answer(response, status);
     return refuse(response, { refused: status });
   }
 
@@ -599,7 +595,7 @@ function refuse(
   response.writeHead(refused, {
     connection: 'close',
     'content-length': String(Buffer.byteLength(text ?? '')),
-    ...(refused === 405 ? { allow: 'POST' } : {}),
+    ...allowedAt(refused),
     ...(text === undefined ? {} : { 'content-type': 'text/plain; charset=utf-8' }),
   });
   if (cut === undefined || cut.readableEnded) {
@@ -618,13 +614,14 @@ function refuse(
 }
 
 /** Answers with a status and no body; gives nothing, so that a check can `return` it. */
-function answer(
-  response: ServerResponse,
-  status: number,
-  headers: Record<string, string> = {},
-): undefined {
-  response.writeHead(status, headers).end();
+function answer(response: ServerResponse, status: number): undefined {
+  response.writeHead(status, allowedAt(status)).end();
   return undefined;
+}
+
+/** What a 405 says beside its status: the one method served. */
+function allowedAt(status: number): Record<string, string> {
+  return status === 405 ? { allow: 'POST' } : {};
 }
 
 function writeJson(

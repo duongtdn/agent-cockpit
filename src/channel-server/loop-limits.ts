@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { type Issue, unknownNames } from '../shared/cockpit-error.js';
 import { MAX_TIMER_DELAY_MS } from '../shared/timer-delay.js';
+import type { AssignmentLimits } from './assignments.js';
 
 const UNIT_MS = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 } as const;
 
@@ -45,11 +46,7 @@ export const loopLimits = z.object(
 const LIMIT_NAMES: readonly string[] = Object.keys(loopLimits.shape);
 
 /** The loop's limits an app gave, checked, durations in milliseconds: the runtime's own for each one absent. */
-export interface CheckedLoopLimits {
-  readonly lineLimit?: number;
-  readonly graceMs?: number;
-  readonly silenceLimitMs?: number;
-}
+export type CheckedLoopLimits = Partial<AssignmentLimits>;
 
 /**
  * Gives the checked limits as the runtime names them.
