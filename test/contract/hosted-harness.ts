@@ -474,25 +474,30 @@ export const returnsWhatItWasGiven = (request: LoggedRequest): ScriptedAnswer =>
 
 /**
  * Tells whether the agent told its model that its waiting call goes on in the
- * background: the call has its result in the transcript, and is still open
- * at the site.
+ * background: a call of the tool was given its result, in the transcript,
+ * since the one still open at the site came. The transcript may lag the site,
+ * and hold the result of an earlier call alone.
  */
 export function waitsInTheBackground(
   site: HostedTlsSite,
   entries: readonly TranscriptEntry[],
 ): boolean {
-  const blocks = entries.flatMap(({ message }) => {
+  const open = site.waitingCalls().at(-1);
+  if (open === undefined) return false;
+  const blocksOf = ({ message }: TranscriptEntry): readonly Readonly<Record<string, unknown>>[] => {
     const { content } = (message ?? {}) as { content?: unknown };
-    return Array.isArray(content) ? (content as Readonly<Record<string, unknown>>[]) : [];
-  });
-  const lastCall = blocks.findLast(
-    ({ type, name }) => type === 'tool_use' && name === LOOP_TOOL.next,
+    return Array.isArray(content) ? content : [];
+  };
+  const calls = new Set(
+    entries
+      .flatMap(blocksOf)
+      .filter(({ type, name }) => type === 'tool_use' && name === LOOP_TOOL.next)
+      .map(({ id }) => id),
   );
-  return (
-    site.waitingCalls().length > 0 &&
-    lastCall !== undefined &&
-    blocks.some(({ type, tool_use_id }) => type === 'tool_result' && tool_use_id === lastCall.id)
-  );
+  return entries
+    .filter(({ timestamp }) => Date.parse(String(timestamp)) >= open.at)
+    .flatMap(blocksOf)
+    .some(({ type, tool_use_id }) => type === 'tool_result' && calls.has(tool_use_id));
 }
 
 /** How many times Enter is pressed on a prompt that stays in the box, as the driver does. */
