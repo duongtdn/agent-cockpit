@@ -1,11 +1,25 @@
-import type { WebSocket } from 'ws';
-
 /** The largest amount waiting on one socket, beyond its first message, to which one record more is added. */
 const WAITING_BYTES = 4 * 1024 * 1024;
 
 /** The WebSocket close codes: what a page may not do or be, and a failure inside the server. */
 const REFUSED = 1008;
 const SERVER_ERROR = 1011;
+
+/**
+ * What of `ws`'s socket a page needs. Written out: a declaration that named
+ * `ws` would ask every app for its types.
+ */
+export interface PageWebSocket {
+  readonly readyState: number;
+  readonly OPEN: number;
+  readonly bufferedAmount: number;
+  send(bytes: Buffer, options: { readonly binary: boolean }): void;
+  ping(): void;
+  close(code: number, reason: string): void;
+  terminate(): void;
+  on(event: 'error' | 'message' | 'pong', told: () => void): unknown;
+  once(event: 'close', told: () => void): unknown;
+}
 
 /** What a page's socket is told by. */
 export interface OpenPageOptions {
@@ -21,7 +35,7 @@ export interface OpenPageOptions {
  * on it as on any socket.
  */
 export class OpenPage {
-  readonly #socket: WebSocket;
+  readonly #socket: PageWebSocket;
   readonly #options: OpenPageOptions;
   /** The bytes given to it, frame heads among them. */
   #given = 0;
@@ -37,7 +51,7 @@ export class OpenPage {
    * @param socket - Its socket, open.
    * @param options - See {@link OpenPageOptions}.
    */
-  constructor(socket: WebSocket, options: OpenPageOptions) {
+  constructor(socket: PageWebSocket, options: OpenPageOptions) {
     this.#socket = socket;
     this.#options = options;
     // A message over the limit is told as an error, which would crash the
