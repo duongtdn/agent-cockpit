@@ -83,7 +83,7 @@ export class OpenPage {
    */
   send(text: string): void {
     if (!this.open) return;
-    if (this.#first !== undefined && this.#isOverdue(this.#given - this.#first)) {
+    if (this.#first !== undefined && this.#isOver(this.#given - this.#first)) {
       this.cut();
       return;
     }
@@ -155,7 +155,7 @@ export class OpenPage {
   }
 
   /** Whether too much waits, by what was given after the first message, which is taken before any of it. */
-  #isOverdue(later: number): boolean {
+  #isOver(later: number): boolean {
     return Math.min(later, this.waiting) > WAITING_BYTES || this.#options.tooMuchWaits();
   }
 }

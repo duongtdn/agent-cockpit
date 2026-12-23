@@ -543,7 +543,7 @@ export type AsksServerMessage = AsksMessage | AskMessage | AskSettledMessage;
 /**
  * The first message on {@link FOLLOW_CHANNEL_PATH}, at each connection:
  * the requests pending, then the settlements the cockpit remembers (its
- * 1,000 most recent), oldest first; the open assignments and the agents in
+ * 1,000 most recent; of a hosted one, the user's 200), oldest first; the open assignments and the agents in
  * the assignment loop. No notice: the cockpit stores none. A request whose
  * input JSON cannot write is left out, as its call is; its settlement is told.
  */

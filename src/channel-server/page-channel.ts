@@ -29,9 +29,9 @@ export interface ChannelWatcher {
 export interface FollowedChannel {
   /**
    * Where the channel stands: the requests pending, in the order they
-   * opened, and the settlements remembered (the 1,000 most recent), oldest
-   * first; the open assignments, the settled ones remembered, each agent in
-   * the assignment loop, and this process's epoch.
+   * opened, and the settlements remembered, oldest first; the open
+   * assignments, the settled ones remembered, each agent in the assignment
+   * loop, and this process's epoch.
    */
   snapshot(): Omit<ChannelMessage, 'type'>;
   /**
