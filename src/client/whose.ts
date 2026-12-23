@@ -1,9 +1,6 @@
 import { CockpitError, isCockpitError } from '../shared/cockpit-error.js';
 import { VIEWER_HEADER } from '../shared/wire.js';
-import { failureOfAnswer } from './wire-error.js';
-
-/** What the cockpit answers a plain GET on a WebSocket's path whose checks pass. */
-export const UPGRADE_REQUIRED = 426;
+import { failureOfAnswer, UPGRADE_REQUIRED } from './wire-error.js';
 
 /** What says that nobody is signed in, whoever wrote it. */
 const UNAUTHORIZED = 401;

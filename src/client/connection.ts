@@ -8,8 +8,7 @@ import {
 } from '../shared/wire.js';
 import { boundAnswer } from './answer-bound.js';
 import type { TokenKeeper } from './token.js';
-import { UPGRADE_REQUIRED } from './whose.js';
-import { failureOfAnswer, unreachable } from './wire-error.js';
+import { failureOfAnswer, UPGRADE_REQUIRED, unreachable } from './wire-error.js';
 
 /** What the cockpit answers an operation that succeeded and gives nothing. */
 const NO_CONTENT = 204;

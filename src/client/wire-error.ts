@@ -1,6 +1,9 @@
 import { CockpitError, type CockpitErrorCode } from '../shared/cockpit-error.js';
 import { isRetryResponse, type RetryResponse } from '../shared/wire.js';
 
+/** What the cockpit answers a plain GET on a WebSocket's path whose checks pass. */
+export const UPGRADE_REQUIRED = 426;
+
 /**
  * An `unreachable` error: the server cannot be reached, or what answers is
  * not the cockpit (a proxy's page while the app restarts, a server of

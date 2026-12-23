@@ -335,17 +335,27 @@ function standsAs(held: ChannelAssignment | undefined, listed: ChannelAssignment
   return held.state !== 'queued' || listed.state !== 'queued' || held.place === listed.place;
 }
 
+/** Where a record is, as it says it: its `session` and its `target`, each left out where it has none. */
+function placeOf({
+  session,
+  target,
+}: Pick<ChannelPresence, 'session' | 'target'>): Pick<ChannelPresence, 'session' | 'target'> {
+  return {
+    ...(session === undefined ? {} : { session }),
+    ...(target === undefined ? {} : { target }),
+  };
+}
+
 /** An open assignment the server knows nothing of, as lost: no place, when it was taken kept. */
 function lostOf(held: ChannelAssignment, at: string): ChannelAssignment {
-  const { id, message, input, since, connection, session, target } = held;
+  const { id, message, input, since, connection } = held;
   return {
     id,
     message,
     input,
     since,
     connection,
-    ...(session === undefined ? {} : { session }),
-    ...(target === undefined ? {} : { target }),
+    ...placeOf(held),
     state: 'lost',
     ...(held.state === 'taken' ? { takenAt: held.takenAt } : {}),
     settledAt: at,
@@ -370,14 +380,13 @@ function takeAssignment(subscriber: AssignmentSubscriber, assignment: ChannelAss
  */
 function takePresences(subscriber: PresenceSubscriber, message: FirstMessage): void {
   const listed = new Set(message.presence.map(({ connection }) => connection));
-  for (const [connection, { session, target }] of [...subscriber.told]) {
+  for (const [connection, told] of [...subscriber.told]) {
     if (listed.has(connection)) continue;
     takePresence(subscriber, {
       state: 'absent',
       since: message.at,
       connection,
-      ...(session === undefined ? {} : { session }),
-      ...(target === undefined ? {} : { target }),
+      ...placeOf(told),
     });
   }
   for (const each of message.presence) {
@@ -419,15 +428,14 @@ function takeCall(subscriber: CallSubscriber, call: ChannelCall): void {
 /** A settlement: told to a follow that gave its request, once. */
 function takeSettled(subscriber: CallSubscriber, settled: ChannelSettled): void {
   if (!subscriber.given.delete(settled.id)) return;
-  const { id, message, by, at, connection, session, target } = settled;
+  const { id, message, by, at, connection } = settled;
   const told: ChannelSettled = {
     id,
     message,
     by,
     at,
     connection,
-    ...(session === undefined ? {} : { session }),
-    ...(target === undefined ? {} : { target }),
+    ...placeOf(settled),
   };
   if (subscriber.settled !== undefined) callEach([subscriber.settled], told);
 }
