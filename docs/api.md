@@ -1810,7 +1810,8 @@ becomes visible and as its window gets the focus, the client asks its socket's p
 by a plain `GET`, with the browser's cookie of that moment, one question at a time.
 Another user's mark, or a `401`, is as above. Where the answer does not tell (`403`,
 `429`, `5xx`, the network, none in 15 seconds) it asks again after 1 second, then
-longer up to 30, while the page is visible; `on('error')` is told nothing of it. Where
+longer up to 30, while the page is visible; `on('error')` is told nothing of it. While
+whoever is signed in has 32 pages open, as many as may be, no answer tells. Where
 there is no `document` it never asks. A page nobody looks at may go on showing its
 first user's work: for 40 seconds where the app ended their sign-in (below), else
 until it connects again or is looked at.
@@ -1837,20 +1838,20 @@ Below is what the client speaks with the server, for the app's logs and proxy.
 **What a page's request is answered**, the first that holds; a handshake is
 refused by the same checks, but for the body's:
 
-| Status | When                                                                                                                                                                                                             |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 503    | The cockpit is closed.                                                                                                                                                                                           |
-| 403    | `refused`, `cause` `'host'`: its `Host` is that of no listed origin. A proxy in front must pass the `Host` on; forwarding headers are not read.                                                                  |
-| 403    | `refused`, `cause` `'origin'`: its `Origin` is not listed; or it has none and is a handshake or anything but a `GET`.                                                                                            |
-| 401    | `no-user`: `browserUser` knows no user of it. The person must sign in.                                                                                                                                           |
-| 503    | `browserUser` threw, gave no user's id or took over 10 seconds. Reported by `on('error')`.                                                                                                                       |
-| 403    | `refused`, `cause` `'limit'`: 32 requests of the user are being served already; for a handshake, and for the `GET` that asks why one failed, 32 of their pages are open, or over 64 MiB waits for these to read. |
-| 404    | The path is none of the three.                                                                                                                                                                                   |
-| 405    | The method is not the path's; `Allow` names it.                                                                                                                                                                  |
-| 413    | Its body is over 1 MiB.                                                                                                                                                                                          |
-| 408    | Its body did not come whole within 30 seconds.                                                                                                                                                                   |
-| 500    | A body parser of the app's read its body first, or anything else of the server's failed. Reported by `on('error')`.                                                                                              |
-| 503    | With `Retry-After` and a body that asks for the request again: the user was revoked while it was on its way. The client makes it again, once.                                                                    |
+| Status | When                                                                                                                                                                                                |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 503    | The cockpit is closed.                                                                                                                                                                              |
+| 403    | `refused`, `cause` `'host'`: its `Host` is that of no listed origin. A proxy in front must pass the `Host` on; forwarding headers are not read.                                                     |
+| 403    | `refused`, `cause` `'origin'`: its `Origin` is not listed; or it has none and is a handshake or anything but a `GET`.                                                                               |
+| 401    | `no-user`: `browserUser` knows no user of it. The person must sign in.                                                                                                                              |
+| 503    | `browserUser` threw, gave no user's id or took over 10 seconds. Reported by `on('error')`.                                                                                                          |
+| 403    | `refused`, `cause` `'limit'`: 32 requests of the user are being served already; for a handshake, and for the `GET` of its path, 32 of their pages are open, or over 64 MiB waits for these to read. |
+| 404    | The path is none of the three.                                                                                                                                                                      |
+| 405    | The method is not the path's; `Allow` names it.                                                                                                                                                     |
+| 413    | Its body is over 1 MiB.                                                                                                                                                                             |
+| 408    | Its body did not come whole within 30 seconds.                                                                                                                                                      |
+| 500    | A body parser of the app's read its body first, or anything else of the server's failed. Reported by `on('error')`.                                                                                 |
+| 503    | With `Retry-After` and a body that asks for the request again: the user was revoked while it was on its way. The client makes it again, once.                                                       |
 
 After these, the operation's own refusal: `unknown-id` for an id never given,
 forgotten, or of another user's, all three alike; `already-settled`;
