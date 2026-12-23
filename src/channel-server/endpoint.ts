@@ -34,9 +34,6 @@ const MAX_BODY_BYTES = 16 * 1024 * 1024;
 /** The largest body read of a request whose token could not be judged: a cancellation is far smaller. */
 const MAX_CANCELLATION_BYTES = 8 * 1024;
 
-/** How long such a body may take where bodies have no limits of their own. */
-const CANCELLATION_WITHIN_MS = 30_000;
-
 /** The loop's own arguments, checked as a message's input is: the id a result or a failure names, a failure's reason. */
 const ASSIGNMENT_ID = z.string();
 const FAILURE_REASON = z.string().min(1);
@@ -248,11 +245,11 @@ export class Endpoint {
    */
   async #cancelUnjudged(
     request: IncomingMessage,
-    mayCancel: readonly ServedCaller[],
+    { calls, withinMs }: NonNullable<RefusedCaller['mayCancel']>,
   ): Promise<void> {
     const read = await readBodyWithin(request, {
       maxBytes: MAX_CANCELLATION_BYTES,
-      withinMs: this.#context.body?.withinMs ?? CANCELLATION_WITHIN_MS,
+      withinMs,
     });
     if (!('text' in read)) return;
     let body: unknown;
@@ -263,7 +260,7 @@ export class Endpoint {
     }
     // The calls held now, not when the token was looked up.
     const cancelled = cancelledBy(classify(body));
-    if (cancelled !== undefined) this.#context.held.cancelOf(mayCancel, cancelled);
+    if (cancelled !== undefined) this.#context.held.cancelOf(calls, cancelled);
   }
 
   /**

@@ -20,7 +20,7 @@ import {
   twoAgents,
   useRemoteChannels,
 } from '../support/channel-remote.ts';
-import { HOSTED_TEXT, REMOTE } from '../support/hosted-numbers.ts';
+import { HOSTED, HOSTED_TEXT, REMOTE } from '../support/hosted-numbers.ts';
 
 // A connection's place in the loop given to another: to a newer agent, the older's work lost and
 // its line passed on; to the same agent connected anew, the work it holds passed as well.
@@ -354,7 +354,7 @@ describe('what happens while a place is given over', () => {
     const world = twoAgents(LOST, { body: { maxBytes: 4096, withinMs: 30_000 } });
     const waiting = await world.old.wait({ rpcId: 7 });
     const text = JSON.stringify(cancellation(7));
-    const mayCancel = [waiting.caller() as ServedCaller];
+    const mayCancel = { calls: [waiting.caller() as ServedCaller], withinMs: HOSTED.bodyMs };
     const from = world.told.length;
 
     const unjudged = await world.old.send(

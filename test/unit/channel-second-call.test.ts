@@ -160,7 +160,7 @@ describe('a second waiting call of a connection', () => {
           as: {
             refused: 503,
             text: HOSTED_TEXT.unjudged,
-            mayCancel: [first.caller() as ServedCaller],
+            mayCancel: { calls: [first.caller() as ServedCaller], withinMs: HOSTED.bodyMs },
           },
         }),
     ],

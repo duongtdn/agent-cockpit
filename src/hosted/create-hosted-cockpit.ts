@@ -178,6 +178,7 @@ export function createHostedCockpit<const C extends ChannelShape>(
   );
   const admission = new Admission({
     requestsPerUser: checked.callsPerUser,
+    bodyWithinMs: BODY_WITHIN_MS,
     authenticate: checked.authenticate,
     reportFailure: (cause) => failures.report('authenticate', cause),
     sessionOf: (target, id) => places.find(target, id),

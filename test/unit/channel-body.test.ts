@@ -154,7 +154,10 @@ async function twoAgents() {
 
 /** The options of a request whose token could not be judged, which may end these calls. */
 function unjudged(...calls: readonly RemoteExchange[]): SendOptions {
-  const mayCancel = calls.map((call) => call.caller() as ServedCaller);
+  const mayCancel = {
+    calls: calls.map((call) => call.caller() as ServedCaller),
+    withinMs: HOSTED.bodyMs,
+  };
   return { as: { refused: 503, text: HOSTED_TEXT.unjudged, mayCancel }, exact: true };
 }
 

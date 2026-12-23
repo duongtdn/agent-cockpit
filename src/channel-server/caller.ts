@@ -43,10 +43,11 @@ export interface RefusedCaller {
   /**
    * With 503, for a token that could not be judged: the callers of the held
    * calls opened with this very token, on the session the request names. Its
-   * body is then read, 8 KiB at most, and a cancellation in it that names
-   * one of those calls ends that call; nothing else of it is acted on.
+   * body is then read, 8 KiB at most and for `withinMs`, and a cancellation
+   * in it that names one of those calls ends that call; nothing else of it is
+   * acted on.
    */
-  readonly mayCancel?: readonly ServedCaller[];
+  readonly mayCancel?: { readonly calls: readonly ServedCaller[]; readonly withinMs: number };
 }
 
 /** A call as the gate is asked about it: one of a tool of the loop, or a declared request whose input fits. */

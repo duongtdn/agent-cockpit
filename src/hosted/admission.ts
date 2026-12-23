@@ -20,6 +20,8 @@ export const TOO_MANY_CALLS = 'Too many calls of yours are open: end one, then c
 export interface AdmissionOptions {
   /** How many requests of one user's may be received at once. */
   readonly requestsPerUser: number;
+  /** How long a request's body may take to come whole. */
+  readonly bodyWithinMs: number;
   /** The app's function, its answer unchecked. */
   readonly authenticate: (token: string) => unknown;
   /** Told what the app's function failed with, for a request. */
@@ -167,8 +169,9 @@ export class Admission {
     if (judged.is === 'nobody' || judged.is === 'revoked') return { refused: 401 };
     if (judged.is === 'failed') {
       this.#options.reportFailure(judged.cause);
-      const mayCancel = this.#mayCancel(mark, request, arrival);
-      return { refused: 503, text: UNJUDGED, ...(mayCancel && { mayCancel }) };
+      const calls = this.#mayCancel(mark, request, arrival);
+      const withinMs = this.#options.bodyWithinMs;
+      return { refused: 503, text: UNJUDGED, ...(calls && { mayCancel: { calls, withinMs } }) };
     }
     const { user } = judged;
     if (this.#isFull(user)) return { refused: 429, text: TOO_MANY_CALLS };

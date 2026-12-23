@@ -260,7 +260,7 @@ describe('the answer to a ping', () => {
           as: {
             refused: 503,
             text: HOSTED_TEXT.unjudged,
-            mayCancel: [call.caller() as ServedCaller],
+            mayCancel: { calls: [call.caller() as ServedCaller], withinMs: HOSTED.bodyMs },
           },
         }),
       status: 503,
