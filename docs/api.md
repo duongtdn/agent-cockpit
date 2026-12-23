@@ -13,9 +13,10 @@ on the server and in the browser, remembered for the session, asked in the
 terminal alone), the
 browser's client and terminal, and access: opening beyond loopback, the
 app's token on its own routes and its renewal, and the failures the app is
-told of, the one-shot call, and the Claude Code driver, complete: its options, a job's
-driver part, the agent's version, the start-up dialogs, failed turns,
-background tasks and compaction. This reference lists exactly what the package
+told of, the one-shot call, the hosted cockpit with its client and the
+commands that connect a user's agent, and the Claude Code driver, complete:
+its options, a job's driver part, the agent's version, the start-up dialogs,
+failed turns, background tasks and compaction. This reference lists exactly what the package
 exports today; a test compares the export tables and the error
 table below with the code, so they cannot drift apart.
 
@@ -1578,6 +1579,7 @@ const cockpit = createHostedCockpit({
   browserUser: async (request) => users.ofCookie(request.headers.cookie),
   origins: ['https://quest.example'],
 });
+// Express: `const app = express()`, and `const server = createServer(app)` of `node:http`, which listens.
 app.use('/agent', (request, response) => cockpit.handleAgent(request, response));
 app.use('/cockpit', (request, response) => cockpit.handle(request, response));
 server.on('upgrade', (request, socket, head) => {
@@ -1590,15 +1592,15 @@ server.on('upgrade', (request, socket, head) => {
 await cockpit.channel.assign({ user: 'ann', key: 'rust-3' }, 'check', { claim });
 ```
 
-| Member                           | What it does                                                                                                                                                                                                                                                                                                          |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `handleAgent(request, response)` | Serves one request of an agent's. The app mounts it under a path of its own, with the mount taken off `request.url`: what is left is `/<key>`. It takes no sign-in of the app's in front: the bearer token is one. It reads the body itself: mount it before any body parser (below).                                 |
-| `handle(request, response)`      | Serves one HTTP request of a page's, mounted under another path of the app's in the same way, before any body parser too. See [Its pages](#its-pages).                                                                                                                                                                |
-| `upgrade(request, socket, head)` | Serves one WebSocket handshake of a page's, under the mount of `handle`: the app gives it those of its server's `upgrade` event, the mount taken off `request.url`.                                                                                                                                                   |
-| `channel`                        | `on`, `follow`, `respond`, `assign`, `presence`, `cancel`, `followAssignments` and `followPresence`, as [Channel](#channel) has them, over `{ user, key }`. A target of another shape throws a `TypeError`.                                                                                                           |
-| `revoke(user)`                   | Ends all a user's agents have open and closes the user's pages, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when neither an agent nor a page of theirs was connected (below).                                                                                                                   |
-| `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` or `'browserUser'` (the app's own functions), `'agent-endpoint'` for the rest of an agent's or `'handler'` for the rest of a page's; returns a function that removes the handler. With none, `console.error`. |
-| `close()`                        | Ends every open call, cuts every page's WebSocket and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                                                                             |
+| Member                           | What it does                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handleAgent(request, response)` | Serves one request of an agent's. The app mounts it under a path of its own, with the mount taken off `request.url`: what is left is `/<key>`. It takes no sign-in of the app's in front: the bearer token is one. It reads the body itself: mount it before any body parser (below).                                                                                                                                                 |
+| `handle(request, response)`      | Serves one HTTP request of a page's, mounted under another path of the app's in the same way, before any body parser too. See [Its pages](#its-pages).                                                                                                                                                                                                                                                                                |
+| `upgrade(request, socket, head)` | Serves one WebSocket handshake of a page's, under the mount of `handle`: the app gives it those of its server's `upgrade` event, the mount taken off `request.url`.                                                                                                                                                                                                                                                                   |
+| `channel`                        | `on`, `follow`, `respond`, `assign`, `presence`, `cancel`, `followAssignments` and `followPresence`, as [Channel](#channel) has them, over `{ user, key }`. A target of another shape throws a `TypeError`. They are the app's own hand, over **every** user's: `respond` and `cancel` take an id whoever's it is, and the followers are told everybody's. An id from a page goes by its client, or the app checks whose it is first. |
+| `revoke(user)`                   | Ends all a user's agents have open and closes the user's pages, and resolves to `{ action: 'revoked' }`, or `'nothing-to-revoke'` when neither an agent nor a page of theirs was connected (below).                                                                                                                                                                                                                                   |
+| `on('error', handler)`           | Tells the app of each failure no caller is told of, an `internal-failure` with `where` `'authenticate'` or `'browserUser'` (the app's own functions), `'agent-endpoint'` for the rest of an agent's or `'handler'` for the rest of a page's; returns a function that removes the handler. With none, `console.error`.                                                                                                                 |
+| `close()`                        | Ends every open call, cuts every page's WebSocket and answers 503 from then on. Nobody is told, as when a process ends. It leaves the app's server alone.                                                                                                                                                                                                                                                                             |
 
 **Mounted before any body parser.** `handleAgent` and `handle` must get the
 request unread: one whose body a parser took is answered 500, and `on('error')`

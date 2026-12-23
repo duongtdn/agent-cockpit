@@ -4,7 +4,7 @@ What the cockpit defends, against whom, and what is left to the app.
 
 **Status:** everything this document describes is built: the request checks
 and the app's opening beyond loopback, the link's token and its renewal, the
-agent-facing listener, the hosted endpoint, the asks and what answering
+agent-facing listener, hosted mode's two sides, the asks and what answering
 them allows, the lines that keep the agent away from the
 cockpit's own files, the app's port and the files it can name that would
 start code at the agent's next launch, the sandbox an app asks for, the variables an app hides, the state
@@ -19,7 +19,12 @@ answering an ask is a shell by another route: one "allow" lets the agent
 run a command. Following the sessions shows the content of the work. The
 cockpit guards all of them alike.
 
-It runs sessions on a person's own machine, for that person. It keeps out:
+That is a cockpit of sessions (`createCockpit`), which most of this document is
+of. A **hosted** one runs no agent and serves an app's many users: it is of
+"Hosted mode" and the two sections after it, below, and nothing before them.
+
+A cockpit of sessions runs them on a person's own machine, for that person. It
+keeps out:
 
 - other machines: everything from beyond the loopback is refused, unless
   the app opens the cockpit with its own `authorize`;
@@ -359,11 +364,113 @@ run.
   cannot answer it. When the cockpit closes, the hooks it held are
   dropped and the agent keeps its dialogs in the terminal.
 
+## Hosted mode: what it guards, and what the app must do itself
+
+A hosted cockpit (`createHostedCockpit`) is of another kind than all that is
+above: it is on the internet, serves many people, and starts no agent. Each
+user runs their own, on their own machine, and the app hands it work through the
+channel. The two sections after this one say how its two sides are checked. In
+short:
+
+- **It guards** each user's channel from every other user's, whoever asks and
+  whatever they send; the server from what one user may hold of it; and a page,
+  from being given another person's work once somebody else signs in to its
+  browser.
+- **It does not guard the user's machine.** Nothing of the app's runs there: no
+  file is written by the site, no session is confined. What stands there is
+  Claude Code's own: the user added one entry by hand, for one folder, and in the
+  mode that `start` names the agent asks them before it acts. A user who starts
+  it in another mode has not the same asks, and the site cannot tell.
+- **It does not know who anybody is.** Accounts, tokens and TLS are the app's, and
+  a wrong answer of the app's functions is believed.
+
+**What the app must do itself**, each with its reason. The
+[guide](guide.md#hosted-your-users-own-agents) goes through the code of the
+[example](../examples/study-desk/DEMO.md#as-an-apps-own-site), which does what a
+trial on one machine can: it has no TLS, no limit, and passwords made at each
+start and kept in its memory.
+
+- **Serve everything over TLS.** The token is in every request of an agent's and
+  the cookie in every one of a browser's: over plain HTTP, whoever is on the way
+  reads both.
+- **Keep of a token its digest alone,** and of a sign-in's secret too: a copy of
+  the app's store then opens nothing. A fast digest will do for 32 random bytes.
+  A password needs a slow hash, since people choose guessable ones.
+- **Show a token once,** in the answer that made it, and put it in no address,
+  log or command: what is shown again is read by whoever finds the page open,
+  and addresses and commands are kept in histories and logs.
+- **Let a user take a token back, and forget it before calling `revoke(user)`.**
+  Whoever steals one takes the user's work, reads it and answers it, though they
+  can run nothing on the user's machine. `revoke` is no ban: called first, it
+  lets the agent that holds the old token connect again at once.
+- **Have one function that says who is signed in,** for `browserUser` and for
+  the app's own routes. Where two differ, a page that one of them draws and the
+  other refuses reloads on `no-user` for ever, or a route serves somebody the
+  cockpit does not.
+- **On every route that is a user's, compare the user the page was drawn for
+  with the one the cookie names,** and refuse the request where they differ. A
+  browser has one cookie for all its tabs: what Ann typed in a tab she left open
+  would otherwise be handed to Ben's agent, and her click would replace his
+  token. The cockpit sees none of the app's routes. What the page says is no
+  proof of who asks; the cookie stays the proof.
+- **Take the user of `assign` from the cookie, never from the page,** and check
+  whose an id from a page is before a route uses it: on the server the cockpit's
+  `cancel` and `respond` reach every user's.
+- **Check the `Origin` of each request that changes something,** sign-in and
+  sign-out among them. A browser sends the cookie whoever wrote the page that
+  asks, and `SameSite` holds back neither a sibling subdomain nor another port
+  of the host.
+- **Set the cookie `HttpOnly`, `Secure` and `SameSite=Lax` or `Strict`,** best
+  with a name that begins with `__Host-`: no script reads it, it goes over TLS
+  alone, and no sibling subdomain can set one in its place.
+- **End a sign-in on the server at a sign-out, and at a sign-in the one its
+  browser had.** An open page is asked about with the cookie it was opened with:
+  one that stays good keeps a page nobody looks at live.
+- **Reload the page on `no-user`, at sign-in and at sign-out.** What a page drew
+  stays on it, for whoever sits there next.
+- **Limit how often anybody may ask, sign-in tries above all.** Nothing else
+  stops a password from being guessed. Each request with a token, a bad one too,
+  costs one `authenticate`, and each of a page's one `browserUser`. The cockpit
+  bounds what one user holds, and counts no requests over time.
+- **Send the agent only the user's own words and the app's own content.** What
+  is handed is a **prompt**: it reaches an agent with that user's permissions,
+  on their machine. Text of another user's, or taken from the web, would
+  instruct it. That is also why a page never hands work itself, and why a route
+  takes from it only what a person may give.
+- **Treat what an agent returns as untrusted text.** Within its schema it is
+  whatever a model wrote, or a person who calls the endpoint with their token
+  and no agent at all. Draw it as text, never as markup; run none of it; let
+  nothing of value, a grade or a payment, rest on it unchecked.
+- **Tell the users** what the commands do and how to undo them, what the site
+  sends to their agent, and what it keeps of the results: they are asked to run
+  commands of a site's, and to let its words work with their permissions and on
+  their plan.
+- **Give a user's id to nobody else, ever,** and call `revoke` as an account is
+  closed. What a user settled is remembered by the id for 24 hours, and an open
+  page is told by it whose it is.
+
+**What is left open**, even so:
+
+- **A tab nobody touches may go on showing its first user's work.** Where the app
+  ended their sign-in, for up to 40 seconds: the cockpit asks about an open page
+  that often. As the tab is looked at it asks at once, and is given nothing of
+  anybody else's in any case. Where the old cookie stays good, it goes on until it
+  is looked at or connects again.
+- **A proxy that sends a signed-out person to its sign-in page tells the page
+  nothing.** Only a `401` says that nobody is signed in. An answer of any other
+  kind is asked for again, and the page goes on showing what it has until its
+  socket closes. Have such a proxy answer a `401` under the mount of the pages.
+- **Every program of the user's account can read the token's file**, the agent's
+  own commands among them.
+- **It was not run behind a proxy**, nor its pages in Safari: what this document
+  and the [reference](api.md#hosted-cockpit) ask of a proxy is what the cockpit
+  needs, not a setup that was tried.
+
 ## The hosted endpoint
 
 An app that creates a hosted cockpit (`createHostedCockpit`) mounts
 `handleAgent` where its users' agents reach it over the network. It is
-apart from everything above: it starts no agent, reads no file, serves no
+apart from a cockpit of sessions: it starts no agent, reads no file, serves no
 page and no terminal, and knows only the channel.
 
 - **A bearer token is the only way in.** The app gives each user one and says
@@ -400,9 +507,6 @@ page and no terminal, and knows only the channel.
   each connection. Every program of that account can read it, the agent's
   commands included. They let nothing through, and start the agent in the mode
   that asks its person before it acts.
-- **Left to the app**: TLS; a rate limiter, since each bad token costs one
-  `authenticate`; the tokens themselves, how one is made, given to a person,
-  kept and taken back.
 
 ## The hosted cockpit's pages
 
@@ -454,14 +558,8 @@ whose it is after.
   pages that do not read, 4 MiB for each beyond its first message and 64 MiB
   over all. A page sends nothing on its WebSocket: any message closes it.
 - **A connection reset at any point ends itself alone**, never the process.
-- **Left to the app**: the session cookie, `HttpOnly`, `Secure`, `SameSite=Lax`
-  or `Strict`, best with the `__Host-` prefix, so that a sibling subdomain
-  cannot set it; TLS; a proxy that passes the `Host` on; the page reloaded on
-  `no-user`, at sign-in and at sign-out, since what a page was shown stays in it; its
-  own routes, which a page drawn for one person asks with the cookie of whoever is
-  signed in; a rate
-  limiter, since each request costs one `browserUser`; and the trust in every
-  origin listed, whose pages can act as whoever is signed in.
+- **Every origin listed is trusted as the app itself**: its pages can act as whoever
+  is signed in.
 
 ## Assignments
 
@@ -479,9 +577,11 @@ An assignment is work the app hands an agent through the channel
   need the app's token, as every path of the cockpit's does (a remote
   request, `authorize` instead). Any page that holds the token is told
   every assignment of every session, with its input and its result, and
-  may cancel any: the cockpit knows one app and one token, not the app's
-  users. An app with users of its own keeps assignments apart in its own
-  routes and does not give its pages the cockpit's client for them.
+  may cancel any: a cockpit of sessions knows one app and one token, not the
+  app's users. An app whose users share one keeps assignments apart in its own
+  routes and does not give its pages the cockpit's client for them. A
+  [hosted cockpit](#the-hosted-cockpits-pages) knows them: each page is told of
+  its own user's alone.
 - **A result is untrusted text.** It is checked against the assignment's
   output schema and nothing else: within the schema, a model wrote it,
   from whatever the agent read while it worked. The app treats it as it
@@ -490,13 +590,14 @@ An assignment is work the app hands an agent through the channel
   own check.
 - **Kept in memory only.** The cockpit writes no assignment to disk: its
   input and its result live in the server's process, the settled ones as
-  far as the 1,000 most recent and 1 MiB together, and are gone at a
-  restart. The agent's own record of the conversation holds them as it
-  holds every tool call.
-- **The agent is identified by its launch's token.** A call of the loop is
-  taken for the session whose launch holds the token it carries, as every
-  channel call is: an agent returns a result only for the assignment its
-  own connection holds.
+  far as the 1,000 most recent and 1 MiB together (in a hosted cockpit, each
+  user's 200 most recent and 1 MiB, for 24 hours), and are gone at a restart.
+  The agent's own record of the conversation holds them as it holds every tool
+  call.
+- **The agent is identified by its launch's token**, or, in a hosted cockpit, by
+  its user's and the session it began with it. A call of the loop is taken for
+  the connection whose token it carries, as every channel call is: an agent
+  returns a result only for the assignment its own connection holds.
 
 ## Keeping the agent out
 
@@ -890,5 +991,5 @@ must do itself:
   one-shot call for a page spends on the person's account (above);
 - TLS, accounts and sign-in, when the app opens the cockpit beyond
   loopback;
-- at the hosted endpoint, a flood of requests, and who holds a user's token
-  (above).
+- in hosted mode, a flood of requests, who holds a user's token, and the user's
+  own machine ([above](#hosted-mode-what-it-guards-and-what-the-app-must-do-itself)).

@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * The guide teaches some of its sections from an example: the channel from
- * `examples/house-design`, assignments from `examples/study-desk`, the
- * one-shot call from `examples/translate-and-access`. Each snippet of such
+ * `examples/house-design`, assignments and a hosted cockpit from
+ * `examples/study-desk`, the one-shot call from
+ * `examples/translate-and-access`. Each snippet of such
  * a section is an excerpt of an example's code, whose main path the
  * end-to-end tests run, so that the guide shows code that works.
  */
@@ -38,6 +39,12 @@ const TAUGHT: readonly {
       'page/line-view.js',
       'page/presence-view.js',
     ],
+  },
+  {
+    section: "Hosted: your users' own agents",
+    example: 'study-desk',
+    // The cockpit, its mounts and the user's routes; who a cookie and a token are of; the page; the commands it shows.
+    excerpted: ['server-hosted.js', 'accounts.js', 'page/hosted.js', 'page/connect-view.js'],
   },
   // The app's route that calls it.
   { section: 'The one-shot call', example: 'translate-and-access', excerpted: ['server.js'] },

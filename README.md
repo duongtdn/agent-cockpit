@@ -9,7 +9,15 @@ the agent, and gives the app a framework-free client and, when the app wants
 one, a live terminal mounted in its page. It ships no web UI of its own. It
 works through drivers; Claude Code is the first.
 
+It has two modes. In **local mode** the app runs on a person's own machine, and
+the cockpit starts the agent there. In **hosted mode** the app is a site with
+many users: each runs their own agent, on their own machine and with their own
+login, and connects it to the site, which hands it work and starts nothing on
+that machine. [Which mode](docs/guide.md#which-mode) compares them.
+
 ## What it does
+
+In local mode:
 
 - **[Jobs](docs/guide.md#jobs)**: the app declares what the agent can be
   asked to do; its page draws a launcher form from each job's description
@@ -58,10 +66,22 @@ works through drivers; Claude Code is the first.
   job's own driver part, the agent's version checked before each launch,
   start-up dialogs, failed turns, background tasks and compaction.
 
+In hosted mode, the channel alone:
+
+- **[Hosted: your users' own agents](docs/guide.md#hosted-your-users-own-agents)**:
+  the same declaration, notices, requests and assignments, over the site's own
+  users. An agent connects with a token the site gave its user, a page follows
+  with the site's cookie and is told of its own user's agents alone, and
+  `claudeCodeSetup` gives the commands by which a user connects their Claude
+  Code. Accounts, tokens and TLS are the site's:
+  [what the app must do itself](docs/security.md#hosted-mode-what-it-guards-and-what-the-app-must-do-itself).
+
 This project is not affiliated with or endorsed by Anthropic. "Claude Code"
 names the agent the first driver drives.
 
 ## What a machine needs
+
+In local mode:
 
 - Linux (WSL2 included), with tmux 3.2a or later.
 - Node 22 or later.
@@ -73,6 +93,9 @@ names the agent the first driver drives.
   ([docs/machines.md](docs/machines.md#the-agents-tested-range)) or newer.
 - For the agent's sandbox, which the person turns on in their own settings
   or the app asks for: `bubblewrap` and `socat`, and user namespaces.
+
+In hosted mode the site's server needs Node 22 or later and nothing else of
+these; each user's machine, Claude Code and a shell of Linux, macOS or WSL.
 
 [docs/machines.md](docs/machines.md) has the details, and how to check each.
 
@@ -91,9 +114,12 @@ as it installs; with pnpm, allow its build script (`pnpm approve-builds`).
 An app that mounts no terminal leaves `node-pty` out and sets
 `terminal: 'off'` in `createCockpit`'s options: it installs with no build
 tools. [docs/machines.md](docs/machines.md#installing-on-linux) has the
-details.
+details. A hosted site leaves it out too.
 
 ## A first working page
+
+This is local mode; a site starts from
+[the guide's hosted section](docs/guide.md#hosted-your-users-own-agents).
 
 Three files in an empty folder, with the packages above installed and
 `"type": "module"` in its `package.json`: a server that mounts the cockpit
@@ -261,7 +287,10 @@ route sends as a prompt that resumes the session.
 that hands the agent a question to answer or an attempt to check through
 the app's own routes, the line with each one's state, place and result, a
 cancel, the agent's presence, and the agent's own question answered within
-an assignment.
+an assignment. Its second server is
+[an app's own site](examples/study-desk/DEMO.md#as-an-apps-own-site), in hosted
+mode: two users sign in, each connects a Claude Code by the commands their page
+shows, and neither sees the other's work.
 
 ## Documents
 
@@ -270,8 +299,8 @@ an assignment.
   error code.
 - [docs/security.md](docs/security.md) — whom the cockpit defends against,
   opening beyond loopback, the token, answering asks, what the agent is kept
-  from in each
-  permission mode, and what an app must do.
+  from in each permission mode, and what an app must do itself, a hosted one
+  above all.
 - [docs/machines.md](docs/machines.md) — supported platforms and versions,
   the agent's tested range, and how a release sets it.
 - [CHANGELOG.md](CHANGELOG.md) — what changed, release by release.

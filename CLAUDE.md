@@ -43,6 +43,8 @@ test/
                 scripted-agent.ts (the examples' default agent, below)
                 with scripted-house.ts, its design of a house, and
                 scripted-study-desk.ts, its work for the study desk,
+                users-terminal.ts with users-claude.ts (the machine of a
+                hosted example's user: a shell whose `claude` is that agent),
                 generated-tests.ts (what the generated tests try)
   fixtures/     screens/ and input-box/ (the real agent's screens), hooks/
                 (its recorded hook payloads), one-shot/ (its recorded
@@ -202,7 +204,11 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   (`agent.driver(claudeCode())`), so that every launch of a demo or of an
   end-to-end test is checked as the contract suite's are. It lives in
   `test/support/` with the guard it is built on, never copied into an
-  example.
+  example. The study desk has a second server, `server-hosted.js`, a site on a
+  hosted cockpit: it starts no agent (`startExampleApp(name, args, { file,
+  runsAnAgent: false })`), and its user's agent is started by the commands its
+  page shows: in the end-to-end test by `real-agent/users-agent.ts`, by hand in
+  the shell `test/support/users-terminal.ts` opens. Both pass the same guard.
 - `pnpm build`, `pnpm typecheck`, `pnpm lint` (Biome, which also formats).
 - The workflows of `.github/` are read by actionlint, at one version, with
   shellcheck over each `run:`: CI's `workflows` job runs it on every push;

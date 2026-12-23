@@ -97,6 +97,7 @@ async function theApi(api) {
     return user === undefined ? {} : { user, hasToken: accounts.hasToken(user), setup };
   });
 
+  // Yours limits how often it may be tried: nothing here stops a password from being guessed.
   api.post('/sign-in', async (request, reply) => {
     const { name, password } = request.body ?? {};
     const cookie = accounts.signIn(request, name, password);

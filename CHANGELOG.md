@@ -24,9 +24,8 @@ may break.
   no token, and tells `no-user` when its person is signed out. A page belongs to
   the user it first connected as: once its browser is another's, it is given nothing
   and sends nothing more, and is told `no-user`, on which the app reloads it; it
-  asks whose it is as it is shown again.
-  `on('connected')` tells each connection, once the followers were told what
-  changed. Types
+  asks whose it is as it is shown again. `on('connected')` tells each
+  connection, once the followers were told what changed. Types
   `HostedCockpitClient`, `HostedCockpitClientOptions`,
   `HostedClientMembersOf` and `PagePlace`.
 - `claudeCodeSetup({ name, url, key })`, in
@@ -67,7 +66,11 @@ may break.
   [Assignments](docs/guide.md#assignments).
 - `examples/study-desk/server-hosted.js`: the same desk as an app's own site,
   on a hosted cockpit. Its users sign in, make a token, and connect their own
-  Claude Code by the commands their page shows.
+  Claude Code by the commands their page shows. The guide's section
+  [Hosted: your users' own agents](docs/guide.md#hosted-your-users-own-agents)
+  goes through it and says which mode an app is for, and the security document
+  says
+  [what such an app must do itself](docs/security.md#hosted-mode-what-it-guards-and-what-the-app-must-do-itself).
 
 ### Changed
 
@@ -98,7 +101,6 @@ may break.
   `settled`; the socket also sends `channel-assignment` and
   `channel-presence` messages. A client of an earlier version ignores
   them.
-
 - The message of the client's `unreachable` for a request the server asked
   for again both times says so, and no longer names a renewal of the token.
 - `cockpitFastify` takes what has `handle` and `upgrade` (the type

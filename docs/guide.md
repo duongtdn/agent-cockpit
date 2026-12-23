@@ -14,7 +14,14 @@ shows access, and a one-shot call through a route of the app's own;
 asks answered on a page;
 [examples/house-design](../examples/house-design/DEMO.md) shows the channel;
 [examples/study-desk](../examples/study-desk/DEMO.md) shows assignments,
-work the app hands the agent.
+work the app hands the agent, and, by its second server, a site whose users
+connect agents of their own.
+
+An app runs in one of two modes. A tool that a person runs on their own
+machine starts the agent there: that is local mode, and all of this guide but
+one section. A site whose users each run their own agent is
+[hosted mode](#hosted-your-users-own-agents): read that section, and
+[The channel](#the-channel) and [Assignments](#assignments) before it.
 
 ## Getting started
 
@@ -1296,6 +1303,356 @@ again, from its own store. An agent that waited finds its way back by
 itself, within about two minutes; until then `assign` is refused
 `agent-absent`. The [API reference](api.md#channel) has every member, field
 and refusal.
+
+## Hosted: your users' own agents
+
+Everything else in this guide is **local mode**: the cockpit runs on the
+person's own machine, in the app's server, and starts the agent there. This
+section is of **hosted mode**: your app is a site with many users, each user
+runs their own Claude Code on their own machine, with their own login and plan,
+and it connects to your site over the network. The site hands it work and is
+given the results.
+[examples/study-desk](../examples/study-desk/DEMO.md#as-an-apps-own-site) is the
+app this section is taken from: the desk of [Assignments](#assignments), above,
+served to two users by a second server file.
+
+### Which mode
+
+|                             | Local: `createCockpit`                                        | Hosted: `createHostedCockpit`                                                          |
+| --------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Your app is                 | a tool a person runs on their own machine                     | a site, one server for all its users                                                   |
+| The agent runs              | on that machine, in tmux                                      | on each user's machine, wherever they are                                              |
+| Who starts it               | the app: `run`, `send`, `open`                                | the user, in their own terminal. **The app starts nothing on their machine**           |
+| How work reaches it         | a prompt the app sends, or an assignment                      | an assignment, once the user told their agent to take them                             |
+| What a page has             | sessions, terminal, asks, activity, the channel               | the channel alone, of the user signed in                                               |
+| Permissions, files, sandbox | the app's and the cockpit's rules, in each session's settings | the user's own: the app has no say, and is told nothing of what the agent does besides |
+| Who a caller is             | whoever holds the app's link                                  | the app's own accounts and tokens                                                      |
+| The server's machine needs  | tmux, Claude Code and its login ([machines](machines.md))     | Node 22 or later, and none of these                                                    |
+
+If your app must type a prompt, show the terminal, or answer the agent's
+permission asks, it is a local app. An app may be both: the declaration, the
+handlers and the views are the same in the two modes, and only two things
+change:
+
+- the factory: `createHostedCockpit` on the server, `createHostedCockpitClient`
+  on the page;
+- whom work is for: `{ user, key }` in place of `{ key }`. A key names one place
+  a user's agent works at, a course or a project; a small app has one key for
+  everybody, as here.
+
+What your site brings, and the cockpit does not have: accounts and a sign-in, a
+token for each user's agent, a store of the results, TLS, and a limit on how
+often anybody may ask. [Security](security.md#hosted-mode-what-it-guards-and-what-the-app-must-do-itself)
+says each, with its reason: read it before you open such a site.
+
+### The files
+
+```sh
+npm install @duongtdn/agent-cockpit zod fastify
+```
+
+The excerpts below are the example's own files. To start from the whole of it,
+copy the folder
+[examples/study-desk](https://github.com/duongtdn/agent-cockpit/tree/main/examples/study-desk)
+into an app of yours, one whose `package.json` says `"type": "module"`, and run
+`node server-hosted.js` in it (`server.js`, the job of `jobs.js`, and
+`index.html` and `page.js` of `page/` are local mode's). It prints two users to
+sign in as, and the command for an agent that calls no model: that one is of a
+clone of the repository, after `pnpm install` there. Without it, any Claude Code
+of yours does, and each question is then a real model call.
+
+These are the files the two modes share, taught above:
+
+- `channel.js`, the declaration ([Declaring one](#declaring-one));
+- `handing.js`, the routes that hand work, `work.js`, a store of the results,
+  and `page/desk.js`, the forms and the line ([Assignments](#assignments));
+- `page-files.js`, which serves the page and the browser modules it imports:
+  the package's `client/`, `channel/` and `shared/` as built, and zod's, named in
+  the page's import map. With a bundler you need none of it.
+
+### The server
+
+The cockpit is given the app's own two answers to "who is this?": of a token an
+agent sends, and of a browser's request. It has two mounts: the agents reach
+one, with a token; the pages reach the other, with the app's cookie.
+
+From [examples/study-desk/server-hosted.js](../examples/study-desk/server-hosted.js):
+
+```js
+const cockpit = createHostedCockpit({
+  name: APP_NAME,
+  channel,
+  authenticate: accounts.userOfToken,
+  browserUser: accounts.userOf,
+  origins: [ORIGIN],
+});
+// …
+const app = Fastify();
+await app.register(agentFastify(cockpit), { prefix: '/agent' });
+await app.register(cockpitFastify(cockpit), { prefix: '/cockpit' });
+await app.register(theApi, { prefix: '/api' });
+```
+
+`ORIGIN` is where the browser finds your pages, exactly as it writes it: scheme,
+host, and the port if there is one. On this machine that is
+`http://127.0.0.1:4360`, and `http://localhost:4360` is then refused, since it is
+not listed. Once the site is public it is `https://` and its name, whatever
+address the server itself listens on behind your proxy.
+
+`authenticate(token)` and `browserUser(request)` give a user's id, or
+`undefined` for nobody; either may be asynchronous, and has 10 seconds. Both give
+**the same id for the same person**: that is how work asked for on a page finds
+that person's agent. Each is asked often, at every request and every 40 seconds
+for what stays open, so a costly lookup is yours to cache. An id is never given
+to another person later.
+
+Neither the sign-in of your site nor a check of its cookie goes in front of
+`/agent`: an agent has no cookie. The [API reference](api.md#hosted-cockpit) has
+the same mounts for Express, with the server's `upgrade` event beside them; there
+they come **before** `express.json()`, which would read the body first. On a plain
+`node:http` server, your code takes the mount off `request.url` itself, as
+[Getting started](#getting-started) shows.
+
+### Signing in, and the token
+
+A user has two proofs: a cookie, for their browser, and a token, for their agent.
+Your app makes both, and the example's `accounts.js` shows what each needs. One
+function says who is signed in, for the cockpit and for your own routes alike.
+Were they two that can differ, a page reloaded because the cockpit knows nobody
+would be drawn again by your routes, and reload for ever.
+
+From [examples/study-desk/accounts.js](../examples/study-desk/accounts.js):
+
+```js
+userOf: (request) => signIns.get(digestOf(secretIn(request))),
+// …
+/** The user a token is of, or `undefined`. */
+userOfToken: (token) => tokens.get(digestOf(token)),
+// …
+/** Makes a user's token, in place of the one they had. It is kept nowhere: show it now, once. */
+newToken(user) {
+  // "made-up": what the scripted agent of `DEMO.md` may be given, and nothing that looks real.
+  const token = `made-up-${randomBytes(32).toString('hex')}`;
+  forgetToken(user);
+  tokens.set(digestOf(token), user);
+  return token;
+},
+```
+
+Only a digest of the token is kept, so that a copy of your store opens nothing;
+the token itself is in the one answer that made it. Give yours a prefix of your
+own, by which a token that leaked is recognized. A token is made of
+`A-Z a-z 0-9 . _ ~ + / = -`, 1,000 characters at most.
+
+To replace a token or take it back, **forget it first, then `revoke` the user**:
+
+From [examples/study-desk/server-hosted.js](../examples/study-desk/server-hosted.js):
+
+```js
+api.post('/token', async ({ user }) => {
+  const token = accounts.newToken(user);
+  // After the old one is forgotten: before, an agent that holds it would connect again at once.
+  await cockpit.revoke(user);
+  return { token };
+});
+```
+
+`revoke(user)` ends what the user's agents have open: their work is `lost`, they
+are `absent`, and the user's pages connect again. It is no ban: whoever comes
+with a token you still know is served.
+
+### Handing work to the user's agent
+
+As in local mode, a page asks a route of yours, and the route decides what the
+agent is given. Two things are new. The work is for the agent of **the user the
+cookie names**, never of one the page names:
+
+From [examples/study-desk/server-hosted.js](../examples/study-desk/server-hosted.js):
+
+```js
+// The user is the cookie's, never one the page names.
+const assign = ({ user }, message, input) =>
+  cockpit.channel.assign({ user, key: DESK }, message, input);
+addHandingRoutes(api, assign);
+```
+
+And the page says whom it was drawn for, which the route compares with the
+cookie. A browser has one cookie for all its tabs: a page Ann left open sends
+Ben's, once he signed in in another tab, and what she typed there is not for his
+agent. So one hook, before every route that is a user's:
+
+From [examples/study-desk/server-hosted.js](../examples/study-desk/server-hosted.js):
+
+```js
+api.decorateRequest('user');
+api.addHook('onRequest', async (request, reply) => {
+  const user = accounts.userOf(request);
+  // A page left open may be another user's by now: what they typed there is not for this one's agent.
+  if (user === undefined || request.headers['study-desk-user'] !== user) {
+    return reply
+      .code(401)
+      .send({ error: 'no-user', message: 'This page is not the signed-in user’s: reload it.' });
+  }
+  request.user = user;
+});
+```
+
+The header proves nothing, since any program can send it: the cookie is the
+proof, and the header is only the page's word on whose page it is. Before that
+hook, another refuses each request that changes something and does not come from
+a page of yours (`Origin`), sign-in and sign-out among them.
+
+`assign` resolves and refuses as in local mode. `agent-absent` is the everyday
+case here: the user has not started their agent, and the page tells them how
+(below).
+
+### Each user's results
+
+On the server you are told of every user's work, so keep it by its user:
+
+From [examples/study-desk/server-hosted.js](../examples/study-desk/server-hosted.js):
+
+```js
+// Each user's results, kept apart: the cockpit tells the server everybody's.
+const stores = new Map();
+function workOf(user) {
+  if (!stores.has(user)) stores.set(user, createWork());
+  return stores.get(user);
+}
+for (const message of ['answer', 'check']) {
+  cockpit.channel.followAssignments(message, (assignment) =>
+    workOf(assignment.target.user).told(assignment),
+  );
+}
+```
+
+`cockpit.channel.cancel(id)` and `respond(id, …)` reach every user's too, on the
+server. Leave both to the page, whose client is served its own user's alone; a
+route of yours that takes an id from a page checks first whose it is.
+
+### The page
+
+The page is drawn once, for one user, and loaded again whenever that may be
+another. Its client holds no token: the browser sends your cookie.
+
+From [examples/study-desk/page/hosted.js](../examples/study-desk/page/hosted.js):
+
+```js
+const client = createHostedCockpitClient({ baseUrl: '/cockpit', channel });
+client.on('error', (error) => {
+  if (error.code === 'no-user') location.reload();
+  else byId('connection').textContent = explain(error);
+});
+const presence = createPresenceView(byId('presence'), client.serverTime);
+client.channel.followPresence(presence.show);
+
+const desk = createDesk({ client, askApp });
+client.on('connected', () => {
+  byId('connection').textContent = 'Following.';
+  // What settled while the page was not connected, the app's store alone can tell.
+  void desk.readBack();
+});
+```
+
+- **On `no-user`, reload.** Nobody is signed in any more, or somebody else is.
+  The client gives nothing of another user's to a page, whatever the order in
+  which people sign in and out; what the page drew before stays on it until it is
+  loaded again, which is why you reload it. Ask who is signed in before you make
+  a client, as the example does (`/api/account`), or the sign-in page would
+  reload for ever.
+- **At each `connected`, read your store again.** What was handed and settled
+  while the page was not connected is told by nobody. An assignment told `lost`
+  may only be one the cockpit no longer knows: your store is right
+  ([`lost` on a page](api.md#lost-on-a-page)).
+
+The rest is local mode's: `desk.js` follows the assignments and the agent's
+question by the same client, and does not know which of the two it was given.
+What it asks of your own routes goes by one function, which says whom the page was
+drawn for and reloads it on a `401`:
+
+From [examples/study-desk/page/hosted.js](../examples/study-desk/page/hosted.js):
+
+```js
+async function askApp(path, init) {
+  const headers = { ...init?.headers, 'study-desk-user': account.user };
+  const answer = await fetch(path, { ...init, headers });
+  if (answer.status === 401) location.reload();
+  return answer;
+}
+```
+
+### How a user connects their Claude Code
+
+The app cannot do this for them, so its page tells them how. `claudeCodeSetup`
+gives the commands to show; it runs nothing.
+
+From [examples/study-desk/server-hosted.js](../examples/study-desk/server-hosted.js):
+
+```js
+const setup = claudeCodeSetup({ name: APP_NAME, url: `${ORIGIN}/agent`, key: DESK });
+```
+
+From [examples/study-desk/page/connect-view.js](../examples/study-desk/page/connect-view.js):
+
+```js
+/** What puts the agent to work, once a session: Claude Code waits for its person's word. */
+const SENTENCE = 'Call next_assignment and keep the loop going.';
+// …
+showToCopy(byId('keep-token'), commands.keepToken);
+showToCopy(byId('add-entry'), commands.addEntry);
+showToCopy(byId('start'), commands.start);
+showToCopy(byId('sentence'), SENTENCE);
+showToCopy(byId('remove-entry'), commands.removeEntry);
+showToCopy(byId('forget-token'), commands.forgetToken);
+```
+
+What the user does, and what your page has to say at each step, since no command
+can ([page/hosted.html](../examples/study-desk/page/hosted.html) has the words):
+
+| Step                                                   | When                          | What they meet                                                                                                                                                                             |
+| ------------------------------------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Make a token, on your page                          | once, and to replace it       | It is shown once                                                                                                                                                                           |
+| 2. Run `keepToken`                                     | once on each machine          | It asks for the token: they paste it **then**, and nothing shows. It is kept in a file only their account can read                                                                         |
+| 3. Run `addEntry`, in a new, empty folder              | once a folder                 | Your site is added to Claude Code's settings, for that folder alone                                                                                                                        |
+| 4. Run `start`, in the folder                          | each time they want to work   | The first time, Claude Code asks whether to trust the folder, with "No, exit" selected, and warns of a command that makes headers: say that it is `cat` of `setup.tokenFile`               |
+| 5. Type the sentence, once Claude Code is ready        | once each time it was started | Claude Code asks before it first uses each tool of your site's. Until the first is allowed your page says `absent`, then `waiting`. "No such tool": it was still connecting, tell it again |
+| To undo it: `removeEntry` in the folder, `forgetToken` | when they leave               | The entry and the token's file are gone                                                                                                                                                    |
+
+The commands are for a shell of Linux, macOS or WSL; the package's tests run them
+on Linux. They hold no token, so a page may show them to anyone.
+
+From then on the user stays on your page. What they may ask you about:
+
+- **The agent says it waits in the background.** After about two minutes Claude
+  Code moves a waiting call there and ends its turn. That is normal: the next
+  assignment wakes it.
+- **They closed the terminal, or their machine slept.** The agent is `absent`
+  within about a minute and what it held is `lost`; your app hands that again if
+  it must not be lost. They run `start` and type the sentence again.
+- **They made a new token.** The agent that waited goes on trying for about a
+  minute, and takes the new one if it was kept by then. After that it is closed
+  and started again.
+- **They started a second agent on the same key.** The newer one has the work, and
+  the older is told to stop.
+
+### Running the site
+
+- **One process.** Every line and connection is in the memory of the process that
+  serves it, so one process serves all the agents and the pages. A restart loses
+  what is open: a page is told `lost`, and an agent that waited is told to call
+  again, some times. In the example the accounts are in memory too; yours are not.
+- **TLS**, since a token and a cookie go in every request.
+- **A proxy in front** passes the `Host` and WebSockets on, does not buffer the
+  answers, and does not cut one that is written to every 15 seconds. It answers
+  its own refusals of an agent, a limit's among them, with 429 or 503: Claude Code
+  takes a 401 or a 403 for a bad token. The package's tests run behind no proxy:
+  try yours with an agent that waits for some minutes.
+- **`server.keepAliveTimeout = 65_000`** on `node:http` and Express, or an agent
+  opens a connection for each answer it sends. Fastify's own default is longer.
+- **To stop**, `cockpit.close()` first, which ends the agents' calls and the
+  pages' WebSockets, then the server, which those would hold open.
+
+The [API reference](api.md#hosted-cockpit) has every option, bound and refusal.
 
 ## The activity stream
 
