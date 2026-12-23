@@ -172,6 +172,20 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   `test-results/`) holds the token. Each run writes
   `test-results/live.json`: the agent's version, the date, each check's
   id, title and outcome.
+  `L6` is of another shape: an agent a user starts, no cockpit driving it,
+  on the site of the hosted contract rows, one session of some ten minutes.
+  `hosted-loop-session.ts` is its body, `hosted-loop.ts` its times, its
+  limits and how it ends (the agent first, its findings kept as each stage
+  ends and at the end, whatever failed), `hosted-loop-judges.ts` the six
+  judgements, pure functions of the record: `pass`, `fail`, or `unclear`
+  for what was not reached or not watched whole. Its agent's settings are
+  `confinedSettings()`, the lines of a session of the cockpit's, read back
+  before the start. The same body runs on the scripted API in
+  `test/contract/hosted-rehearsal.test.ts`, at short times in `pnpm check`,
+  and once at the real ones with
+  `COCKPIT_REHEARSE_WHOLE=1 pnpm test:contract test/contract/hosted-rehearsal.test.ts`:
+  both are green on the commit `L6` is run on, by
+  `COCKPIT_LIVE_TOKEN=<token> pnpm test:live -t 'L6 —'`.
 - `pnpm test:e2e` runs `test/e2e/`: Playwright's Chromium through an
   example app of `examples/`, started as its `DEMO.md` says
   (`test/support/example-app.ts`), on the built package, against the
@@ -622,6 +636,10 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   asking within an assignment, in `default`; 241 the site's waiting tool
   asking at its first call; 242 the pings of a call held through a whole
   beat of 40 s, answered, then an assignment taken at once),
+  `hosted-rehearsal` (no number: the live suite's `L6` rehearsed, above:
+  whole, each judgement passing; one that fails, the run going on; a limit
+  met; an agent that never asks again; an API that refuses; the lines that
+  confine it at work),
   `mcp-calls` (34–36 and 43 `slow`, above; 71 `MCP_TOOL_TIMEOUT` cutting
   a call of a server with no `timeout` of its own, whatever its progress).
   These two, and rows 56–58 of `channel` (the allow rule by mode, the

@@ -1,7 +1,14 @@
 import { createServer } from 'node:http';
 import { type AddressInfo, createServer as createTcpServer, type Socket } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { it, onTestFinished, type RunnerTestCase, type TaskMeta, TestRunner } from 'vitest';
+import {
+  it,
+  onTestFinished,
+  type RunnerTestCase,
+  type TaskMeta,
+  type TestContext,
+  TestRunner,
+} from 'vitest';
 import type { HookRequest } from '../../src/server/driver.ts';
 import type { AgentSession } from '../support/agent-session.ts';
 import { cameTrue, eventually } from '../support/eventually.ts';
@@ -194,7 +201,7 @@ function runningTestMeta(): TaskMeta {
 }
 
 /** A test that turns the agent's sandbox on, as a person's settings do. */
-type SandboxedBody = () => Promise<void>;
+type SandboxedBody = (context: TestContext) => Promise<void>;
 
 /**
  * Declares a test that turns the agent's sandbox on. Where the sandbox
@@ -206,9 +213,9 @@ type SandboxedBody = () => Promise<void>;
  */
 export function itInTheSandbox(title: string, body: SandboxedBody, timeoutMs?: number): void {
   const status = sandboxStatus();
-  const checked: SandboxedBody = async () => {
+  const checked: SandboxedBody = async (context) => {
     if (status.kind === 'missing') throw new Error(status.problem);
-    await body();
+    await body(context);
   };
   it(title, checked, timeoutMs);
 }

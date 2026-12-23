@@ -9,10 +9,14 @@ import type { Ask } from '../../src/shared/ask.ts';
 import type { ChannelAssignment } from '../../src/shared/channel.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { type HarnessCockpit, SAID_KEY } from '../contract/cockpit-harness.ts';
+import { startHostedTlsSite } from '../contract/hosted-harness.ts';
 import { HOUSE } from '../support/channel-client.ts';
 import { eventually } from '../support/eventually.ts';
 import { PATIENCE } from '../support/patience.ts';
-import { LIVE_MODEL, startLiveCockpit } from './live-harness.ts';
+import { REAL_TIMES, STAGES } from './hosted-loop.ts';
+import { JUDGEMENTS } from './hosted-loop-judges.ts';
+import { playHostedLoop } from './hosted-loop-session.ts';
+import { LIVE_MODEL, liveToken, RESULTS_FOLDER, startLiveCockpit } from './live-harness.ts';
 
 /**
  * What only the real model shows, through the same cockpit as the
@@ -492,3 +496,33 @@ it('L5 — The assignment loop on the real model: told once to call next_assignm
     .soft(channelToolErrorsIn(events, cockpit.name).length - refusedTogether)
     .toBeLessThanOrEqual(2);
 });
+
+/**
+ * One session, spent once: `hosted-rehearsal` of the contract suite plays the
+ * same body on the scripted API, and is green first. What it found is kept
+ * whatever comes of it: the record, a verdict for each judgement and why.
+ */
+it(
+  'L6 — An agent a user starts, on a hosted cockpit: asked once, the model leaves its waiting call in the background and does what the notice brings, calls again after a cut, does an assignment given again once, sends again a return whose answer was lost, and stops when another agent takes its place',
+  async ({ task }) => {
+    const token = liveToken(process.env);
+
+    const { stages, judgements, whole, record } = await playHostedLoop({
+      site: await startHostedTlsSite(),
+      api: { kind: 'anthropic', token },
+      times: REAL_TIMES,
+      meta: task.meta,
+      secret: token,
+      resultsFolder: RESULTS_FOLDER,
+    });
+
+    // Each on its own: one that fails hides none of the others.
+    for (const name of JUDGEMENTS) {
+      expect.soft(judgements[name], name).toMatchObject({ verdict: 'pass' });
+    }
+    expect.soft(record.cause).toBeUndefined();
+    expect.soft(stages).toEqual(STAGES.map((name) => ({ name, ending: 'over' })));
+    expect(whole).toBe('pass');
+  },
+  REAL_TIMES.testMs,
+);
