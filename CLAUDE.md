@@ -180,7 +180,10 @@ built-ins: `server/`, `fastify/`, `claude-code/`, `hosted/`,
   judgements, pure functions of the record: `pass`, `fail`, or `unclear`
   for what was not reached or not watched whole. Its agent's settings are
   `confinedSettings()`, the lines of a session of the cockpit's, read back
-  before the start. The same body runs on the scripted API in
+  before the start. Nothing it writes holds a screen, which may name the
+  person's account: none is in a failed test's timeline, a dialog is told by
+  its own lines, a stage that threw by its first line. The same body runs on
+  the scripted API in
   `test/contract/hosted-rehearsal.test.ts`, at short times in `pnpm check`,
   and once at the real ones with
   `COCKPIT_REHEARSE_WHOLE=1 pnpm test:contract test/contract/hosted-rehearsal.test.ts`:

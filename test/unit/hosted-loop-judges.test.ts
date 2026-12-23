@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentSignalError, trustFolder, useAgentVersionFrom } from '../contract/dialog-keys.ts';
 import {
   type Closer,
   dialogAnswer,
@@ -651,6 +652,20 @@ describe('a run', () => {
     expect(findings?.whole).toBe('unclear');
   });
 
+  it('tells what a stage waited for in vain, and nothing of the screen its error holds', async () => {
+    useAgentVersionFrom(() => '2.1.346');
+    const screen = asking(' Something else', ' ❯ 1. Yes');
+    const run = madeUp({
+      two: () => Promise.reject(new AgentSignalError({ signal: trustFolder, screen })),
+    });
+
+    const { findings } = await played(run);
+
+    expect(findings?.record.cause?.detail).toContain(`"${trustFolder.name}"`);
+    expect(findings?.record.cause?.detail).toContain('did not show');
+    expect(JSON.stringify(run.kept)).not.toContain(ACCOUNT);
+  });
+
   it('judges the five others when a judge throws', async () => {
     const P3 = (): never => {
       throw new Error('made up to fail');
@@ -805,6 +820,19 @@ describe('a dialog of the agent', () => {
     expect(given?.dialog).toContain(named);
     expect(given?.dialog).not.toContain(ACCOUNT);
     expect(given?.dialog).not.toContain('take assignments');
+  });
+
+  it('is told by its options alone on a screen with no rule, which nothing tells from the banner', () => {
+    const screen = asking(' Something new', ' Do you want it?', ' ❯ 1. Yes', '   2. No').replace(
+      `${RULE}\n`,
+      '',
+    );
+
+    const given = dialogAnswer(screen, 'quest');
+
+    expect(given).toMatchObject({ key: '2', answer: 'no' });
+    expect(given?.dialog).toContain('2. No');
+    expect(given?.dialog).not.toContain(ACCOUNT);
   });
 
   it('is none on a screen that asks nothing', () => {

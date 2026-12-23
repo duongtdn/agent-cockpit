@@ -37,6 +37,8 @@ export interface UsersAgentOptions {
   readonly program?: string;
   /** Variables beside its recipe, each of which the launch rules must let pass; none by default. */
   readonly variables?: Readonly<Record<string, string>>;
+  /** Whether its screens are kept out of a failed test's timeline: see `SessionPlace`. */
+  readonly isPrivate?: boolean;
 }
 
 /** Where a run of the program works. */
@@ -117,7 +119,7 @@ interface Surroundings {
  * @returns The agent; the caller closes it, whatever the test's outcome.
  */
 export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent> {
-  const { api, endpoint, plainPort, program = pinnedAgentBinary() } = options;
+  const { api, endpoint, plainPort, program = pinnedAgentBinary(), isPrivate = false } = options;
   const folders = await createAgentFolders(['folder-trust']);
   const certificateFile = join(folders.root, 'site', 'site.pem');
   await mkdir(dirname(certificateFile));
@@ -232,7 +234,12 @@ export async function usersAgent(options: UsersAgentOptions): Promise<UsersAgent
           throw error;
         });
       }
-      const session = sessionOf(host, { name, id, configFolder: folders.configFolder });
+      const session = sessionOf(host, {
+        name,
+        id,
+        configFolder: folders.configFolder,
+        isPrivate,
+      });
       // Remembered for the teardown. An agent that exited at once has none: its session's end tells.
       await session.processId().then(
         (pid) => processIds.push(pid),

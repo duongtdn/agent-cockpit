@@ -255,9 +255,10 @@ function causeIn(parts: RunParts, limits: Limits, runMs: number): Ended | undefi
   }
 }
 
+/** Of what was thrown, its first line alone: a wait that failed tells the screen it saw in the next ones. */
 const threw = (error: unknown): Ended => ({
   name: "a stage's own code threw",
-  detail: messageOf(error),
+  detail: messageOf(error).split('\n', 1).join(),
 });
 
 /**
@@ -316,7 +317,7 @@ export interface DialogAnswer {
    */
   readonly key: string;
   readonly answer: "don't ask again" | 'no';
-  /** The dialog's own lines, and nothing of the screen above them. */
+  /** The dialog's own lines, and nothing of the screen above them; its options alone when no rule parts the two. */
   readonly dialog: string;
 }
 
@@ -330,10 +331,13 @@ export interface DialogAnswer {
  */
 export function dialogAnswer(screen: string, server: string): DialogAnswer | undefined {
   const lines = screen.split('\n').map((line) => line.trimEnd());
+  const isSelected = (line: string): boolean => /^\s*❯\s+\S/u.test(line);
+  const isOption = (line: string): boolean => isSelected(line) || /^\s*\d\.\s+\S/u.test(line);
   const rule = lines.findLastIndex((line) => /^─+$/u.test(line));
-  // Over the rule is the conversation, and at its top the start's banner, which names the account.
-  const own = lines.slice(rule + 1).filter((line) => line !== '');
-  if (!own.some((line) => /^\s*❯\s+\S/u.test(line))) return undefined;
+  // Over the rule is the conversation, and at its top the start's banner, which names the
+  // account. With no rule nothing tells them from the dialog, but for its options.
+  const own = rule === -1 ? lines.filter(isOption) : lines.slice(rule + 1).filter(Boolean);
+  if (!own.some(isSelected)) return undefined;
   const dialog = own.join('\n');
   const options = own.flatMap((line) => {
     const [, digit, label] = /^\s*(?:❯\s*)?(\d)\.\s+(.+)$/u.exec(line) ?? [];

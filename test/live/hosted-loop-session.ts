@@ -81,7 +81,7 @@ export interface HostedLoop {
 /**
  * Makes the agent of a run, its entry added and its settings those that
  * confine a session of the cockpit's, read back from its own files; nothing
- * is started yet.
+ * is started yet, and nothing it shows then is kept in a failed test's timeline.
  *
  * @throws Error when a line that confines it is missing.
  */
@@ -99,6 +99,8 @@ export async function confinedAgent({
     api,
     certificate: site.certificate,
     variables: times.variables,
+    // On the real model the start's banner names the person's account.
+    isPrivate: true,
   });
   try {
     const settings = await confinedSettings({

@@ -70,6 +70,11 @@ export interface SessionPlace {
   readonly id: string;
   /** The configuration folder of the agent, which holds its transcripts. */
   readonly configFolder: string;
+  /**
+   * Whether what it shows is kept out of the test's timeline, which is
+   * written when the test fails: its screens may name a person's account. Not by default.
+   */
+  readonly isPrivate?: boolean;
 }
 
 /**
@@ -83,13 +88,13 @@ export interface SessionPlace {
  */
 export function sessionOf(
   host: SessionHost,
-  { name, id, configFolder }: SessionPlace,
+  { name, id, configFolder, isPrivate = false }: SessionPlace,
 ): AgentSession {
   let lastScreen: string | undefined;
   const screenWithCursor = async () => {
     const { text, cursor } = await host.readScreen(name);
     lastScreen = text;
-    noteScreen(name, text);
+    if (!isPrivate) noteScreen(name, text);
     return { text, cursor };
   };
   const screen = async () => (await screenWithCursor()).text;

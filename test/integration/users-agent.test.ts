@@ -14,7 +14,12 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { claudeCodeSetup } from '../../src/claude-code/index.ts';
 import { eventually } from '../support/eventually.ts';
 import { PATIENCE } from '../support/patience.ts';
-import { type UsersAgent, usersAgent } from '../support/real-agent/users-agent.ts';
+import {
+  type UsersAgent,
+  type UsersAgentOptions,
+  usersAgent,
+} from '../support/real-agent/users-agent.ts';
+import { timelineText } from '../support/timeline.ts';
 
 /**
  * An agent started as a user starts one, with a program of the test's in
@@ -45,6 +50,7 @@ if (args[0] === 'mcp') {
     fs.writeFileSync(file, JSON.stringify(settings));
   }
 } else {
+  process.stdout.write('Claude Max, someone@example.com');
   process.stdin.resume();
 }
 `;
@@ -56,7 +62,7 @@ interface Started {
   runs(): string[][];
 }
 
-async function setUpAgent(): Promise<Started> {
+async function setUpAgent(options: Partial<UsersAgentOptions> = {}): Promise<Started> {
   const folder = mkdtempSync(join(realpathSync(tmpdir()), 'cockpit-users-agent-test-'));
   onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
   const program = join(folder, 'agent');
@@ -70,6 +76,7 @@ async function setUpAgent(): Promise<Started> {
       'utf8',
     ),
     program,
+    ...options,
   });
   onTestFinished(() => agent.close());
   const commands = shownCommands();
@@ -144,6 +151,22 @@ describe('an agent started as a user starts it', () => {
     rmSync(servers);
     await agent.run('claude mcp list', { folder: other });
     expect(runs()).toHaveLength(before.length + 1);
+  });
+});
+
+describe("a failed test's record of an agent a user starts", () => {
+  it.each([
+    ['holds what its terminal showed', false],
+    ['holds nothing its terminal showed when it is private, but still what was pressed', true],
+  ])('%s', async (_what, isPrivate) => {
+    const { agent, commands } = await setUpAgent({ isPrivate });
+    const session = await agent.start(commands.start);
+
+    await eventually(async () => expect(await session.screen()).toContain('someone@example.com'));
+    await session.press('Enter');
+
+    expect(timelineText()).toContain('Enter');
+    expect(timelineText().includes('someone@example.com')).toBe(!isPrivate);
   });
 });
 

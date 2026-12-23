@@ -25,6 +25,7 @@ import {
 } from '../support/fake-api/index.ts';
 import { PATIENCE } from '../support/patience.ts';
 import { runAll } from '../support/run-all.ts';
+import { timelineText } from '../support/timeline.ts';
 import { itInTheSandbox, toolResults } from './confinement-probes.ts';
 import { assertNoUnexpectedPath, textsOf } from './harness.ts';
 import {
@@ -93,9 +94,14 @@ async function stand(modelOf: (site: HostedTlsSite) => Model): Promise<Stand> {
   return { site, api };
 }
 
+/** The first words of the banner of the agent's start, under which it names its person's account. */
+const BANNER = 'Claude Code v';
+
 /**
  * Plays the whole session with a scripted model, and reads what it found
- * where the reporter does. Nothing is left of the agent's by then.
+ * where the reporter does. Nothing is left of the agent's by then, and
+ * nothing a failed run writes shows the banner: on the real model it would
+ * name the person's account.
  */
 async function rehearsed(
   { site, api }: Stand,
@@ -109,6 +115,9 @@ async function rehearsed(
     meta,
     secret: TOKENS.first,
   });
+  expect(timelineText()).toContain('state');
+  expect(timelineText()).not.toContain(BANNER);
+  expect(JSON.stringify(meta.findings)).not.toContain(BANNER);
   return meta.findings as Findings;
 }
 
