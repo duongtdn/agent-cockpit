@@ -11,6 +11,7 @@ import { assignmentIn, LOOP_TEXT } from '../support/channel-loop.ts';
 import {
   answerTo,
   isHeld,
+  pass,
   type RemoteAgent,
   type RemoteChannel,
   remoteChannel,
@@ -211,6 +212,42 @@ describe('the place of an agent passed to its own new connection', () => {
       else expect(assignmentIn(answerTo(next)).id).toBe(queued[0].id);
     },
   );
+});
+
+describe('a request the older connection left open, once the place was passed on', () => {
+  const LIMIT = 60_000;
+
+  it('made within the work: holds the silence on the new connection too, counted from its end', async () => {
+    const world = twoAgents(PASSED, { assignments: { silenceLimitMs: LIMIT } });
+    const { held } = await atWork(world, world.old);
+    const asked = await world.old.ask();
+    await world.newer.wait();
+
+    expect(world.server.presence('new')).toMatchObject({ state: 'working' });
+    expect(world.server.presence('new')).not.toHaveProperty('silentSince');
+    await pass(2 * LIMIT);
+    expect(isHeld(asked)).toBe(true);
+    expect(world.server.assignments()).toMatchObject([{ id: held.id, state: 'taken' }]);
+
+    await world.server.respond(world.server.pending()[0]?.id as string, { answer: 'This one.' });
+    expect(world.server.presence('new')).toHaveProperty('silentSince', new Date().toISOString());
+    await pass(LIMIT - 1);
+    expect(world.server.assignments()).toHaveLength(1);
+    await pass(1);
+    expect(world.server.assignments()).toEqual([]);
+  });
+
+  it('made before the work: holds nothing on the new connection', async () => {
+    const world = twoAgents(PASSED, { assignments: { silenceLimitMs: LIMIT } });
+    const asked = await world.old.ask();
+    await atWork(world, world.old);
+    await world.newer.wait();
+
+    await pass(LIMIT);
+
+    expect(isHeld(asked)).toBe(true);
+    expect(world.server.assignments()).toEqual([]);
+  });
 });
 
 describe('what happens while a place is given over', () => {

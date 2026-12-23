@@ -304,6 +304,26 @@ describe('the silence of an agent that holds an assignment', () => {
   });
 });
 
+describe('a request the app settles as it is told it opened', () => {
+  it('holds no silence back after: the next assignment is lost at the limit', async () => {
+    const LIMIT = 60_000;
+    const { world, agent, id } = await atWork([], { assignments: { silenceLimitMs: LIMIT } });
+    world.onTold = (sink) => {
+      if (sink === 'requestOpened') world.server.cancel(id);
+    };
+    const asked = await agent.ask();
+    expect(answerTo(asked)).toEqual(toolError(LOOP_TEXT.cancelled(id)));
+    world.onTold = undefined;
+
+    await agent.wait();
+    await world.assign('c1', 'b');
+    expect(world.server.presence('c1')).toHaveProperty('silentSince');
+    await pass(LIMIT);
+
+    expect(world.server.assignments()).toEqual([]);
+  });
+});
+
 describe('a newer agent during a hold', () => {
   it('has the held call answered with the text, the work lost, and nothing written after', async () => {
     const world = twoAgents({ told: HOSTED_TEXT.stop, held: 'lost' }, { remote: REMOTE });

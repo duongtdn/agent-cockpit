@@ -15,6 +15,7 @@ import type {
   AssignOutcome,
   CancelOutcome,
   ChannelAssignment,
+  ChannelCall,
   ChannelPresence,
   ChannelSinks,
 } from './records.js';
@@ -145,7 +146,7 @@ interface Loop {
   readonly line: ChannelAssignment[];
   /** Runs after the work held ended, until a waiting call or its end. */
   grace?: ReturnType<typeof setTimeout> | undefined;
-  /** Runs while an assignment is held and no request of the connection is open. */
+  /** Runs while an assignment is held and no request of the connection, or made within it, is open. */
   silence?: ReturnType<typeof setTimeout> | undefined;
   /** When the connection's last call came, or it took what it holds, or its last request ended. */
   silentSince: string;
@@ -190,6 +191,8 @@ export class Assignments {
   readonly #served = new Map<string, string>();
   /** How many declared requests of each connection are open. */
   readonly #openRequests = new Map<string, number>();
+  /** How many are open that were made within each assignment, whichever connection holds it now. */
+  readonly #openWithin = new Map<string, number>();
   /** The loops the running step moved. */
   readonly #moved = new Set<Loop>();
   #depth = 0;
@@ -517,23 +520,24 @@ export class Assignments {
   }
 
   /**
-   * A declared request of a connection opened: its silence is not counted
-   * while one is open.
+   * A declared request opened: no silence is counted while it is open, of
+   * its connection, nor of the one that holds the assignment it was made
+   * within, by then another when the place was passed on.
    *
-   * @param connection - The request's connection.
+   * @param call - The request's call.
    */
-  requestOpened(connection: string): void {
-    this.#countRequests(connection, 1);
+  requestOpened(call: ChannelCall): void {
+    this.#countRequest(call, 1);
   }
 
   /**
-   * A declared request of a connection settled: once none is open, its
-   * silence is counted from here.
+   * A declared request settled: a silence it held back is counted from here,
+   * once no other does.
    *
-   * @param connection - The request's connection.
+   * @param call - The request's call.
    */
-  requestSettled(connection: string): void {
-    this.#countRequests(connection, -1);
+  requestSettled(call: ChannelCall): void {
+    this.#countRequest(call, -1);
   }
 
   /**
@@ -1010,17 +1014,27 @@ export class Assignments {
     this.#moved.add(loop);
   }
 
-  #countRequests(connection: string, change: 1 | -1): void {
-    const open = (this.#openRequests.get(connection) ?? 0) + change;
-    if (open > 0) this.#openRequests.set(connection, open);
-    else this.#openRequests.delete(connection);
-    const loop = this.#loops.get(connection);
-    if (loop === undefined) return;
+  #countRequest({ connection, assignment }: ChannelCall, change: 1 | -1): void {
+    count(this.#openRequests, connection, change);
+    if (assignment !== undefined) count(this.#openWithin, assignment, change);
+    const its = this.#loops.get(connection);
+    const holder = assignment === undefined ? undefined : this.#open.get(assignment);
     this.step(() => {
-      if (open === 0) this.#heard(loop);
-      else this.#watchSilence(loop);
-      this.#moved.add(loop);
+      for (const loop of new Set([its, holder])) {
+        if (loop === undefined) continue;
+        if (this.#asksTheApp(loop)) this.#watchSilence(loop);
+        else this.#heard(loop);
+        this.#moved.add(loop);
+      }
     });
+  }
+
+  /** Whether a request the app has not answered holds a connection's silence back. */
+  #asksTheApp({ connection, held }: Loop): boolean {
+    return (
+      this.#openRequests.has(connection) ||
+      (held !== undefined && this.#openWithin.has(held.record.id))
+    );
   }
 
   /**
@@ -1031,7 +1045,7 @@ export class Assignments {
   #watchSilence(loop: Loop): void {
     clearTimeout(loop.silence);
     loop.silence = undefined;
-    if (loop.held === undefined || loop.lapsed || this.#openRequests.has(loop.connection)) return;
+    if (loop.held === undefined || loop.lapsed || this.#asksTheApp(loop)) return;
     const since = loop.silentSince;
     const ran = this.#options.clock().getTime() - Date.parse(since);
     const silence = setTimeout(() => {
@@ -1108,7 +1122,7 @@ export class Assignments {
 
   #presenceOf(loop: Loop): ChannelPresence {
     const { connection, state, since } = loop;
-    const silent = state === 'working' && !this.#openRequests.has(connection);
+    const silent = state === 'working' && !this.#asksTheApp(loop);
     return deepFrozen({
       connection,
       state,
@@ -1121,6 +1135,13 @@ export class Assignments {
   #now(): string {
     return this.#options.clock().toISOString();
   }
+}
+
+/** Counts one more of something, or one less; nothing is kept of what there is none of. */
+function count(counts: Map<string, number>, of: string, change: 1 | -1): void {
+  const now = (counts.get(of) ?? 0) + change;
+  if (now > 0) counts.set(of, now);
+  else counts.delete(of);
 }
 
 /** An assignment without its place in line: only a queued one says where it stands. */

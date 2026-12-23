@@ -341,14 +341,15 @@ export function createChannelServer(options: ChannelServerOptions): ChannelServe
     ownerOf,
     held,
     told: {
-      // The sink first: the presence a request changes is told after the request.
+      // Counted before the sink, which may have it settled; the presence it changes is told at the step's end.
       requestOpened: (call) => {
+        assignments.requestOpened(call);
         sinks.requestOpened(call);
-        assignments.requestOpened(call.connection);
       },
-      requestSettled: (settlement) => {
+      // The sink first: the presence a request changes is told after the request.
+      requestSettled: (settlement, call) => {
         sinks.requestSettled(settlement);
-        assignments.requestSettled(settlement.connection);
+        assignments.requestSettled(call);
       },
     },
   });

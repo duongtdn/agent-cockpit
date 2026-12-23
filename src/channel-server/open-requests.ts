@@ -48,7 +48,10 @@ export interface OpenRequestsOptions {
   /** Holds each request's call open: its stream, its progress, the agent's cancellation of it. */
   readonly held: HeldCalls;
   /** Told of each request opened and settled; what they throw is theirs to catch. */
-  readonly told: Pick<ChannelSinks, 'requestOpened' | 'requestSettled'>;
+  readonly told: Pick<ChannelSinks, 'requestOpened'> & {
+    /** Told with the call it settles. */
+    requestSettled(settlement: ChannelSettlement, call: ChannelCall): void;
+  };
 }
 
 interface Open {
@@ -136,7 +139,10 @@ export class OpenRequests {
     }
     const settlement = this.#takenOut(open, 'app');
     open.held.answer(textResult(text));
-    this.#options.told.requestSettled(deepFrozen({ ...settlement, output: parsed.data }));
+    this.#options.told.requestSettled(
+      deepFrozen({ ...settlement, output: parsed.data }),
+      open.call,
+    );
   }
 
   /**
@@ -158,7 +164,7 @@ export class OpenRequests {
       }
       const settlement = this.#takenOut(open, 'cancelled');
       open.held.answer(toolError(text));
-      this.#options.told.requestSettled(deepFrozen(settlement));
+      this.#options.told.requestSettled(deepFrozen(settlement), open.call);
       answered = true;
     }
     return answered;
@@ -218,7 +224,7 @@ export class OpenRequests {
   #letGo(open: Open): void {
     const settlement = this.#takenOut(open, 'cancelled');
     open.held.drop();
-    this.#options.told.requestSettled(deepFrozen(settlement));
+    this.#options.told.requestSettled(deepFrozen(settlement), open.call);
   }
 
   /** Takes a request out of the open ones, its settlement remembered. */
