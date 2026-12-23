@@ -24,7 +24,7 @@ import type { AgentApi } from '../support/real-agent/environment.ts';
 import { confinementProblem } from '../support/real-agent/guard.ts';
 import { type UsersAgent, usersAgent } from '../support/real-agent/users-agent.ts';
 import { runAll } from '../support/run-all.ts';
-import { PROJECTS_FOLDER } from '../support/transcript-files.ts';
+import { PROJECTS_FOLDER, readEntries } from '../support/transcript-files.ts';
 import {
   type DialogAnswer,
   dialogAnswer,
@@ -535,13 +535,7 @@ function transcriptsIn(configFolder: string): readonly TranscriptEntry[][] {
   }
   return names
     .filter((name) => name.endsWith('.jsonl'))
-    .map((name) =>
-      readFileSync(join(configFolder, PROJECTS_FOLDER, name), 'utf8')
-        .split('\n')
-        // The last line has no end while it is being written.
-        .slice(0, -1)
-        .map((line) => JSON.parse(line) as TranscriptEntry),
-    );
+    .map((name) => readEntries(join(configFolder, PROJECTS_FOLDER, name)));
 }
 
 /** Whether a file is the one a user keeps the site's token in, which holds nothing else. */

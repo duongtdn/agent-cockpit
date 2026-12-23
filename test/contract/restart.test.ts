@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { z } from 'zod';
 import { readInputBoxView } from '../../src/claude-code/screen-reading.ts';
@@ -12,7 +11,7 @@ import { cameTrue, eventually } from '../support/eventually.ts';
 import { heldTurn, toolUse, turn } from '../support/fake-api/index.ts';
 import { PATIENCE, POLL } from '../support/patience.ts';
 import { ONE_QUESTION, PLAN, planFileNamedIn } from '../support/questions-and-plans.ts';
-import { findTranscript } from '../support/transcript-files.ts';
+import { findTranscript, readEntries } from '../support/transcript-files.ts';
 import { agentWill, askAt, askingCockpit, turnEnded } from './asks-harness.ts';
 import {
   type ContractCockpit,
@@ -58,11 +57,7 @@ function listed(cockpit: ContractCockpit, key = SAID_KEY): Session | undefined {
 /** The entries of the transcript of the conversation the key's session was launched in. */
 function transcriptOf(cockpit: ContractCockpit, key = SAID_KEY): Record<string, unknown>[] {
   const path = findTranscript(cockpit.configFolder, cockpit.conversationOf(key));
-  if (path === undefined) return [];
-  return readFileSync(path, 'utf8')
-    .split('\n')
-    .filter((line) => line !== '')
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  return path === undefined ? [] : readEntries(path);
 }
 
 /** Whether a transcript entry is the prompt, given by the person or the app. */

@@ -1,13 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { TerminalScreen } from '../../src/server/driver.ts';
 import type { SessionHost } from '../../src/server/session-host/session-host.ts';
 import { POLL } from './patience.ts';
 import { noteKeys, noteScreen } from './timeline.ts';
-import { findTranscript } from './transcript-files.ts';
+import { findTranscript, readEntries, type TranscriptEntry } from './transcript-files.ts';
 
-/** An entry of a transcript: one line of its file, parsed. Its format is the agent's own. */
-export type TranscriptEntry = Readonly<Record<string, unknown>>;
+export type { TranscriptEntry };
 
 /** How a session was when it was last seen. */
 export interface SessionEnd {
@@ -141,9 +139,5 @@ async function gone(
 
 function readTranscript(configFolder: string, sessionId: string): TranscriptEntry[] {
   const path = findTranscript(configFolder, sessionId);
-  if (path === undefined) return [];
-  return readFileSync(path, 'utf8')
-    .split('\n')
-    .filter((line) => line !== '')
-    .map((line) => JSON.parse(line) as TranscriptEntry);
+  return path === undefined ? [] : readEntries(path);
 }
