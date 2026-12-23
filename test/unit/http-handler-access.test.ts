@@ -7,6 +7,9 @@ import { headerToken, subprotocolToken } from '../../src/server/http/request-tok
 import type { Attachment } from '../../src/server/session-host/session-host.ts';
 import type { Session } from '../../src/shared/session.ts';
 import { eventually } from '../support/eventually.ts';
+import { HANDSHAKE, handshakeText } from '../support/handshake-text.ts';
+import { startLoopback } from '../support/loopback.ts';
+import { uncaughtIn } from '../support/uncaught.ts';
 import {
   baseUrlOf,
   type CallOptions,
@@ -601,6 +604,51 @@ async function handshakeRefusal(url: string, options: CallOptions) {
   if ('open' in outcome) outcome.open.socket.close();
   return 'refused' in outcome ? outcome.refused : undefined;
 }
+
+describe('a handshake whose client resets its connection', () => {
+  const SESSIONS = '/follow/sessions';
+
+  it.each<{
+    when: string;
+    headers: (host: string) => Record<string, string>;
+    closed?: boolean;
+    waits?: boolean;
+  }>([
+    {
+      when: 'while the app’s authorize is out',
+      headers: (host) => ({ host, 'x-forwarded-for': '192.0.2.1' }),
+      waits: true,
+    },
+    { when: 'as it is refused for its Host', headers: () => ({ host: 'evil.example' }) },
+    { when: 'as it is refused for its token', headers: (host) => ({ host }) },
+    {
+      when: 'as it is refused by a handler that is closed',
+      headers: (host) => ({ host }),
+      closed: true,
+    },
+  ])('ends nothing but itself: $when', async ({ headers, closed, waits }) => {
+    const served = await serve({ authorize: () => new Promise<boolean>(() => {}) });
+    const loopback = await startLoopback(served.handler);
+    stops.push(() => loopback.close());
+    const { host } = loopback;
+    if (closed === true) await served.handler.close();
+
+    const found = await uncaughtIn(async () => {
+      const connection = await loopback.connect();
+      const over = waits === true ? undefined : connection.resetsAsServed();
+      connection.write(handshakeText(SESSIONS, { ...HANDSHAKE, ...headers(host) }));
+      if (over !== undefined) return await over;
+      await eventually(() => expect(served.asked).toHaveLength(1));
+      await connection.reset();
+    });
+
+    expect(found).toEqual([]);
+    const next = await loopback.answerTo(
+      handshakeText('/sessions', { host, 'cockpit-token': TOKEN }),
+    );
+    expect(next.status).toBe(closed === true ? 503 : 200);
+  });
+});
 
 describe('a renewal of the token', () => {
   async function openTerminal(base: string, options: CallOptions): Promise<OpenSocket> {

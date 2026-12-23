@@ -375,6 +375,9 @@ export function createHandler(options: HandlerOptions): Handler {
       route.route === 'terminal' ? terminalRefusalOf(options.terminal, reach) : undefined;
     if (refusal) return refuseUpgrade(socket, errorAnswer(refusal));
     sockets.handleUpgrade(request, socket, head, (webSocket) => {
+      // A message over the limit is told as an error, which would crash the server
+      // with no listener: `ws` closes that socket itself, 1009.
+      webSocket.on('error', () => {});
       try {
         serveSocket(webSocket, route);
       } catch (error) {

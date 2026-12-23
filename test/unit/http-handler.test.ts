@@ -45,6 +45,7 @@ import {
 } from '../../src/shared/wire.ts';
 import { eventually } from '../support/eventually.ts';
 import { FakeAttachment } from '../support/fake-attachment.ts';
+import { uncaughtIn } from '../support/uncaught.ts';
 import {
   baseUrlOf,
   call,
@@ -1075,6 +1076,39 @@ describe('the pty bridge', () => {
 
     await eventually(() => expect(attachment.detached).toBe(true));
   });
+});
+
+describe('a message on a terminal of the largest size taken, and larger', () => {
+  const MOST = 1024 * 1024;
+
+  it.each([
+    { size: 'at it', bytes: MOST, written: MOST, code: undefined },
+    { size: 'one byte over', bytes: MOST + 1, written: 0, code: 1009 },
+  ])(
+    'is given to the session, or closes that socket alone: $size',
+    async ({ bytes, written, code }) => {
+      const attachment = new FakeAttachment();
+      attachOutcome = async () => attachment;
+
+      const found = await uncaughtIn(async () => {
+        const { socket, next, closed } = await openedSocket(ws(terminalPath(idle.key)), {
+          token: TOKEN,
+        });
+        socket.send(JSON.stringify({ type: 'resize', columns: 80, rows: 24 }));
+        await next(() => true);
+        socket.send(Buffer.alloc(bytes, 'a'));
+        if (code === undefined) {
+          await eventually(() => expect(attachment.written).not.toEqual([]));
+          socket.close();
+          await closed;
+        } else expect(await closed).toBe(code);
+      });
+
+      expect(found).toEqual([]);
+      expect(attachment.written.join('')).toHaveLength(written);
+      expect((await call(`${base}${SESSIONS_PATH}`, { token: TOKEN })).status).toBe(200);
+    },
+  );
 });
 
 describe("the channel's wire", () => {

@@ -82,6 +82,8 @@ may break.
   server's `console.error`; the server's handlers are given it as before,
   and the activity's `channel-call` event still shows the call, with its
   arguments as the agent sent them.
+- A message of over 1 MiB from a page (a paste into the terminal, say) closes
+  its socket alone (`1009`): it ended the process of the app's server.
 - A failure while the server opens a page's WebSocket closes that socket
   (`1011`: the client reconnects) and goes to `cockpit.on('error')`,
   instead of an unhandled rejection.
