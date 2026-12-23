@@ -140,7 +140,7 @@ interface Loop {
   /** The open waiting call. */
   waiting?: Waiting | undefined;
   /** Across a network: a second one, standing by to have the first's place if nobody is there to hear that one. */
-  standing?: Waiting | undefined;
+  standby?: Waiting | undefined;
   held?: Holding | undefined;
   /** Its place was given to another, and its agent was not told yet: what its next call is answered with. */
   displaced?: { readonly text: string; readonly ended: LoopNews['ended'] } | undefined;
@@ -348,10 +348,10 @@ export class Assignments {
       newer.displaced = undefined;
       this.#moved.add(older);
       this.#moved.add(newer);
-      const { waiting, standing } = older;
+      const { waiting, standby } = older;
       older.waiting = undefined;
-      older.standing = undefined;
-      standing?.call.answer(toolError(how.told));
+      older.standby = undefined;
+      standby?.call.answer(toolError(how.told));
       const answered = waiting?.call.gone === false;
       waiting?.call.answer(toolError(how.told));
       this.#endGrace(older);
@@ -380,9 +380,9 @@ export class Assignments {
    * @param connection - The connection.
    */
   marksOf(connection: string): readonly string[] {
-    const { waiting, standing } = this.#loops.get(connection) ?? {};
+    const { waiting, standby } = this.#loops.get(connection) ?? {};
     const refs =
-      waiting === undefined ? [this.#served.get(connection)] : [waiting.ref, standing?.ref];
+      waiting === undefined ? [this.#served.get(connection)] : [waiting.ref, standby?.ref];
     return refs.filter((ref) => ref !== undefined);
   }
 
@@ -563,8 +563,8 @@ export class Assignments {
     if (waiting?.waiting !== undefined) {
       this.step(() => {
         this.#endGrace(waiting);
-        waiting.standing?.call.drop();
-        waiting.standing = undefined;
+        waiting.standby?.call.drop();
+        waiting.standby = undefined;
         this.#letGo(waiting);
       });
     }
@@ -604,7 +604,7 @@ export class Assignments {
       clearTimeout(loop.silence);
       this.#endHold(loop.held);
       loop.waiting = undefined;
-      loop.standing = undefined;
+      loop.standby = undefined;
     }
     this.#loops.clear();
     this.#open.clear();
@@ -852,15 +852,15 @@ export class Assignments {
         stream: call.stream,
         released: () => {
           if (loop.waiting === waiting) this.step(() => this.#letGo(loop));
-          else if (loop.standing === waiting) loop.standing = undefined;
+          else if (loop.standby === waiting) loop.standby = undefined;
         },
         round: (standing) => {
           if (loop.waiting !== waiting) return;
-          if (loop.standing !== undefined) this.#standBy(loop, waiting, loop.standing);
+          if (loop.standby !== undefined) this.#standBy(loop, waiting, loop.standby);
           this.#goOn(loop, waiting, standing);
         },
         missed: () => {
-          if (loop.waiting !== waiting || loop.standing === undefined) return;
+          if (loop.waiting !== waiting || loop.standby === undefined) return;
           waiting.call.answer(toolError(LOOP_ANSWER.replaced));
           this.step(() => this.#letGo(loop));
         },
@@ -872,9 +872,9 @@ export class Assignments {
   /** A waiting call beside the one open: refused, or, across a network, standing by for it. */
   #second(loop: Loop, first: Waiting, call: WaitingCall): ToolResult | undefined {
     if (this.#options.givingAgain === undefined) return toolError(LOOP_ANSWER.alreadyWaiting);
-    if (loop.standing !== undefined) return toolError(LOOP_ANSWER.alreadyWaitingAcross);
+    if (loop.standby !== undefined) return toolError(LOOP_ANSWER.alreadyWaitingAcross);
     const second = this.#holdOpen(loop, call);
-    loop.standing = second;
+    loop.standby = second;
     this.#standBy(loop, first, second);
     return undefined;
   }
@@ -882,16 +882,16 @@ export class Assignments {
   /** Refuses the call that stands by once the first's agent answered the ping out, or one sent now. */
   #standBy(loop: Loop, first: Waiting, second: Waiting): void {
     void first.call.ping().then(({ is }) => {
-      if (is !== 'there' || loop.waiting !== first || loop.standing !== second) return;
+      if (is !== 'there' || loop.waiting !== first || loop.standby !== second) return;
       this.#refuseStanding(loop);
     });
   }
 
   /** The first call was heard, or answered: the one that stood by for it is not needed. */
   #refuseStanding(loop: Loop): void {
-    const { standing } = loop;
-    loop.standing = undefined;
-    standing?.call.answer(toolError(LOOP_ANSWER.alreadyWaitingAcross));
+    const { standby } = loop;
+    loop.standby = undefined;
+    standby?.call.answer(toolError(LOOP_ANSWER.alreadyWaitingAcross));
   }
 
   #begin(connection: string): Loop {
@@ -1007,17 +1007,17 @@ export class Assignments {
    */
   #letGo(loop: Loop): void {
     loop.waiting?.call.drop();
-    const { standing } = loop;
-    loop.waiting = standing;
-    loop.standing = undefined;
+    const { standby } = loop;
+    loop.waiting = standby;
+    loop.standby = undefined;
     this.#moved.add(loop);
-    if (standing === undefined) {
+    if (standby === undefined) {
       // A time that ended with nothing given does not count.
       this.#endHold(loop.held);
       return;
     }
-    this.#serve(loop.connection, standing.ref);
-    this.#goOn(loop, standing);
+    this.#serve(loop.connection, standby.ref);
+    this.#goOn(loop, standby);
   }
 
   /** The connection was heard from: its silence is counted from now. */
