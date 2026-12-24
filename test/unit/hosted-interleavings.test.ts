@@ -1949,10 +1949,19 @@ class World {
     }
   }
 
+  /**
+   * How many requests of a user's, one refused left out, may have begun to
+   * be received in this step: those that came in it, and those that came
+   * before, nobody's until then, whose lookup ended in it.
+   */
   #receivedInStep(user: User): number {
     return (
-      this.#sent.filter(({ token, came }) => userOf(token) === user && came.step === this.#step)
-        .length - 1
+      this.#sent.filter(
+        ({ token, came, judged }) =>
+          userOf(token) === user &&
+          (came.step === this.#step ||
+            (judged?.ended?.step === this.#step && judged.outcome !== 'no')),
+      ).length - 1
     );
   }
 
