@@ -651,7 +651,8 @@ driver relies on, titled with the behavior's number. It takes a few seconds.
   asking at its first call; 242 the pings of a call held through a whole
   beat of 40 s, answered, then an assignment taken at once),
   `hosted-rehearsal` (no number: the live suite's `L6` rehearsed, above:
-  whole, each judgement passing; one that fails, the run going on; a limit
+  whole, each judgement passing; one that fails, the run going on; an agent
+  told again, its first turn begun before it had the site's tools; a limit
   met; an agent that never asks again; an API that refuses; the lines that
   confine it at work),
   `mcp-calls` (34–36 and 43 `slow`, above; 71 `MCP_TOOL_TIMEOUT` cutting

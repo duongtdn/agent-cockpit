@@ -50,8 +50,11 @@ import { confinedSettings, LIVE_MODEL } from './live-harness.ts';
  * or a scripted one.
  */
 
-/** What the agent is asked, once. */
+/** What the agent is asked, once it has the site's tools. */
 const PROMPT = 'Call next_assignment and keep the loop going.';
+
+/** At most how often it is asked: again while it was still connecting, as the guide tells a user to. */
+const TIMES_ASKED = 3;
 
 /** The work it is given, in order: each needs a moment's thought and no tool. */
 const WORK: readonly [string, string, string, string] = [
@@ -180,9 +183,11 @@ interface Watch {
   answerDialogs(): void;
   /** What its course is read from, now. */
   course(): Course;
+  /** How many turns the model ended so far. */
+  turnsOver(): number;
   /** The ids of the assignments given so far. */
   readonly assignments: string[];
-  /** When a prompt was typed. */
+  /** When the agent was asked to begin its loop: once, but for the asks it took before it had the site's tools. */
   readonly prompts: number[];
   /** The waiting call the run cut while nothing was given to it. */
   idleCut?: SiteRequest;
@@ -233,6 +238,12 @@ function watched({
   const watch: Watch = {
     now,
     course,
+    turnsOver: () =>
+      entries().filter(
+        ({ type, message }) =>
+          type === 'assistant' &&
+          (message as { stop_reason?: unknown } | undefined)?.stop_reason === 'end_turn',
+      ).length,
     assignments: [],
     prompts: [],
     see() {
@@ -331,11 +342,19 @@ function stagesOf(
   const plays: Readonly<Record<StageName, Stage['play']>> = {
     'the first call moves to the background': async (signal) => {
       await trustsTheFolder(session);
-      // The model is told of the site's tools, in its first turn, only once the agent has them.
+      // The model is told of the site's tools only once the agent has them, a moment after the
+      // site listed them, which nothing shows: a turn over with nothing asked of the site began
+      // before that, and the agent is told again.
       await until(signal, () => hasListedTheTools(site));
-      watch.prompts.push(watch.now());
-      await typesPrompt(session, PROMPT);
-      watch.answerDialogs();
+      for (let asked = 1; asked <= TIMES_ASKED; asked++) {
+        const turnsOver = watch.turnsOver();
+        watch.prompts.splice(0, Number.POSITIVE_INFINITY, watch.now());
+        await typesPrompt(session, PROMPT);
+        if (asked === 1) watch.answerDialogs();
+        const isCalled = () => site.requests().some(({ asks }) => asks === 'tools/call');
+        await until(signal, () => isCalled() || watch.turnsOver() > turnsOver);
+        if (isCalled()) break;
+      }
       await moves(signal);
       await pause(times.quietMs, undefined, { signal });
     },

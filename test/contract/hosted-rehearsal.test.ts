@@ -244,6 +244,23 @@ itInTheSandbox(
 );
 
 itInTheSandbox(
+  "The same, with an agent whose first turn began before it had the site's tools: it is told again, and every judgement passes",
+  async ({ task }) => {
+    const given = await stand((site) => {
+      const obeys = obedient(site);
+      let turns = 0;
+      return (request) => (turns++ === 0 ? turn('I have no such tool.') : obeys(request));
+    });
+
+    const findings = await rehearsed(given, task.meta);
+
+    expect(verdictsOf(findings), whyOf(findings)).toBe('pass pass pass pass pass pass');
+    expect(new Set(endingsOf(findings))).toEqual(new Set(['over']));
+  },
+  SHORT_TIMES.testMs,
+);
+
+itInTheSandbox(
   'The same, past a limit within a stage: the agent is ended there, the later stages are not reached, and the limit is named',
   async ({ task }) => {
     const limits = { ...SHORT_TIMES.limits, calls: 3 };
