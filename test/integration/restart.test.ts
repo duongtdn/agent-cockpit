@@ -858,7 +858,7 @@ describe('a host that fails as the server starts', () => {
 
   it('fails `host-unavailable` when the host cannot list its sessions, and keeps no lock', async () => {
     const app: App = { ...appOptions(), cockpit: undefined as unknown as Cockpit };
-    tmuxThatRuns('*list-sessions*) echo "lost server" >&2; exit 1 ;;');
+    tmuxThatRuns('*list-panes*) echo "lost server" >&2; exit 1 ;;');
 
     const failure = await failureOf(
       createCockpit(app.options).then((created) => {
@@ -881,7 +881,7 @@ describe('a host that fails as the server starts', () => {
     const app: App = { ...appOptions(), cockpit: undefined as unknown as Cockpit };
     const options = { ...app.options, agentPort };
     tmuxThatRuns(
-      '*list-sessions*) echo "stray" ;;\n*kill-session*) echo "cannot kill" >&2; exit 1 ;;',
+      '*list-panes*) echo "0.0 4242 stray" ;;\n*kill-session*) echo "cannot kill" >&2; exit 1 ;;',
     );
 
     const failure = await failureOf(

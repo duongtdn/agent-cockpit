@@ -44,10 +44,12 @@ describe('the commands that start a session', () => {
     }
   });
 
-  it('start the session detached, with its name, size and folder, its command behind env', () => {
+  it('start the session detached, its process id printed, with its name, size and folder, its command behind env', () => {
     const command = sessionCommand(start);
 
-    expect(command).toMatch(/^new-session -d -s 'chapter-1' -x 120 -y 40 -c '\/srv\/app' -e /);
+    expect(command).toMatch(
+      /^new-session -d -P -F '#\{pane_pid\}' -s 'chapter-1' -x 120 -y 40 -c '\/srv\/app' -e /,
+    );
     expect(command).toMatch(/ -- '\/usr\/bin\/env' '-u' 'PATH' '--' 'agent'$/);
   });
 

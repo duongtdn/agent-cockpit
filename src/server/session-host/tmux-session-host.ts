@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rm, stat } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
 import { CockpitError } from '../../shared/cockpit-error.js';
+import { type KnownProcess, knownProcess, stillRuns } from './known-process.js';
 import type { SpawnPty } from './pty.js';
 import type {
   Attachment,
@@ -33,6 +34,8 @@ import {
   parseProcess,
   parseScreen,
   parseServer,
+  parseSessions,
+  parseStarted,
   parseVariableNames,
   serverExitedUnder,
   socketLeftBehind,
@@ -117,6 +120,14 @@ class TmuxSessionHost implements SessionHost {
   readonly #timeoutMs: number;
   readonly #hiddenVariables: readonly string[];
   readonly #spawnPty: SpawnPty | undefined;
+  /**
+   * The process of each session tmux named, by the session's name. tmux may
+   * say of a session that lives that it does not: its client prints `server
+   * exited unexpectedly`, its server alive, when a call of its own to the
+   * system fails, as on a machine short of memory. So a session is gone
+   * only once its process is too.
+   */
+  readonly #processes = new Map<string, KnownProcess>();
   /** Asked of the machine once: its terminal database does not change under a running app. */
   #terminalType: Promise<string> | undefined;
 
@@ -158,8 +169,9 @@ class TmuxSessionHost implements SessionHost {
     this.#terminalType ??= paneTerminalType(TERMINAL_DATABASE_PROGRAM, this.#timeoutMs);
     const terminalType = await this.#terminalType;
     const marker = `cockpit-${randomUUID()}`;
+    let printed: string;
     try {
-      await this.#tmux.runAnswering(startArguments(marker), marker, (printed) =>
+      printed = await this.#tmux.runAnswering(startArguments(marker), marker, (printed) =>
         startScript(options, {
           processEnvironment,
           serverVariables: parseVariableNames(printed),
@@ -170,38 +182,71 @@ class TmuxSessionHost implements SessionHost {
     } catch (error) {
       throw startError(error);
     }
+    // The process of an earlier session of the name is not this one's.
+    this.#processes.delete(options.name);
+    const started = parseStarted(printed);
+    if (started !== undefined) this.#know(options.name, started.pid);
   }
 
-  list(): Promise<string[]> {
-    return whenAbsent([], async () => parseLines(await this.#run(LIST_ARGUMENTS)));
+  async list(): Promise<string[]> {
+    const listed = await whenAbsent([], async () => parseSessions(await this.#run(LIST_ARGUMENTS)));
+    for (const { name, pid } of listed) if (pid !== undefined) this.#know(name, pid);
+    const names = new Set(listed.map(({ name }) => name));
+    for (const name of [...this.#processes.keys()]) {
+      if (this.#runningProcess(name) !== undefined) names.add(name);
+    }
+    return [...names];
   }
 
-  isLive(name: string): Promise<boolean> {
-    return whenAbsent(false, async () => {
+  async isLive(name: string): Promise<boolean> {
+    const said = await whenAbsent(false, async () => {
       await this.#run(liveArguments(name));
       return true;
     });
+    return said || this.#runningProcess(name) !== undefined;
   }
 
-  processOf(name: string): Promise<SessionProcess | undefined> {
-    return whenAbsent(undefined, async () => parseProcess(await this.#run(processArguments(name))));
+  async processOf(name: string): Promise<SessionProcess | undefined> {
+    const said = await whenAbsent(undefined, async () =>
+      parseProcess(await this.#run(processArguments(name))),
+    );
+    if (said === undefined) return this.#runningProcess(name);
+    this.#know(name, said.pid);
+    return said;
+  }
+
+  /** Keeps the process of a session, as tmux told it; the one kept already keeps its start time. */
+  #know(name: string, pid: number): void {
+    if (this.#processes.get(name)?.pid === pid) return;
+    const known = knownProcess(pid);
+    if (known === undefined) this.#processes.delete(name);
+    else this.#processes.set(name, known);
+  }
+
+  /** The process known of a session, when it still runs; one that ended is forgotten. */
+  #runningProcess(name: string): SessionProcess | undefined {
+    const known = this.#processes.get(name);
+    if (known === undefined) return undefined;
+    if (stillRuns(known)) return { pid: known.pid };
+    this.#processes.delete(name);
+    return undefined;
   }
 
   async sendText(name: string, text: string): Promise<void> {
     if (text === '') return;
-    await this.#run(textArguments(name, text));
+    await this.#runOn(name, textArguments(name, text));
   }
 
   async sendKeys(name: string, keys: readonly string[]): Promise<void> {
-    await this.#run(keyArguments(name, keys));
+    await this.#runOn(name, keyArguments(name, keys));
   }
 
   async sendBytes(name: string, bytes: Uint8Array): Promise<void> {
-    for (const write of byteWrites(name, bytes)) await this.#run(write);
+    for (const write of byteWrites(name, bytes)) await this.#runOn(name, write);
   }
 
   async readScreen(name: string): Promise<Screen> {
-    return parseScreen(await this.#run(screenArguments(name)));
+    return parseScreen(await this.#runOn(name, screenArguments(name)));
   }
 
   async attach(name: string, size: TerminalSize): Promise<Attachment> {
@@ -229,7 +274,7 @@ class TmuxSessionHost implements SessionHost {
   async #attached(name: string, terminal: AttachingTerminal): Promise<void> {
     const deadline = Date.now() + this.#timeoutMs;
     const client = String(terminal.clientPid);
-    while (!parseLines(await this.#run(attachedArguments(name))).includes(client)) {
+    while (!parseLines(await this.#runOn(name, attachedArguments(name))).includes(client)) {
       if (terminal.hasEnded()) {
         throw new SessionHostError('host-failed', `The terminal of ${name} ended unattached.`);
       }
@@ -244,20 +289,26 @@ class TmuxSessionHost implements SessionHost {
   }
 
   async countAttached(name: string): Promise<number> {
-    return parseLines(await this.#run(attachedArguments(name))).length;
+    return parseLines(await this.#runOn(name, attachedArguments(name))).length;
   }
 
-  kill(name: string): Promise<'killed' | 'gone'> {
-    return whenAbsent('gone', async () => {
-      const { pid } = parseProcess(await this.#run(processArguments(name)));
-      await this.#run(killArguments(name));
-      // tmux only hangs the pane up: what ignores the hangup outlives the session.
-      killProcessGroup(pid);
-      return 'killed' as const;
-    });
+  async kill(name: string): Promise<'killed' | 'gone'> {
+    const session = await this.processOf(name);
+    if (session === undefined) return 'gone';
+    // A session tmux does not find is killed by its process: tmux then drops it, if it has it.
+    await whenAbsent(undefined, () => this.#run(killArguments(name)));
+    // tmux only hangs the pane up: what ignores the hangup outlives the session.
+    killProcessGroup(session.pid);
+    this.#processes.delete(name);
+    return 'killed';
   }
 
   async shutDown(): Promise<void> {
+    await this.#shutDownServer();
+    this.#processes.clear();
+  }
+
+  async #shutDownServer(): Promise<void> {
     let printed: string | undefined;
     for (let attempt = 1; printed === undefined; attempt += 1) {
       try {
@@ -275,6 +326,25 @@ class TmuxSessionHost implements SessionHost {
     await removeSocket(server.socketPath);
   }
 
+  /**
+   * Runs a tmux call on a session, as {@link #run}: one tmux does not find
+   * while its process runs is the host's failure, never a session gone.
+   */
+  async #runOn(name: string, args: readonly string[]): Promise<string> {
+    try {
+      return await this.#run(args);
+    } catch (error) {
+      if (!isNoSession(error)) throw error;
+      const running = this.#runningProcess(name);
+      if (running === undefined) throw error;
+      throw new SessionHostError(
+        'host-failed',
+        `tmux did not find ${name}, whose process ${running.pid} runs: ${error.message}`,
+        error,
+      );
+    }
+  }
+
   /** Runs a tmux call, its failure told as the host's. */
   async #run(args: readonly string[]): Promise<string> {
     try {
@@ -283,6 +353,10 @@ class TmuxSessionHost implements SessionHost {
       throw hostError(error);
     }
   }
+}
+
+function isNoSession(error: unknown): error is SessionHostError {
+  return error instanceof SessionHostError && error.reason === 'no-session';
 }
 
 function noSession(message: string, cause?: unknown): SessionHostError {
@@ -309,7 +383,7 @@ function hostError(error: unknown): unknown {
  */
 function startError(error: unknown): unknown {
   const failure = hostError(error);
-  return failure instanceof SessionHostError && failure.reason === 'no-session'
+  return isNoSession(failure)
     ? new SessionHostError('host-failed', `tmux failed: ${failure.message}`, error)
     : failure;
 }
@@ -326,7 +400,7 @@ async function whenAbsent<Absent, Answer>(
   try {
     return await ask();
   } catch (error) {
-    if (error instanceof SessionHostError && error.reason === 'no-session') return absent;
+    if (isNoSession(error)) return absent;
     throw error;
   }
 }

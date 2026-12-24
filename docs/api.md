@@ -935,7 +935,8 @@ their keys were first recorded; a recorded key with no live session is
 `cockpit.sessions.follow(handler)` gives that list at once, then at every
 change, and returns a function that stops; a handler that throws stops
 neither the other handlers nor the change, and what it threw goes to
-`console.error`. A session that ends is seen within a second. The client's `sessions.follow` gives the same list.
+`console.error`. A session that ends is seen within a second: it is told
+`ended` once its agent's process is gone, whatever tmux answers of it. The client's `sessions.follow` gives the same list.
 
 ### Asks
 

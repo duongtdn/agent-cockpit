@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadPty } from '../../src/server/session-host/pty.ts';
 import type {
   Attachment,
@@ -1220,5 +1220,118 @@ describe('the variables the app hides', () => {
     });
 
     expect(serverKnowsTheSecret().global).toBe(false);
+  });
+});
+
+describe('a tmux that says of a session that lives that it does not', () => {
+  const NAME = 'misreported';
+  let misreported: SessionHost;
+  let folderOfLies: string;
+  let connection: string[];
+
+  beforeEach(async () => {
+    folderOfLies = mkdtempSync(join(folder, 'lies-'));
+    const executable = join(folderOfLies, 'tmux');
+    writeFileSync(
+      executable,
+      `#!/bin/sh
+# Answers a command as the file named after it says, once; every other one is tmux's own.
+for word in "$@"; do
+  lie="${folderOfLies}/$word.lie"
+  if mv "$lie" "$lie.told" 2>/dev/null; then . "$lie.told"; fi
+done
+exec tmux "$@"
+`,
+    );
+    chmodSync(executable, 0o755);
+    const lyingAppName = `${appName}-lying`;
+    connection = connectionArguments(socketNameFor(lyingAppName));
+    misreported = createTmuxSessionHost({ appName: lyingAppName, executable, spawnPty });
+    await misreported.start({
+      name: NAME,
+      folder,
+      command: 'cat',
+      args: [],
+      environment: { set: {}, remove: [] },
+      size,
+    });
+  });
+
+  afterEach(async () => {
+    await misreported.shutDown();
+  });
+
+  const LOST_SERVER = 'echo "server exited unexpectedly" >&2; exit 1';
+  const NO_SERVER = 'echo "no server running on /tmp/tmux" >&2; exit 1';
+  const NOTHING = 'exit 0';
+
+  /** Makes tmux's next answer to a command the script's. */
+  function lieOnceTo(command: string, script: string): void {
+    writeFileSync(join(folderOfLies, `${command}.lie`), script);
+  }
+
+  /** Whether the lie was told: the host asked. */
+  function lieWasTold(command: string): boolean {
+    return existsSync(join(folderOfLies, `${command}.lie.told`));
+  }
+
+  it.each([
+    ['its server exited', LOST_SERVER],
+    ['no server runs', NO_SERVER],
+    ['an empty list', NOTHING],
+  ])('lists the session all the same: %s', async (_what, script) => {
+    lieOnceTo('list-panes', script);
+
+    expect(await misreported.list()).toEqual([NAME]);
+    expect(lieWasTold('list-panes')).toBe(true);
+    expect(await misreported.list()).toEqual([NAME]);
+  });
+
+  it('finds the session live, and its process', async () => {
+    const running = await misreported.processOf(NAME);
+    lieOnceTo('has-session', LOST_SERVER);
+    lieOnceTo('list-panes', LOST_SERVER);
+
+    expect(await misreported.isLive(NAME)).toBe(true);
+    expect(await misreported.processOf(NAME)).toEqual(running);
+    expect(lieWasTold('has-session')).toBe(true);
+    expect(lieWasTold('list-panes')).toBe(true);
+  });
+
+  it('attaches a terminal', async () => {
+    lieOnceTo('has-session', LOST_SERVER);
+
+    const attachment = await misreported.attach(NAME, size);
+    attachments.push(attachment);
+
+    expect(lieWasTold('has-session')).toBe(true);
+    expect(await misreported.countAttached(NAME)).toBe(1);
+  });
+
+  it('fails a write as the host’s failure, not as a session gone', async () => {
+    lieOnceTo('send-keys', LOST_SERVER);
+
+    await expectFailure(misreported.sendText(NAME, 'x'), 'host-failed');
+
+    expect(await misreported.isLive(NAME)).toBe(true);
+  });
+
+  it('kills the session', async () => {
+    const running = await misreported.processOf(NAME);
+    lieOnceTo('list-panes', LOST_SERVER);
+    lieOnceTo('kill-session', LOST_SERVER);
+
+    expect(await misreported.kill(NAME)).toBe('killed');
+
+    expect(lieWasTold('kill-session')).toBe(true);
+    await eventually(() => expect(hasEnded(running?.pid ?? 0)).toBe(true));
+    await eventually(async () => expect(await misreported.list()).toEqual([]));
+  });
+
+  it('lists it no more once its process ended with its server', async () => {
+    execFileSync('tmux', [...connection, 'kill-server']);
+
+    await eventually(async () => expect(await misreported.list()).toEqual([]));
+    expect(await misreported.isLive(NAME)).toBe(false);
   });
 });

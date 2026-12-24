@@ -212,7 +212,8 @@ function commandWords(options: StartOptions, removed: ReadonlySet<string>): stri
 /**
  * Writes the tmux commands that start a session: the host's options, the
  * hidden variables the server's global environment holds removed from it,
- * then the session, detached, with its name, size, folder, variables and command.
+ * then the session, detached, with its name, size, folder, variables and
+ * command, its process id printed.
  *
  * The session's process gets the environment of the calling process, with
  * the folder as `PWD` and no `OLDPWD`, plus the variables set, minus the
@@ -245,6 +246,9 @@ export function startScript(options: StartOptions, context: StartContext): strin
   const session = [
     'new-session',
     '-d',
+    '-P',
+    '-F',
+    quoted('#{pane_pid}'),
     '-s',
     quoted(checkedName(name)),
     '-x',

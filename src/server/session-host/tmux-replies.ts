@@ -92,6 +92,50 @@ export function parseScreen(stdout: string): Screen {
   };
 }
 
+/** A session as tmux lists it. */
+export interface ListedSession {
+  readonly name: string;
+  /** The process of the pane it was started with; none once a person closed that pane. */
+  readonly pid?: number;
+}
+
+/** A process id, alone on its line. */
+const PROCESS_ID = /^[1-9]\d*$/;
+
+/** The place of the pane a session is started with. */
+const OWN_PANE = '0.0';
+
+/**
+ * Reads the sessions from the output of the host's list command: a line for
+ * each pane, its place, its process id and its session's name.
+ *
+ * @returns Each session once, in tmux's order.
+ * @throws `SessionHostError` `host-failed` for a line that is no pane.
+ */
+export function parseSessions(stdout: string): ListedSession[] {
+  const sessions = new Map<string, ListedSession>();
+  for (const line of parseLines(stdout)) {
+    const match = /^(\d+\.\d+) ([1-9]\d*) (.+)$/.exec(line);
+    if (match === null) throw unexpected('list of sessions', stdout);
+    const [, place, pid, name = ''] = match;
+    if (place === OWN_PANE) sessions.set(name, { name, pid: Number(pid) });
+    else if (!sessions.has(name)) sessions.set(name, { name });
+  }
+  return [...sessions.values()];
+}
+
+/**
+ * Reads the process of a session just started from what its start printed:
+ * its process id, on the last line.
+ *
+ * @returns The process; `undefined` when the last line is no process id: the
+ * session started all the same, and the next list tells its process.
+ */
+export function parseStarted(stdout: string): SessionProcess | undefined {
+  const last = parseLines(stdout).at(-1) ?? '';
+  return PROCESS_ID.test(last) ? { pid: Number(last) } : undefined;
+}
+
 /**
  * Reads the process of a session's pane from its process id on a line.
  *

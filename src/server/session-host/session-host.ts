@@ -150,14 +150,16 @@ export interface SessionHost {
    */
   start(options: StartOptions): Promise<void>;
   /**
-   * Lists the names of the sessions that live.
+   * Lists the names of the sessions that live. A session lives for as long
+   * as its process runs, whatever the host's program answers of it.
    *
    * @throws `SessionHostError` `host-failed` when the host failed, or did
    * not answer in time.
    */
   list(): Promise<string[]>;
   /**
-   * Tells whether a session lives. A session whose command exited does not.
+   * Tells whether a session lives, as {@link list} does. A session whose
+   * command exited does not.
    *
    * @throws `TypeError` for a name that cannot be a session's.
    * @throws `SessionHostError` `host-failed` when the host failed, or did

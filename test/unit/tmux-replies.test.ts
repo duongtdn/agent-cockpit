@@ -5,6 +5,8 @@ import {
   parseProcess,
   parseScreen,
   parseServer,
+  parseSessions,
+  parseStarted,
   parseVariableNames,
   socketLeftBehind,
 } from '../../src/server/session-host/tmux-replies.ts';
@@ -85,6 +87,25 @@ describe('reading tmux’s output', () => {
 
   it.each(['', '\n', 'abc\n', '0\n', '-4\n', '1 2\n'])('refuses the process id %j', (output) => {
     expect(() => parseProcess(output)).toThrow(/unexpected/);
+  });
+
+  it('reads each session once, with the process of the pane it was started with', () => {
+    expect(parseSessions('0.0 41 a\n0.1 42 a\n1.0 43 a\n1.0 44 b\n0.0 45 of a person\n')).toEqual([
+      { name: 'a', pid: 41 },
+      { name: 'b' },
+      { name: 'of a person', pid: 45 },
+    ]);
+    expect(parseSessions('')).toEqual([]);
+  });
+
+  it('refuses a list with a line that is no pane', () => {
+    expect(() => parseSessions('0.0 41 a\nstray\n')).toThrow(/unexpected/);
+  });
+
+  it('reads the process of a session just started on the last line, or none', () => {
+    expect(parseStarted('HOME=/root\ncockpit-1\n4242\n')).toEqual({ pid: 4242 });
+    expect(parseStarted('HOME=/root\ncockpit-1\n')).toBeUndefined();
+    expect(parseStarted('')).toBeUndefined();
   });
 
   it('reads the server’s process id and socket path, spaces in the path included', () => {

@@ -4,6 +4,17 @@ What changes for an app that uses `@duongtdn/agent-cockpit`, release by
 release. The versions follow semantic versioning; before 1.0, a minor release
 may break.
 
+## Unreleased
+
+### Fixed
+
+- One false reply from tmux no longer ends a live session. On a machine short
+  of memory, tmux could say that no server runs while the app's did: the
+  session was told `ended`, `reason: 'lost'`, its agent still running, and
+  every later `send`, `run` or `open` of its key failed `session-exists` until
+  the app's server restarted. A session is now told gone only once its agent's
+  process is gone too.
+
 ## 0.6.0 - 2026-12-24
 
 The Claude Code driver's tested range is 2.1.346 to 2.1.357.

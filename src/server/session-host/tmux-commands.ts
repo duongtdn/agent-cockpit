@@ -204,8 +204,17 @@ export function screenArguments(name: string): string[] {
   ];
 }
 
-/** The tmux arguments that list the names of the server's sessions. */
-export const LIST_ARGUMENTS: readonly string[] = ['list-sessions', '-F', '#{session_name}'];
+/**
+ * The tmux arguments that list the server's sessions, in one call with the
+ * process of each: a line for each pane, with its place, its process id and
+ * its session's name.
+ */
+export const LIST_ARGUMENTS: readonly string[] = [
+  'list-panes',
+  '-a',
+  '-F',
+  '#{window_index}.#{pane_index} #{pane_pid} #{session_name}',
+];
 
 /** The tmux arguments that succeed when a session lives. */
 export function liveArguments(name: string): string[] {

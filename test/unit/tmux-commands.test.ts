@@ -278,8 +278,13 @@ describe('the other commands', () => {
     ]);
   });
 
-  it('list the sessions by name', () => {
-    expect(LIST_ARGUMENTS).toEqual(['list-sessions', '-F', '#{session_name}']);
+  it('list the sessions, each pane with its place, its process and its session', () => {
+    expect(LIST_ARGUMENTS).toEqual([
+      'list-panes',
+      '-a',
+      '-F',
+      '#{window_index}.#{pane_index} #{pane_pid} #{session_name}',
+    ]);
   });
 
   it('read the process id of the session’s pane', () => {
