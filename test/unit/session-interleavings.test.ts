@@ -96,7 +96,9 @@
  * calls open in the record of a found session is settled `lost` by the new
  * cockpit under the id the app was given, once per cockpit, no other
  * request is, and every answer to it after is refused (`unknown-id` or
- * `already-settled`); a call recorded after the new cockpit began is on
+ * `already-settled`); a session the new cockpit missed as it started is
+ * listed ended, hears nothing, and is taken back by the next operation on
+ * its key under the same rules, counted from then; a call recorded after the new cockpit began is on
  * its way to it, and not lost; (R-i) a session lists a request settled `lost` only
  * while its call is open in the record. The agent records its calls, the
  * channel's among them, and their ends; its record may lag a dialog it
@@ -159,7 +161,11 @@ import type {
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
 import { ATTACH_INTERVAL_MS } from '../../src/server/sessions/attach-watch.ts';
 import type { JobRuns } from '../../src/server/sessions/job-runs.ts';
-import { type FoundSession, findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
+import {
+  type FoundSession,
+  findLiveSession,
+  findLiveSessions,
+} from '../../src/server/sessions/live-sessions.ts';
 import { requestIdOf } from '../../src/server/sessions/request-ids.ts';
 import {
   createSessionChannels,
@@ -2091,7 +2097,8 @@ class World {
   }
 
   /** Opens the units of work of the cockpit open now, over the sessions it found live, if any. */
-  #openUnits(found?: readonly FoundSession[]): Promise<UnitsOfWork> {
+  #openUnits(found: readonly FoundSession[] = []): Promise<UnitsOfWork> {
+    const cockpit = this.#now;
     const { maxSessions, idleTimeoutMs } = this.#setting;
     return openUnitsOfWork({
       sessions: this.sessions,
@@ -2100,7 +2107,11 @@ class World {
       driver: { launchSettings: () => ({}), canResume: async () => true },
       environment: () => ({ PATH: '/usr/bin' }),
       folders: this.#now.folders,
-      ...(found === undefined ? {} : { found: { sessions: found, appFolder: APP } }),
+      found: {
+        sessions: found,
+        appFolder: APP,
+        takeBack: (key) => this.#takeBack(cockpit, key),
+      },
       ...(maxSessions === undefined ? {} : { maxSessions }),
       ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     });
@@ -2113,7 +2124,7 @@ class World {
    * record held until a command gives it, and opens its units of work once
    * every one is taken back or gone. The app calls it only then.
    */
-  async restart(): Promise<void> {
+  async restart(missed?: string): Promise<void> {
     const before = this.#now;
     if (!before.closed) this.close();
     before.retired = true;
@@ -2133,36 +2144,24 @@ class World {
     const url = listenerUrl(
       this.#setting.listenerAfterRestart === 'same-address' ? 0 : this.#restarts,
     );
-    const found = await findLiveSessions({
+    const live = await findLiveSessions({
       host: this.host,
       folders: this.#folders,
       records: this.records,
       appFolder: APP,
     });
+    const found = live.filter(({ key }) => key !== missed);
     // From the listener's opening to the adoption's first step nothing waits: no hook comes between.
     const cockpit = this.#openCockpit(url);
     this.#now = cockpit;
     this.#watchTheCockpit();
     this.#lostAgents = new Set(
-      found.filter((each) => each.launch?.address.url !== url).map((each) => each.key),
+      live
+        // One missed reports to a cockpit that holds no token of it, until it is taken back.
+        .filter((each) => each.launch?.address.url !== url || each.key === missed)
+        .map((each) => each.key),
     );
-    for (const each of found) {
-      if (each.conversationId === undefined) continue;
-      cockpit.adoptions.set(each.key, {
-        found: each,
-        startedAt: new Date().toISOString(),
-        unobservable: this.#lostAgents.has(each.key),
-        heardMeanwhile: false,
-        promptsKept: [],
-        promptsTold: [],
-        endTold: false,
-      });
-      this.#heldReadings.set(each.key, {
-        conversationId: each.conversationId,
-        since: each.launch?.launchedAt,
-        gate: this.#driver.holdStanding(each.conversationId),
-      });
-    }
+    for (const each of found) this.#followTheAdoption(cockpit, each);
     const adopting = cockpit.sessions.adopt(found, url);
     this.call('adopt', adopting);
     adopting
@@ -2175,6 +2174,42 @@ class World {
       );
     // What an agent does from here on, it does after the cockpit began.
     await vi.advanceTimersByTimeAsync(1);
+  }
+
+  /** Follows the taking back of a session found live, the reading of its record held. */
+  #followTheAdoption(cockpit: Cockpit, found: FoundSession): void {
+    const { key, conversationId, launch } = found;
+    if (conversationId === undefined) return;
+    cockpit.adoptions.set(key, {
+      found,
+      startedAt: new Date().toISOString(),
+      unobservable: this.#lostAgents.has(key),
+      heardMeanwhile: false,
+      promptsKept: [],
+      promptsTold: [],
+      endTold: false,
+    });
+    this.#heldReadings.set(key, {
+      conversationId,
+      since: launch?.launchedAt,
+      gate: this.#driver.holdStanding(conversationId),
+    });
+  }
+
+  /** Takes back the session of a key the restart missed, as an operation on the key finds it live. */
+  async #takeBack(cockpit: Cockpit, key: string): Promise<FoundSession | undefined> {
+    const left = await findLiveSession(key, {
+      host: this.#ofItsProcess(() => cockpit, this.host),
+      folders: cockpit.folders,
+      records: this.records,
+      appFolder: APP,
+    });
+    if (left === undefined || cockpit !== this.#now) return left;
+    const url = cockpit.url;
+    if (left.launch?.address.url === url) this.#lostAgents.delete(key);
+    this.#followTheAdoption(cockpit, left);
+    await cockpit.sessions.adopt([left], url);
+    return left;
   }
 
   /**
@@ -3608,6 +3643,8 @@ class World {
     await this.letTheAppIn();
     for (let waited = 0; waited < DRAIN_MS; waited += DRAIN_STEP_MS) {
       for (const key of KEYS) this.host.exit(key);
+      // An operation queued may have begun to take a session back meanwhile.
+      for (const key of [...this.#heldReadings.keys()]) this.giveStanding(key);
       await vi.advanceTimersByTimeAsync(DRAIN_STEP_MS);
     }
     // What the activity's order still holds waits for its record no longer than this.
@@ -4714,6 +4751,13 @@ const COMMANDS: fc.WeightedArbitrary<Command>[] = [
   { weight: 1, arbitrary: fc.constant(appCommand('close', (world) => world.close())) },
   { weight: 1, arbitrary: fc.constant(command('restart', (world) => world.restart())) },
   {
+    // The host says once, as the server starts, that a session that lives does not.
+    weight: 1,
+    arbitrary: file.map((file) =>
+      command(`restart-missing ${file}`, (world) => world.restart(keyOf(file))),
+    ),
+  },
+  {
     weight: 2,
     arbitrary: fc
       .tuple(
@@ -5213,7 +5257,8 @@ describe('the sessions, whatever the order of what happens to them', () => {
               world.checkTheAppsPrompts();
               expect(world.activityBreaches).toEqual([]);
               if (!world.closed) world.checkThePromptsKept();
-              expect(world.stillAdopting()).toEqual([]);
+              // Closed as an operation was taking one back, a cockpit follows it no further.
+              if (!world.closed) expect(world.stillAdopting()).toEqual([]);
               expect(world.restartBreaches).toEqual([]);
               if (!world.closed) {
                 expect(world.sessions.liveKeys()).toEqual([]);

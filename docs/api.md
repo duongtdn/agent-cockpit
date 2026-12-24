@@ -936,7 +936,11 @@ their keys were first recorded; a recorded key with no live session is
 change, and returns a function that stops; a handler that throws stops
 neither the other handlers nor the change, and what it threw goes to
 `console.error`. A session that ends is seen within a second: it is told
-`ended` once its agent's process is gone, whatever tmux answers of it. The client's `sessions.follow` gives the same list.
+`ended` once its agent's process is gone, whatever tmux answers of it. A key
+listed `ended` whose agent runs all the same (tmux did not name its session
+as the app's server started) is taken back by the next `run`, `send`, `open` or
+`remove` on it, as at a restart, and the operation acts on the session as it
+is: a `send` to one `busy` is refused `wrong-state`. The client's `sessions.follow` gives the same list.
 
 ### Asks
 

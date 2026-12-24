@@ -167,7 +167,7 @@ export class Launches<E extends Launchable<E>> {
   }
 
   /**
-   * Refuses a key whose session an earlier process left on the host, before
+   * Refuses a key whose session lives on the host, not taken back, before
    * anything is written: its agent may read its settings again, and must
    * never be handed this launch's token.
    */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SessionHostError } from '../../src/server/session-host/session-host-error.ts';
-import { findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
+import { findLiveSession, findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
 import type { LaunchFile } from '../../src/server/state/launch-files.ts';
 import { UntrustedStateError } from '../../src/server/state/own-files.ts';
 import type { UnitRecord } from '../../src/server/state/records.ts';
@@ -167,5 +167,28 @@ describe('the live sessions a starting cockpit finds', () => {
 
     await expect(finding).rejects.toBeInstanceOf(SessionHostError);
     await expect(finding).rejects.toMatchObject({ reason: 'host-failed' });
+  });
+});
+
+describe('the live session of one key', () => {
+  it('is found with its launch file and its record; none for a key that does not live, or a name that is no key', async () => {
+    const { host, folders } = world();
+    host.leave(KEY);
+    await folders.writeLaunch(KEY, LAUNCH);
+    const options = {
+      host,
+      folders,
+      records: createMemoryRecords([recordOf(LAUNCHED)]),
+      appFolder: APP,
+    };
+
+    expect(await findLiveSession(KEY, options)).toMatchObject({
+      key: KEY,
+      conversationId: LAUNCHED,
+      unrecorded: false,
+    });
+    expect(await findLiveSession('explain-other', options)).toBeUndefined();
+    host.failIsLive(true);
+    expect(await findLiveSession('no key', options)).toBeUndefined();
   });
 });

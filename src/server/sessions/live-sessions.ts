@@ -1,7 +1,8 @@
 /**
- * The app's sessions found live on the host as the cockpit starts: those
+ * The app's sessions found live on the host: as the cockpit starts, those
  * an earlier process of the app launched, which went on in tmux when it
- * stopped. Each is known by its launch file and its key's record.
+ * stopped; later, one of a key the cockpit holds as ended. Each is known by
+ * its launch file and its key's record.
  *
  * @packageDocumentation
  */
@@ -13,7 +14,7 @@ import type { LaunchFile } from '../state/launch-files.js';
 import type { RecordStore, UnitRecord } from '../state/records.js';
 import type { SessionFolders } from './sessions.js';
 
-/** A session found live on the host as the cockpit starts. */
+/** A session found live on the host that the cockpit does not hold live. */
 export interface FoundSession {
   /** Its key: the tmux session's name. */
   readonly key: string;
@@ -37,9 +38,9 @@ export interface FoundSession {
 }
 
 /** What the live sessions are found with. */
-export interface LiveSessionsOptions {
+export interface LiveSessionsOptions<Asked extends 'list' | 'isLive'> {
   /** The app's session host. */
-  readonly host: Pick<SessionHost, 'list'>;
+  readonly host: Pick<SessionHost, Asked>;
   /** The sessions' folders, where each launch file is. */
   readonly folders: Pick<SessionFolders, 'readLaunch'>;
   /** The units of work's records. */
@@ -58,14 +59,42 @@ export interface LiveSessionsOptions {
  * @throws The host's `SessionHostError` when it cannot list its sessions;
  * `UntrustedStateError` when a launch file cannot be trusted.
  */
-export async function findLiveSessions(options: LiveSessionsOptions): Promise<FoundSession[]> {
+export async function findLiveSessions(
+  options: LiveSessionsOptions<'list'>,
+): Promise<FoundSession[]> {
   const names = await options.host.list();
   const found: FoundSession[] = [];
   for (const key of names.filter(isSessionKey)) {
-    const launch = await options.folders.readLaunch(key);
-    found.push(foundSession(key, launch, options.records.get(key), options.appFolder));
+    found.push(await readSession(key, options));
   }
   return found;
+}
+
+/**
+ * Finds the session of one key live on the host, as {@link findLiveSessions}
+ * finds each.
+ *
+ * @param key - The session's key.
+ * @param options - See {@link LiveSessionsOptions}.
+ * @returns The session; `undefined` when none of the key lives, or it is no session key.
+ * @throws The host's `SessionHostError` when it cannot tell;
+ * `UntrustedStateError` when the launch file cannot be trusted.
+ */
+export async function findLiveSession(
+  key: string,
+  options: LiveSessionsOptions<'isLive'>,
+): Promise<FoundSession | undefined> {
+  // A name that is no key names no session of the cockpit's: the host would refuse to look for it.
+  if (!isSessionKey(key) || !(await options.host.isLive(key))) return undefined;
+  return readSession(key, options);
+}
+
+async function readSession(
+  key: string,
+  { folders, records, appFolder }: Omit<LiveSessionsOptions<never>, 'host'>,
+): Promise<FoundSession> {
+  const launch = await folders.readLaunch(key);
+  return foundSession(key, launch, records.get(key), appFolder);
 }
 
 function foundSession(

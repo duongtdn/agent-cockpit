@@ -97,12 +97,21 @@ export interface UnitsOfWorkOptions {
    * The sessions found live as the cockpit started, taken back by the
    * core, and the app's folder: a found session whose launch never
    * settled, and so was never recorded, is recorded as its launch file
-   * says. None when nothing was found.
+   * says. `takeBack` does the same later for one key, as an operation finds
+   * no live session of it here. None when nothing is ever taken back.
    */
   readonly found?: {
     readonly sessions: readonly FoundSession[];
     /** The app's folder, absolute: a record's folder is relative to it. */
     readonly appFolder: string;
+    /**
+     * Takes back the key's session when it lives on the host all the same.
+     *
+     * @returns The session, live in the core or gone meanwhile; `undefined`
+     * when none lives.
+     * @throws The host's `SessionHostError` when it cannot tell.
+     */
+    readonly takeBack?: (key: string) => Promise<FoundSession | undefined>;
   };
 }
 
@@ -324,7 +333,12 @@ export async function openUnitsOfWork(options: UnitsOfWorkOptions): Promise<Unit
   const { found } = options;
   if (found !== undefined) {
     for (const session of found.sessions) {
-      await recordUnsettledLaunch(options, session, found.appFolder);
+      await recordUnsettledLaunch(session, {
+        sessions: options.sessions,
+        records: options.records,
+        appFolder: found.appFolder,
+        write: (record) => options.records.put(record),
+      });
     }
   }
   const since = new Date().toISOString();
@@ -338,6 +352,16 @@ export async function openUnitsOfWork(options: UnitsOfWorkOptions): Promise<Unit
   return new Units(options, loaded);
 }
 
+/** What an unsettled launch is recorded with. */
+interface Recording {
+  readonly sessions: Sessions;
+  readonly records: Pick<RecordStore, 'get'>;
+  /** The app's folder, absolute. */
+  readonly appFolder: string;
+  /** Writes the record. */
+  readonly write: (record: UnitRecord) => Promise<void>;
+}
+
 /**
  * Records a session found live whose launch never settled, still live in
  * the core: the conversation its agent works in, the record's current one
@@ -346,9 +370,8 @@ export async function openUnitsOfWork(options: UnitsOfWorkOptions): Promise<Unit
  * that launched it never settled.
  */
 async function recordUnsettledLaunch(
-  { sessions, records }: UnitsOfWorkOptions,
   { key, launch, unrecorded }: FoundSession,
-  appFolder: string,
+  { sessions, records, appFolder, write }: Recording,
 ): Promise<void> {
   const session = sessions.session(key);
   if (!unrecorded || launch === undefined || session === undefined || session.state === 'ended') {
@@ -360,7 +383,7 @@ async function recordUnsettledLaunch(
     before?.conversationId,
     launch.conversationId,
   ]);
-  await records.put({
+  await write({
     key,
     conversationId: current,
     earlierConversations: earlier,
@@ -582,6 +605,8 @@ class Units implements UnitsOfWork {
   }
 
   async #remove(key: string): Promise<RemoveResult> {
+    // First: a launch that never settled left no record, and its agent may run on.
+    await this.#takeBackIfLeft(key);
     if (this.#records.get(key) === undefined && this.#sessions.session(key) === undefined) {
       return { action: 'nothing-to-remove' };
     }
@@ -652,6 +677,26 @@ class Units implements UnitsOfWork {
     if (this.#closing.signal.aborted) throw new SessionsClosedError(key);
   }
 
+  /**
+   * Takes back, as a restart does, a session of the key this process holds
+   * as ended, or holds none of, while its agent runs on the host: the work
+   * under way is kept, and the operation finds the session as it is.
+   */
+  async #takeBackIfLeft(key: string): Promise<void> {
+    const { found } = this.#options;
+    if (found?.takeBack === undefined || this.#liveSession(key) !== undefined) return;
+    const session = await found.takeBack(key);
+    if (session === undefined) return;
+    this.#refuseIfClosed(key);
+    this.#loaded.delete(key);
+    await recordUnsettledLaunch(session, {
+      sessions: this.#sessions,
+      records: this.#records,
+      appFolder: found.appFolder,
+      write: (record) => this.#write(record),
+    });
+  }
+
   async #run(
     run: JobRun,
     fresh: boolean,
@@ -659,6 +704,7 @@ class Units implements UnitsOfWork {
     freeTurn: FreeTurn,
   ): Promise<RunResult> {
     const { key } = run;
+    await this.#takeBackIfLeft(key);
     const record = this.#records.get(key);
     const session = this.#liveSession(key);
     const launch = (take: Take, endFirst?: EndReason) =>
@@ -697,13 +743,19 @@ class Units implements UnitsOfWork {
     return { action: 'sent', state: typed.state };
   }
 
-  async #send(key: string, prompt: string, freeTurn: FreeTurn): Promise<SendResult> {
+  /** The key's record; a key with none is refused. */
+  #recordOf(key: string): UnitRecord {
     const record = this.#records.get(key);
-    if (record === undefined) {
-      throw new CockpitError('unknown-key', `No unit of work has the key ${JSON.stringify(key)}.`, {
-        key,
-      });
-    }
+    if (record !== undefined) return record;
+    throw new CockpitError('unknown-key', `No unit of work has the key ${JSON.stringify(key)}.`, {
+      key,
+    });
+  }
+
+  async #send(key: string, prompt: string, freeTurn: FreeTurn): Promise<SendResult> {
+    this.#recordOf(key);
+    await this.#takeBackIfLeft(key);
+    const record = this.#recordOf(key);
     const session = this.#liveSession(key);
     if (session !== undefined) {
       if (session.state !== 'idle') throw wrongState(session);
@@ -725,6 +777,8 @@ class Units implements UnitsOfWork {
   }
 
   async #open(key: string, fresh: boolean, at: string, freeTurn: FreeTurn): Promise<OpenResult> {
+    if (this.#records.get(key) === undefined) return { action: 'nothing-to-open' };
+    await this.#takeBackIfLeft(key);
     const record = this.#records.get(key);
     if (record === undefined) return { action: 'nothing-to-open' };
     const session = this.#liveSession(key);

@@ -14,6 +14,9 @@ may break.
   every later `send`, `run` or `open` of its key failed `session-exists` until
   the app's server restarted. A session is now told gone only once its agent's
   process is gone too.
+- A `run`, a `send`, an `open` or a `remove` on a key listed `ended` whose
+  agent runs all the same takes its session back, as a restart of the app's
+  server does, and then acts on it as it is; the agent's work under way is kept.
 
 ## 0.6.0 - 2026-12-24
 

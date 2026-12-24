@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStanding } from '../../src/server/driver.ts';
 import type { JobRun, JobRuns } from '../../src/server/sessions/job-runs.ts';
-import { type FoundSession, findLiveSessions } from '../../src/server/sessions/live-sessions.ts';
+import {
+  type FoundSession,
+  findLiveSession,
+  findLiveSessions,
+} from '../../src/server/sessions/live-sessions.ts';
 import {
   createSessions,
   LIVENESS_INTERVAL_MS,
@@ -13,6 +17,7 @@ import type { UnitRecord } from '../../src/server/state/records.ts';
 import { createTerminalHolds } from '../../src/server/terminal-hold.ts';
 import { CockpitError } from '../../src/shared/cockpit-error.ts';
 import type { Session } from '../../src/shared/session.ts';
+import { DRIVER_DEFAULTS } from '../support/driver-defaults.ts';
 import {
   createFakeHost,
   createMemoryRecords,
@@ -195,7 +200,15 @@ async function openUnits(found: readonly FoundSession[], options: Start): Promis
     driver,
     environment: () => ({ PATH: '/usr/bin' }),
     folders,
-    found: { sessions: found, appFolder: APP },
+    found: {
+      sessions: found,
+      appFolder: APP,
+      takeBack: async (key) => {
+        const left = await findLiveSession(key, { host, folders, records, appFolder: APP });
+        if (left !== undefined) await sessions.adopt([left], URL);
+        return left;
+      },
+    },
     ...(options.maxSessions === undefined ? {} : { maxSessions: options.maxSessions }),
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
   });
@@ -431,5 +444,137 @@ describe('a recorded key with no live session', () => {
 
     expect(listed(KEY)?.state).toBe('idle');
     expect(listed(OTHER_KEY)).toMatchObject({ state: 'ended', reason: 'lost' });
+  });
+});
+
+describe('a key held as ended whose agent runs on the host', () => {
+  /** The key's record, with the run that launched its session. */
+  const recorded = recordOf(KEY, {
+    history: [
+      {
+        operation: 'run',
+        jobId: 'explain',
+        args: { file: 'a' },
+        at: LAUNCHED_AT,
+        action: 'started',
+        conversationId: conversationOf(KEY),
+      },
+    ],
+  });
+
+  /** The cockpit started without finding the session, which lives all the same. */
+  async function missedAtStart(standing: AgentStanding, launch: Partial<LaunchFile> = {}) {
+    await leftLive(KEY, launch, standing);
+    host.exit(KEY);
+    await start({ records: [recorded] });
+    host.leave(KEY);
+    expect(listed()).toMatchObject({ state: 'ended', reason: 'lost' });
+  }
+
+  it('is taken back by a send, which types into it: nothing launched', async () => {
+    await missedAtStart(resting);
+    host.show(KEY, stubScreen('input-box'));
+
+    const sent = units?.send(KEY, 'Go on.');
+    await settle();
+    hook(`${PROMPT_PATH}Go on.`);
+
+    await expect(sent).resolves.toMatchObject({ action: 'sent' });
+    expect(host.starts).toEqual([]);
+    expect(host.kills).toEqual([]);
+  });
+
+  it('is taken back by a send refused for the turn under way, listed as it is from then on', async () => {
+    await missedAtStart(inTurn);
+
+    await expect(units?.send(KEY, 'Go on.')).rejects.toMatchObject({
+      code: 'wrong-state',
+      state: 'busy',
+    });
+
+    expect(listed()?.state).toBe('busy');
+    hook('/turn-ended');
+    expect(listed()?.state).toBe('idle');
+  });
+
+  it('is taken back by a run and by an open', async () => {
+    await missedAtStart(inTurn);
+    await expect(units?.open(KEY)).resolves.toEqual({ action: 'nothing-to-open', state: 'busy' });
+
+    await expect(units?.run('explain', { file: 'a' })).rejects.toMatchObject({
+      code: 'wrong-state',
+    });
+    expect(host.starts).toEqual([]);
+  });
+
+  it('is ended by a remove, before its files go', async () => {
+    await missedAtStart(resting);
+
+    const removed = units?.remove(KEY);
+    await vi.advanceTimersByTimeAsync(DRIVER_DEFAULTS.ending.boundMs + LIVENESS_INTERVAL_MS);
+
+    await expect(removed).resolves.toMatchObject({ action: 'removed' });
+    expect(host.kills).toEqual([KEY]);
+    expect(listed()).toBeUndefined();
+  });
+
+  it('is ended by a remove when its launch never settled, so that no record names it', async () => {
+    await leftLive(KEY, {}, resting);
+    host.exit(KEY);
+    await start();
+    host.leave(KEY);
+
+    const removed = units?.remove(KEY);
+    await vi.advanceTimersByTimeAsync(DRIVER_DEFAULTS.ending.boundMs + LIVENESS_INTERVAL_MS);
+
+    await expect(removed).resolves.toMatchObject({ action: 'removed' });
+    expect(host.kills).toEqual([KEY]);
+    expect(records.get(KEY)).toBeUndefined();
+  });
+
+  it('stays listed ended until its state is rebuilt, when this process launched it and told it lost', async () => {
+    await start({ records: [recorded] });
+    const opened = units?.open(KEY);
+    await settle();
+    hook('/ready');
+    await expect(opened).resolves.toMatchObject({ action: 'resumed' });
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+    expect(listed()).toMatchObject({ state: 'ended', reason: 'lost' });
+    host.leave(KEY);
+    driver.standings.set(conversationOf(KEY), { offset: 0, tasks: [], standing: inTurn });
+    const reading = driver.holdStanding(conversationOf(KEY));
+
+    const again = units?.open(KEY);
+    await settle();
+    expect(listed()).toMatchObject({ state: 'ended', reason: 'lost' });
+    reading.open();
+
+    await expect(again).resolves.toEqual({ action: 'nothing-to-open', state: 'busy' });
+    expect(host.starts).toHaveLength(1);
+  });
+
+  it('is resumed as any ended one when its agent goes while it is taken back', async () => {
+    await missedAtStart(resting);
+    const reading = driver.holdStanding(conversationOf(KEY));
+
+    const sent = units?.send(KEY, 'Go on.');
+    await settle();
+    host.exit(KEY);
+    await vi.advanceTimersByTimeAsync(LIVENESS_INTERVAL_MS);
+    reading.open();
+    await settle();
+    hook('/start-and-take');
+
+    await expect(sent).resolves.toMatchObject({ action: 'resumed' });
+    expect(host.starts).toHaveLength(1);
+  });
+
+  it('fails the operation when the host cannot tell, nothing launched', async () => {
+    await missedAtStart(resting);
+    host.failIsLive(true);
+
+    await expect(units?.send(KEY, 'Go on.')).rejects.toMatchObject({ reason: 'host-failed' });
+    expect(host.starts).toEqual([]);
   });
 });

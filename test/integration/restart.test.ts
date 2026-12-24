@@ -829,6 +829,50 @@ describe('the app’s operations on a session the restarted server found', () =>
   });
 });
 
+describe('a session the host missed as the server started', () => {
+  /** Has tmux say once, at its next list, that it runs no server: its own server runs all the same. */
+  function missedByTheNextList(): () => boolean {
+    const stubs = mkdtempSync(join(root, 'tmux-missing-'));
+    const path = process.env.PATH ?? '';
+    const told = join(stubs, 'told');
+    writeFileSync(
+      join(stubs, 'tmux'),
+      `#!/bin/sh
+PATH='${path}'
+case "$*" in
+*'list-panes -a'*) if mkdir '${told}' 2>/dev/null; then echo 'server exited unexpectedly' >&2; exit 1; fi ;;
+esac
+exec tmux "$@"
+`,
+    );
+    chmodSync(join(stubs, 'tmux'), 0o755);
+    vi.stubEnv('PATH', `${stubs}:${path}`);
+    cleanups.push(async () => void vi.stubEnv('PATH', path));
+    return () => existsSync(told);
+  }
+
+  it('is taken back by the next operation on its key, its agent the same and heard again', async () => {
+    const app = await startApp();
+    void runScript(app, [{ do: 'turn', reply: REPLY, holdAfterPrompt: true }, { do: 'hold' }]);
+    await inState(app, 'busy');
+    await recordedConversation(app);
+    const agent = await app.host.processOf(KEY);
+    const wasMissed = missedByTheNextList();
+
+    await restart(app);
+    expect(wasMissed()).toBe(true);
+    expect(sessionOf(app)).toMatchObject({ state: 'ended', reason: 'lost' });
+
+    expect(await failureOf(app.cockpit.send(KEY, 'Go on.'))).toMatchObject({
+      code: 'wrong-state',
+      state: 'busy',
+    });
+    expect(await app.host.processOf(KEY)).toEqual(agent);
+    release(app.directory);
+    await inState(app, 'idle');
+  });
+});
+
 describe('a host that fails as the server starts', () => {
   let stubs: string;
   let realPath: string | undefined;

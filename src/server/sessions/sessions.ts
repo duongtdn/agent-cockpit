@@ -403,8 +403,8 @@ export interface Sessions {
    * settles, or was closed before it: a launch not yet on the host stops,
    * one already there goes on, unwatched.
    * @throws `SessionHostError` `session-exists` when a session of the key
-   * that the cockpit did not launch lives on the host, left by an earlier
-   * process of the app: nothing is written for it, and it is not listed.
+   * lives on the host, one the caller did not have taken back
+   * ({@link adopt}): nothing is written for it, and it is not listed.
    * Other `SessionHostError`s when the host fails.
    */
   launch(launch: SessionLaunch): Promise<Session>;
@@ -712,8 +712,10 @@ export interface Sessions {
    */
   channelLaunchOf(key: string): ChannelLaunch | undefined;
   /**
-   * Takes back the app's sessions found live on the host as the cockpit
-   * starts, left by an earlier process of the app. At once, before it
+   * Takes back the app's sessions found live on the host: as the cockpit
+   * starts, those left by an earlier process of the app; later, one of a key
+   * this core holds as ended, or holds none of, which stays listed as it was
+   * until its state is rebuilt. At once, before it
    * returns: each found session with a launch file or a record is held
    * live (not listed yet: nothing is told of it before its state is
    * rebuilt), its token accepted again when its agent reports to
@@ -786,8 +788,9 @@ interface Entry {
   /** The terminal a prompt is being typed through, which hears the session's hooks. */
   typing?: SessionTypingTerminal;
   /**
-   * The ended session of the key this launch replaces: listed until the
-   * launch is, and back if it fails; let go once the launch is on the host.
+   * The ended session of the key this launch, or this session taken back,
+   * replaces: listed until the new one is, and back if the launch fails; let
+   * go once the launch is on the host, or the session's state is rebuilt.
    */
   replaces?: Entry;
   session: Session;
@@ -1429,9 +1432,9 @@ class SessionRegistry implements Sessions {
 
   session(key: string): Session | undefined {
     const entry = this.#entries.get(key);
-    if (entry?.heardWhileAdopting !== undefined) return undefined;
-    if (entry === undefined || !entry.lifecycle.isReserved) return entry?.session;
-    return entry.replaces?.session;
+    if (entry === undefined) return undefined;
+    const isListed = entry.heardWhileAdopting === undefined && !entry.lifecycle.isReserved;
+    return isListed ? entry.session : entry.replaces?.session;
   }
 
   conversationOf(key: string): string | undefined {
@@ -1954,8 +1957,9 @@ class SessionRegistry implements Sessions {
 
   list(): Session[] {
     return [...this.#entries.values()].flatMap((entry) => {
-      if (entry.heardWhileAdopting !== undefined) return [];
-      if (!entry.lifecycle.isReserved) return [entry.session];
+      if (entry.heardWhileAdopting === undefined && !entry.lifecycle.isReserved) {
+        return [entry.session];
+      }
       return entry.replaces === undefined ? [] : [entry.replaces.session];
     });
   }
@@ -2101,7 +2105,10 @@ class SessionRegistry implements Sessions {
       launch === undefined
         ? { prompt: 'none', launchedAt: startedAt }
         : { prompt: launch.prompt, launchedAt: launch.launchedAt };
+    const replaces = this.#entries.get(key);
     const entry = this.#adoptedEntry(found, conversationId, directory, facts.launchedAt);
+    // Held as ended while its agent ran on: listed so until its state is rebuilt.
+    if (replaces !== undefined) entry.replaces = replaces;
     this.#entries.set(key, entry);
     const observable = launch?.address.url === listenerUrl;
     if (observable) this.#options.hooks.accept(key, launch.address.token);
@@ -2209,6 +2216,7 @@ class SessionRegistry implements Sessions {
     const { heard, watch } = rebuilt;
     const kept = entry.heardWhileAdopting ?? [];
     delete entry.heardWhileAdopting;
+    delete entry.replaces;
     entry.lifecycle.move('live');
     entry.heard = heard;
     // Found on its launch prompt's panel: what it heard meanwhile is taken as at a launch that saw it.
@@ -2780,6 +2788,7 @@ class SessionRegistry implements Sessions {
       return () => {
         // Gone before it was rebuilt: listed from its end.
         delete entry.heardWhileAdopting;
+        delete entry.replaces;
         this.#update(entry, { key, state: 'ended', since: now(), canResume, ...endOf(entry) });
         this.#cancelAsks(entry);
         this.#options.activity?.gone(key);

@@ -63,7 +63,7 @@ import type { SessionHost } from './session-host/session-host.js';
 import { SessionHostError } from './session-host/session-host-error.js';
 import { createTmuxSessionHost } from './session-host/tmux-session-host.js';
 import { createJobRuns } from './sessions/job-runs.js';
-import { findLiveSessions } from './sessions/live-sessions.js';
+import { findLiveSession, findLiveSessions } from './sessions/live-sessions.js';
 import {
   createSessionChannels,
   noChannel,
@@ -762,7 +762,20 @@ async function openCockpit(
       driver: checked.driver,
       environment,
       folders: folder.sessions,
-      found: { sessions: found, appFolder: checked.directory },
+      found: {
+        sessions: found,
+        appFolder: checked.directory,
+        takeBack: async (key) => {
+          const left = await findLiveSession(key, {
+            host,
+            folders: folder.sessions,
+            records,
+            appFolder: checked.directory,
+          });
+          if (left !== undefined) await sessions.adopt([left], listener.url);
+          return left;
+        },
+      },
       ...unitsOfWorkLimits(checked),
     });
     read.units = units;
