@@ -2898,7 +2898,7 @@ class World {
     const running = this.unitsOfWork.run(job, { file }, { fresh });
     running.then(
       ({ action }) => action === 'started' && this.#noteTheAppsPrompt(key, told, prompt),
-      () => {},
+      () => this.#notHanded(key, prompt),
     );
     this.call(`run ${job} ${file}`, running);
   }
@@ -2911,12 +2911,18 @@ class World {
     const sending = this.unitsOfWork.send(key, prompt);
     sending.then(
       ({ action }) => action === 'sent' && this.#noteTheAppsPrompt(key, told, prompt),
-      () => {
-        // A prompt the agent did not take, its box cleared: a take of it heard later is none of the app's.
-        if (this.#handedAt.get(key)?.text === prompt) this.#handedAt.delete(key);
-      },
+      () => this.#notHanded(key, prompt),
     );
     this.call(`send ${file}`, sending);
+  }
+
+  /**
+   * Drops the handing of a run's or send's prompt once the call failed: the
+   * agent did not take it, its box cleared, so that a take of its text heard
+   * later is none of the app's, though a launch still to settle has the same.
+   */
+  #notHanded(key: string, prompt: string): void {
+    if (this.#handedAt.get(key)?.text === prompt) this.#handedAt.delete(key);
   }
 
   /** Removes a unit of work, as the app asks. */
